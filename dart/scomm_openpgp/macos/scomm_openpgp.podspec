@@ -9,7 +9,7 @@ Pod::Spec.new do |s|
   s.license          = { :type => 'LGPL-2.0-or-later' }
   s.author           = { 'Scomm.AI' => 'hello@scomm.ai' }
   s.source           = { :path => '.' }
-  s.source_files     = 'Classes/**/*'
+  s.source_files     = 'scomm_openpgp/Sources/scomm_openpgp/**/*'
   s.dependency 'FlutterMacOS'
   s.platform = :osx, '10.15'
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }
