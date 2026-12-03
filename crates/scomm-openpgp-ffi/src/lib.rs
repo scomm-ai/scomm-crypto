@@ -171,7 +171,7 @@ pub unsafe extern "C" fn scomm_openpgp_last_error(out: *mut *mut u8, out_len: *m
     0
 }
 
-/// Version text of the linked libcrypto, such as `OpenSSL 4.1.0 23 Oct 2026`.
+/// Version text of the linked libcrypto, such as `OpenSSL 4.1.1 1 Dec 2026`.
 #[no_mangle]
 pub unsafe extern "C" fn scomm_openpgp_openssl_version(
     out: *mut *mut u8,

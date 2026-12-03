@@ -32,9 +32,11 @@ fn init() {
     });
 }
 
-fn ctx() -> ossl::OsslContext {
+fn ctx() -> Result<ossl::OsslContext, String> {
     init();
-    ossl::OsslContext::new_lib_ctx()
+    // The unchecked constructor silently fell back to the default context
+    // when OSSL_LIB_CTX_new() failed; report that failure instead.
+    ossl::OsslContext::new_lib_ctx_checked().map_err(|e| format!("OpenSSL library context: {e:?}"))
 }
 
 /// Version text of the libcrypto linked into this library.
@@ -276,10 +278,10 @@ pub fn ec_p256_from_scalar(d: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
     init();
     let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).map_err(|e| e.to_string())?;
     let d = BigNum::from_slice(d).map_err(|e| e.to_string())?;
-    let ctx = BigNumContext::new().map_err(|e| e.to_string())?;
+    let mut ctx = BigNumContext::new().map_err(|e| e.to_string())?;
     let mut point = EcPoint::new(&group).map_err(|e| e.to_string())?;
     point
-        .mul_generator(&group, &d, &ctx)
+        .mul_generator2(&group, &d, &mut ctx)
         .map_err(|e| e.to_string())?;
     let ec = EcKey::from_private_components(&group, &d, &point).map_err(|e| e.to_string())?;
     key_der(&PKey::from_ec_key(ec).map_err(|e| e.to_string())?)
@@ -573,7 +575,7 @@ pub fn mldsa65_public(seed: &[u8]) -> Result<Vec<u8>, String> {
     if seed.len() != 32 {
         return Err("ml-dsa seed".into());
     }
-    let c = ctx();
+    let c = ctx()?;
     let key = EvpPkey::import(
         &c,
         EvpPkeyType::Mldsa65,
@@ -597,7 +599,7 @@ pub fn mldsa65_verify(public: &[u8], message: &[u8], signature: &[u8]) -> Result
     if public.len() != 1952 || signature.len() != 3309 {
         return Err("ml-dsa lengths".into());
     }
-    let c = ctx();
+    let c = ctx()?;
     let mut key = EvpPkey::import(
         &c,
         EvpPkeyType::Mldsa65,
@@ -639,7 +641,7 @@ pub fn mldsa65_sign(seed: &[u8], message: &[u8]) -> Result<Vec<u8>, String> {
     if seed.len() != 32 {
         return Err("ml-dsa seed".into());
     }
-    let c = ctx();
+    let c = ctx()?;
     let mut key = EvpPkey::import(
         &c,
         EvpPkeyType::Mldsa65,

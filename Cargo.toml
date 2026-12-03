@@ -15,16 +15,16 @@ publish = false
 
 [workspace.dependencies]
 scomm-openpgp-core = { path = "crates/scomm-openpgp-core" }
-sequoia-openpgp = { version = "=2.4.1", default-features = false }
-openssl = { version = "0.10.78", features = ["vendored"] }
+sequoia-openpgp = { version = "=2.5.1", default-features = false }
+openssl = { version = "0.10.82", features = ["vendored"] }
 
 [patch.crates-io]
-openssl-src = { git = "https://github.com/advforks/openssl-src-rs", rev = "1883835790f36abf04aa4756806e3cebadff3ded" }
+openssl-src = { git = "https://github.com/advforks/openssl-src-rs", rev = "697c04870711cb6c3452511c38f44da0f2b86859" }
 
 [profile.release]
 lto = "fat"
 codegen-units = 1
-# Unwind, not abort: Sequoia 2.4.1 panics on some truncated messages
+# Unwind, not abort: Sequoia (seen in 2.4.1) panics on some truncated messages
 # (parse.rs, SEIPDv1 set-up), and only unwinding lets the FFI's
 # catch_unwind turn that into an error instead of killing the app.
 panic = "unwind"

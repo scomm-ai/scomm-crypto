@@ -18,7 +18,7 @@ Scomm.AI (policy, vault, MIME, discovery)
    → C ABI (`scomm-openpgp-ffi` cdylib)
    → `scomm-openpgp-core`
    → `scomm-openpgp-sequoia`
-   → sequoia-openpgp 2.4.1
+   → sequoia-openpgp 2.5.1
 ```
 
 ## Status (0.1.0)
@@ -48,7 +48,7 @@ cargo test -p scomm-openpgp-sequoia --no-default-features --features openssl
 
 This repository: LGPL-2.0-or-later (see `LICENSE`).
 
-`sequoia-openpgp` 2.4.1: LGPL-2.0-or-later — exact text in `THIRD_PARTY_LICENSES/sequoia-openpgp-2.4.1-LICENSE.txt`.
+`sequoia-openpgp` 2.5.1: LGPL-2.0-or-later — exact text in `THIRD_PARTY_LICENSES/sequoia-openpgp-2.5.1-LICENSE.txt`.
 
 ### Classical NIST curves (ABI 7)
 

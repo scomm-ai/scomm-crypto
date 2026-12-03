@@ -16,6 +16,10 @@ jobs:
       SCOMM_INTEROP_REQUIRE_TOOLS: "1"
     steps:
       - uses: actions/checkout@v4
+      - name: Require the bundled OpenSSL release
+        run: |
+          grep -A1 '^name = "openssl-src"' Cargo.lock | grep -q '+4.1.1"' \
+            || { echo "Cargo.lock does not bundle OpenSSL 4.1.1"; exit 1; }
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/cache@v4
         with:

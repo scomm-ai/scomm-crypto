@@ -1,7 +1,7 @@
 """Dead-code gates for libscomm_openpgp.
 
 Fails if cargo tree pulls a banned RustCrypto crate other than the
-sequoia-openpgp 2.4.1 S2K dependency on the rust `argon2` crate.
+sequoia-openpgp 2.5.1 S2K dependency on the rust `argon2` crate.
 When libcrypto.lib or libcrypto.a is already built, also fails if a
 removed cipher implementation symbol is present.
 """
@@ -23,7 +23,7 @@ BANNED = (
     "argon2",
     "sha2",
 )
-# sequoia-openpgp 2.4.1 uses this crate for OpenPGP Argon2 S2K.
+# sequoia-openpgp 2.5.1 uses this crate for OpenPGP Argon2 S2K.
 # It is not optional in that release. Our own Argon2id is OpenSSL.
 ALLOWED = {"argon2"}
 IMPL_SYMBOLS = (
@@ -69,9 +69,9 @@ def symbol_scan() -> None:
     found = [name.decode() for name in IMPL_SYMBOLS if name in data]
     if found:
         raise SystemExit(f"{lib} contains removed algorithms: {found}")
-    version = data.find(b"OpenSSL 4.1.0-beta1")
+    version = data.find(b"OpenSSL 4.1.1 ")
     if version < 0:
-        raise SystemExit(f"{lib} does not report OpenSSL 4.1.0-beta1")
+        raise SystemExit(f"{lib} does not report OpenSSL 4.1.1")
     print(f"libcrypto scan ok: {lib}")
 
 

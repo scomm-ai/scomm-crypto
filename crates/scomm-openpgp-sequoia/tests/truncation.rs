@@ -1,5 +1,5 @@
 //! Audit B1 (2026-11-11): a truncated message must fail, never kill the app.
-//! Sequoia 2.4.1 panics on some cut points, so the FFI's `catch_unwind` is
+//! Sequoia (seen in 2.4.1) panics on some cut points, so the FFI's `catch_unwind` is
 //! the guard, and it only works if the release build unwinds.
 
 use std::fs;

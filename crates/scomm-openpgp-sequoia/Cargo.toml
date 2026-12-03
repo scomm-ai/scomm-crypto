@@ -10,7 +10,7 @@ description = "Sequoia-openpgp backend for scomm-openpgp-core. The only crate th
 scomm-openpgp-core.workspace = true
 sequoia-openpgp = { workspace = true, default-features = false, features = ["crypto-openssl", "compression"] }
 anyhow = "1"
-openssl-sys = { version = "0.9.114", features = ["vendored"] }
+openssl-sys = { version = "0.9.118", features = ["vendored"] }
 
 [dev-dependencies]
 openssl.workspace = true

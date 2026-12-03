@@ -466,7 +466,7 @@ class ScommOpenPgp {
 
   bool get rfc9980Ready => _rfc9980Ready() != 0;
 
-  /// Version text of the linked libcrypto, such as `OpenSSL 4.1.0 23 Oct 2026`.
+  /// Version text of the linked libcrypto, such as `OpenSSL 4.1.1 1 Dec 2026`.
   String get opensslVersion {
     return using((arena) {
       final outPtr = arena<ffi.Pointer<ffi.Uint8>>();
