@@ -441,7 +441,7 @@ fn every_bound_field_rejects_tampering() {
 
 /// D5. OpenSSL 3.x streamed AuthEnvelopedData plaintext to the output before
 /// checking the GCM tag (the 3.5.6 CLI wrote all 270,177 bytes of a forged
-/// message). The pinned 4.1.0 holds it in memory until the tag verifies
+/// message). The pinned 4.1.1 (as 4.1.0) holds it in memory until the tag verifies
 /// (`cms_copy_content`). This pins that behavior, and the engine refuses on
 /// its own as well.
 #[test]

@@ -17,4 +17,4 @@ publish = false
 scomm-smime-core = { path = "crates/scomm-smime-core" }
 
 [patch.crates-io]
-openssl-src = { git = "https://github.com/advforks/openssl-src-rs", rev = "1883835790f36abf04aa4756806e3cebadff3ded" }
+openssl-src = { git = "https://github.com/advforks/openssl-src-rs", rev = "697c04870711cb6c3452511c38f44da0f2b86859" }
