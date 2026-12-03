@@ -37,6 +37,11 @@ const int scommSmimeAbiOrgAnchors = 11;
 /// `keyType` and the certificate's `policyOids`.
 const int scommSmimeAbiPhaseC = 12;
 
+/// ABI 13: revocation in the verdict and certificate check,
+/// [ScommSmime.addRevocation], [ScommSmime.ocspRequest] and the
+/// certificate's `ocspUrls`/`crlUrls`.
+const int scommSmimeAbiRevocation = 13;
+
 /// RSA sizes [ScommSmime.createCsr] accepts.
 const List<int> scommSmimeCsrKeyBits = [2048, 3072];
 
@@ -190,6 +195,18 @@ typedef _SetRootsN = ffi.Int32 Function(
 );
 typedef _SetRootsD = int Function(
   ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _AddRevocationN = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Int32,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _AddRevocationD = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
   int,
   ffi.Pointer<ffi.Size>,
 );
@@ -754,6 +771,52 @@ class ScommSmime {
         throw ScommSmimeException(code, _readLastError());
       }
       return count.value;
+    });
+  }
+
+  late final _AddRevocationD _addRevocation = _lib
+      .lookupFunction<_AddRevocationN, _AddRevocationD>(
+        'scomm_smime_add_revocation_v1',
+      );
+
+  /// Adds CRLs (PEM or DER) or one OCSP response (DER) to the engine's
+  /// revocation store, as imported by the user or, with [fetched], fetched
+  /// online with the user's opt-in (ABI 13). The engine checks signatures
+  /// and freshness when it uses them. Returns the store's size; throws on
+  /// data that is neither.
+  int addRevocation(List<int> data, {bool fetched = false}) {
+    _requireAbi(scommSmimeAbiRevocation);
+    return using((arena) {
+      final p = _copy(arena, data);
+      final count = arena<ffi.Size>();
+      final code = _addRevocation(p.ptr, p.len, fetched ? 1 : 0, count);
+      if (code != 0) {
+        throw ScommSmimeException(code, _readLastError());
+      }
+      return count.value;
+    });
+  }
+
+  late final _TwoInD _ocspRequest = _lib.lookupFunction<_TwoInN, _TwoInD>(
+    'scomm_smime_ocsp_request_v1',
+  );
+
+  /// A DER OCSP request for [certificatePem] issued by [issuerPem] (ABI 13).
+  Uint8List ocspRequest({
+    required List<int> certificatePem,
+    required List<int> issuerPem,
+  }) {
+    _requireAbi(scommSmimeAbiRevocation);
+    return using((arena) {
+      final c = _copy(arena, certificatePem);
+      final i = _copy(arena, issuerPem);
+      final outPtr = arena<ffi.Pointer<ffi.Uint8>>();
+      final outLen = arena<ffi.Size>();
+      final code = _ocspRequest(c.ptr, c.len, i.ptr, i.len, outPtr, outLen);
+      if (code != 0) {
+        throw ScommSmimeException(code, _readLastError());
+      }
+      return Uint8List.fromList(_take(outPtr.value, outLen.value));
     });
   }
 

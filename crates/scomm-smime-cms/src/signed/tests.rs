@@ -260,7 +260,7 @@ fn a_valid_s1_signature_reports_validity_apart_from_trust() {
         // Self-signed: valid but never chained to a bundled root.
         assert_eq!(v.chain, ChainStatus::UntrustedRoot, "{alg:?}");
         assert_eq!(v.email_match, Some(false), "{alg:?}");
-        assert!(!v.weak_algorithm && !v.revocation_checked, "{alg:?}");
+        assert!(!v.weak_algorithm && v.revocation == Revocation::default(), "{alg:?}");
         assert_eq!(
             v.signer_fingerprint.as_deref(),
             Some(fingerprint_of_cert(&entry.cert_pem).as_str()),

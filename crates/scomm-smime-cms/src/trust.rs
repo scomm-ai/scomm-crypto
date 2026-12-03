@@ -1,6 +1,7 @@
 //! Path B (`design.md` "Trust model", R4): offline chain checks against the
 //! bundled Mozilla e-mail roots, the S/MIME purposes, and the e-mail match.
-//! Revocation is never checked (no server contact).
+//! Revocation is checked offline from CRLs and OCSP responses
+//! (`revocation.rs`); the engine never contacts a server.
 //!
 //! Phase B adds organization anchors: CA certificates the user added, each
 //! limited to the mail domains it may vouch for. They live in their own
@@ -22,6 +23,7 @@ use openssl_sys as ffi;
 use scomm_smime_core::*;
 
 use crate::reader::ossl_failed;
+use crate::revocation;
 
 /// `X509_V_ERR_*` from `openssl/x509_vfy.h`.
 const ERR_CERT_NOT_YET_VALID: i32 = 9;
@@ -67,11 +69,15 @@ pub fn with_verify_time<R>(at: Option<i64>, f: impl FnOnce() -> R) -> R {
     result
 }
 
-/// The validation time as `time_t`, clamped where `time_t` is 32 bits.
+/// The validation time as `time_t`.
 fn verify_at() -> Option<libc::time_t> {
-    VERIFY_AT.get().map(|t| {
-        t.clamp(libc::time_t::MIN as i64, libc::time_t::MAX as i64) as libc::time_t
-    })
+    VERIFY_AT.get().map(to_time_t)
+}
+
+/// Unix seconds as `time_t`, clamped where `time_t` is 32 bits.
+#[allow(clippy::unnecessary_cast)]
+pub(crate) fn to_time_t(t: i64) -> libc::time_t {
+    t.clamp(libc::time_t::MIN as i64, libc::time_t::MAX as i64) as libc::time_t
 }
 
 /// Adds CA certificates (PEM) to the intermediate cache. Anything that is
@@ -249,36 +255,40 @@ fn in_scope(email: &str, scopes: &[String]) -> bool {
 }
 
 /// The id of the first organization anchor whose scope covers every address
-/// in `cert` and to which it chains for `purpose`.
+/// in `cert` and to which it chains for `purpose`, and the certificate that
+/// issued `cert` on that chain.
 fn org_anchor_for(
     cert: &X509Ref,
     untrusted: &StackRef<X509>,
     purpose: CertPurpose,
-) -> Option<String> {
+) -> Option<(String, Option<X509>)> {
     let emails = cert_emails(cert);
     if emails.is_empty() {
         return None;
     }
     let anchors = ANCHORS.read().unwrap_or_else(|e| e.into_inner());
-    let found = anchors.iter().find(|a| {
-        emails.iter().all(|e| in_scope(e, &a.scopes))
-            && verify(
-                match purpose {
-                    CertPurpose::SmimeSign => &a.roots.sign,
-                    CertPurpose::SmimeEncrypt => &a.roots.encrypt,
-                },
-                cert,
-                untrusted,
-            ) == Ok(X509VerifyResult::OK)
-    });
-    found.map(|a| a.id.clone())
+    anchors.iter().find_map(|a| {
+        if !emails.iter().all(|e| in_scope(e, &a.scopes)) {
+            return None;
+        }
+        let store = match purpose {
+            CertPurpose::SmimeSign => &a.roots.sign,
+            CertPurpose::SmimeEncrypt => &a.roots.encrypt,
+        };
+        match verify(store, cert, untrusted) {
+            Ok((e, issuer)) if e == X509VerifyResult::OK => Some((a.id.clone(), issuer)),
+            _ => None,
+        }
+    })
 }
 
+/// The verification result and, when the chain has one, the certificate
+/// that issued `cert`.
 fn verify(
     store: &X509Store,
     cert: &X509Ref,
     untrusted: &StackRef<X509>,
-) -> std::result::Result<X509VerifyResult, ()> {
+) -> std::result::Result<(X509VerifyResult, Option<X509>), ()> {
     let at = verify_at();
     let result = X509StoreContext::new().and_then(|mut ctx| {
         ctx.init(store, cert, untrusted, |c| {
@@ -286,7 +296,11 @@ fn verify(
                 unsafe { X509_STORE_CTX_set_time(c.as_ptr(), 0, t) };
             }
             c.verify_cert()?;
-            Ok(c.error())
+            let issuer = c
+                .chain()
+                .and_then(|chain| chain.get(1))
+                .map(|i| i.to_owned());
+            Ok((c.error(), issuer))
         })
     });
     let _ = openssl::error::ErrorStack::get();
@@ -335,59 +349,106 @@ pub(crate) fn email_match(cert: &X509Ref, email: &str) -> bool {
     ok == 1
 }
 
+/// A judged chain: its status, the anchor's id for `TrustedOrgAnchor`, and
+/// the certificate that issued the leaf when the chain is trusted.
+pub(crate) struct Judged {
+    pub status: ChainStatus,
+    pub org_anchor_id: Option<String>,
+    pub issuer: Option<X509>,
+}
+
+impl Judged {
+    /// The leaf's revocation status at the judged time from `message` and
+    /// the stored data; not checked unless the chain is trusted.
+    pub fn revocation(&self, cert: &X509Ref, message: &[revocation::Item]) -> Revocation {
+        match &self.issuer {
+            Some(issuer) => revocation::revocation_of(cert, issuer, message, judged_at()),
+            None => Revocation::default(),
+        }
+    }
+
+    pub fn issuer_pem(&self) -> Option<String> {
+        self.issuer
+            .as_ref()
+            .and_then(|i| i.to_pem().ok())
+            .and_then(|p| String::from_utf8(p).ok())
+    }
+}
+
+/// The validation time in Unix seconds: the one set for this call, or now.
+fn judged_at() -> i64 {
+    VERIFY_AT.get().unwrap_or_else(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    })
+}
+
 /// Validity window first, so a self-signed (path A) certificate still
 /// reports expiry; then the chain to the bundled roots for `purpose`; then,
-/// when no bundled root takes it, the organization anchors. The second value
-/// is the anchor's id for `TrustedOrgAnchor`.
+/// when no bundled root takes it, the organization anchors.
 pub(crate) fn chain_status(
     cert: &X509Ref,
     untrusted: &StackRef<X509>,
     purpose: CertPurpose,
-) -> (ChainStatus, Option<String>) {
+) -> Judged {
     let helped = with_helpers(untrusted);
     let untrusted = helped.as_deref().unwrap_or(untrusted);
-    let status = root_status(cert, untrusted, purpose);
+    let (status, issuer) = root_status(cert, untrusted, purpose);
+    let judged = |status, org_anchor_id, issuer| Judged {
+        status,
+        org_anchor_id,
+        issuer,
+    };
     if status != ChainStatus::UntrustedRoot {
-        return (status, None);
+        return judged(status, None, issuer);
     }
     match org_anchor_for(cert, untrusted, purpose) {
-        Some(id) => (ChainStatus::TrustedOrgAnchor, Some(id)),
-        None => (status, None),
+        Some((id, issuer)) => judged(ChainStatus::TrustedOrgAnchor, Some(id), issuer),
+        None => judged(status, None, None),
     }
 }
 
-fn root_status(cert: &X509Ref, untrusted: &StackRef<X509>, purpose: CertPurpose) -> ChainStatus {
+fn root_status(
+    cert: &X509Ref,
+    untrusted: &StackRef<X509>,
+    purpose: CertPurpose,
+) -> (ChainStatus, Option<X509>) {
     let now = match verify_at() {
         Some(t) => Asn1Time::from_unix(t),
         None => Asn1Time::days_from_now(0),
     };
     let Ok(now) = now else {
-        return ChainStatus::UntrustedRoot;
+        return (ChainStatus::UntrustedRoot, None);
     };
     if cert.not_before() > now {
-        return ChainStatus::NotYetValid;
+        return (ChainStatus::NotYetValid, None);
     }
     if cert.not_after() < now {
-        return ChainStatus::Expired;
+        return (ChainStatus::Expired, None);
     }
     let guard = ROOTS.read().unwrap_or_else(|e| e.into_inner());
     let Some(roots) = guard.as_ref() else {
-        return ChainStatus::UntrustedRoot;
+        return (ChainStatus::UntrustedRoot, None);
     };
     let store = match purpose {
         CertPurpose::SmimeSign => &roots.sign,
         CertPurpose::SmimeEncrypt => &roots.encrypt,
     };
-    match verify(store, cert, untrusted) {
-        Ok(e) if e == X509VerifyResult::OK => ChainStatus::TrustedRoot,
-        Ok(e) => match e.as_raw() {
+    let status = match verify(store, cert, untrusted) {
+        Ok((e, issuer)) if e == X509VerifyResult::OK => {
+            return (ChainStatus::TrustedRoot, issuer);
+        }
+        Ok((e, _)) => match e.as_raw() {
             ERR_INVALID_PURPOSE => ChainStatus::WrongPurpose,
             ERR_CERT_HAS_EXPIRED => ChainStatus::Expired,
             ERR_CERT_NOT_YET_VALID => ChainStatus::NotYetValid,
             _ => ChainStatus::UntrustedRoot,
         },
         Err(_) => ChainStatus::UntrustedRoot,
-    }
+    };
+    (status, None)
 }
 
 /// Checks a certificate the app holds (for example an external recipient
@@ -410,10 +471,12 @@ pub fn check_certificate(
             .push(c)
             .map_err(|_| ossl_failed(SmimeError::Internal("stack".into())))?;
     }
-    let (chain, org_anchor_id) = chain_status(&leaf, &untrusted, purpose);
+    let judged = chain_status(&leaf, &untrusted, purpose);
     Ok(CertCheck {
-        chain,
-        org_anchor_id,
+        revocation: judged.revocation(&leaf, &[]),
+        issuer_cert_pem: judged.issuer_pem(),
+        chain: judged.status,
+        org_anchor_id: judged.org_anchor_id,
         email_match: email.map(|e| email_match(&leaf, e)),
     })
 }

@@ -23,7 +23,36 @@ void main() {
     expect(v.emailMatch, isTrue);
     expect(v.isLegacy, isFalse);
     expect(v.signerFingerprint, 'ab' * 32);
-    expect(v.revocationChecked, isFalse);
+    expect(v.revocation.status, SmimeRevocationStatus.notChecked);
+  });
+
+  test('revocation details are read (ABI 13)', () {
+    final v = SmimeSignatureVerdict.fromJson({
+      'validity': 'valid',
+      'chain': 'trusted-root',
+      'revocation': 'revoked',
+      'revocation_details': {
+        'reason': 'keyCompromise',
+        'revoked_at': 1700000000,
+        'source': 'message',
+        'kind': 'ocsp',
+        'updated_at': 1700000100,
+      },
+      'issuer_cert_pem': 'ISSUER',
+    });
+    expect(v.revocation.isRevoked, isTrue);
+    expect(v.revocation.reason, 'keyCompromise');
+    expect(v.revocation.revokedAt, DateTime.utc(2023, 11, 14, 22, 13, 20));
+    expect(v.revocation.source, SmimeRevocationSource.message);
+    expect(v.revocation.kind, 'ocsp');
+    expect(v.issuerCertPem, 'ISSUER');
+    final c = SmimeCertCheck.fromJson({
+      'chain': 'trusted-root',
+      'revocation': 'good',
+      'revocation_details': {'source': 'fetched', 'kind': 'crl'},
+    });
+    expect(c.revocation.status, SmimeRevocationStatus.good);
+    expect(c.revocation.source, SmimeRevocationSource.fetched);
   });
 
   test('every native validity and chain name maps', () {
@@ -43,8 +72,10 @@ void main() {
       'wrong-purpose': SmimeChain.wrongPurpose,
     };
     for (final e in validity.entries) {
-      expect(SmimeSignatureVerdict.fromJson({'validity': e.key}).validity,
-          e.value);
+      expect(
+        SmimeSignatureVerdict.fromJson({'validity': e.key}).validity,
+        e.value,
+      );
     }
     for (final e in chain.entries) {
       expect(SmimeCertCheck.fromJson({'chain': e.key}).chain, e.value);
@@ -63,8 +94,9 @@ void main() {
     expect(v.format, isNull);
     expect(v.emailMatch, isNull);
     expect(
-        SmimeSignatureVerdict.fromJson({'validity': 'something new'}).isValid,
-        isFalse);
+      SmimeSignatureVerdict.fromJson({'validity': 'something new'}).isValid,
+      isFalse,
+    );
   });
 
   test('legacy S0 verdict', () {
@@ -115,7 +147,9 @@ void main() {
     });
     expect(c.legacyKeyIds, ['OLD']);
     expect(
-        SmimeCertInspect.fromJson({'fingerprint': 'X'}).legacyKeyIds, isEmpty);
+      SmimeCertInspect.fromJson({'fingerprint': 'X'}).legacyKeyIds,
+      isEmpty,
+    );
   });
 
   test('decrypt result names integrity protection by format', () {
@@ -148,7 +182,12 @@ void main() {
           'key_algorithm': 'rsa',
           'pkcs8_b64': 'BB==',
         },
-        {'cert_pem': 'root', 'spki_b64': 'CC==', 'is_ca': true, 'key_algorithm': 'rsa'},
+        {
+          'cert_pem': 'root',
+          'spki_b64': 'CC==',
+          'is_ca': true,
+          'key_algorithm': 'rsa',
+        },
       ],
       'unmatched_keys': 1,
     });

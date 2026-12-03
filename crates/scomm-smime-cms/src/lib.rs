@@ -12,6 +12,7 @@ mod legacy;
 mod legacy_writer;
 mod pqc;
 mod reader;
+mod revocation;
 mod signed;
 mod trust;
 
@@ -24,6 +25,7 @@ pub use pqc::add_mldsa_certificates;
 pub use trust::{
     add_intermediates, check_certificate, set_org_anchors, set_trust_roots, with_verify_time,
 };
+pub use revocation::{add_revocation, ocsp_request};
 pub use signed::SignatureAlgorithms;
 
 use scomm_smime_core::*;

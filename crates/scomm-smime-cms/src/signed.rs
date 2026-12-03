@@ -19,6 +19,7 @@ use crate::bundle::{b64_decode, KeyBundle, KeyEntry};
 use crate::cert::rsa_from_pkcs8;
 use crate::pqc;
 use crate::reader::ossl_failed;
+use crate::revocation;
 use crate::trust::{ca_certs_pem, chain_status, email_match, spki_fingerprint, top_ca};
 
 // Present in the linked libcrypto but not bound by openssl-sys.
@@ -581,7 +582,8 @@ pub(crate) fn verify_with_algorithms(
         .public_key()
         .map_err(|_| ossl_failed(SmimeError::InvalidKey("signer public key".into())))?;
     let weak_key = key.id() == Id::RSA && key.bits() < 2048;
-    let (chain, org_anchor_id) = chain_status(&cert, &untrusted, CertPurpose::SmimeSign);
+    let judged = chain_status(&cert, &untrusted, CertPurpose::SmimeSign);
+    let chain = judged.status;
     Ok(SignatureVerdict {
         validity: if math {
             SignatureValidity::CryptographicallyValid
@@ -599,11 +601,12 @@ pub(crate) fn verify_with_algorithms(
             .flatten()
             .and_then(|c| c.to_pem().ok())
             .and_then(|p| String::from_utf8(p).ok()),
+        revocation: judged.revocation(&cert, &revocation::carried(der)),
+        issuer_cert_pem: judged.issuer_pem(),
         chain,
-        org_anchor_id,
+        org_anchor_id: judged.org_anchor_id,
         email_match: sender.map(|e| email_match(&cert, e)),
         weak_algorithm: weak_digest || weak_key,
-        revocation_checked: false,
         certificate_expired_now: openssl::asn1::Asn1Time::days_from_now(0)
             .map(|now| cert.not_after() < now)
             .unwrap_or(false),

@@ -1,6 +1,7 @@
 //! Path B (task 3.3): roots passed at startup, S/MIME sign and encrypt
 //! purposes, validity window and e-mail match, through a test CA.
 
+use foreign_types::ForeignType;
 use openssl::asn1::Asn1Time;
 use openssl::bn::{BigNum, MsbOption};
 use openssl::hash::MessageDigest;
@@ -246,7 +247,9 @@ fn path_b_judges_chain_purpose_validity_and_e_mail() {
         CertCheck {
             chain: ChainStatus::TrustedRoot,
             org_anchor_id: None,
-            email_match: Some(true)
+            email_match: Some(true),
+            revocation: Revocation::default(),
+            issuer_cert_pem: Some(String::from_utf8(inter.cert.to_pem().unwrap()).unwrap()),
         }
     );
     assert_eq!(
@@ -263,7 +266,9 @@ fn path_b_judges_chain_purpose_validity_and_e_mail() {
         CertCheck {
             chain: ChainStatus::WrongPurpose,
             org_anchor_id: None,
-            email_match: None
+            email_match: None,
+            revocation: Revocation::default(),
+            issuer_cert_pem: None,
         }
     );
     assert_eq!(
@@ -289,6 +294,8 @@ fn path_b_judges_chain_purpose_validity_and_e_mail() {
 
     time_and_intermediates();
     org_anchors();
+    clear_trust_roots();
+    revocation();
     clear_trust_roots();
 }
 
@@ -462,4 +469,244 @@ fn org_anchors() {
         (v.chain, v.org_anchor_id, v.chain_top_ca_pem),
         (ChainStatus::TrustedOrgAnchor, Some("sub".into()), None)
     );
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+fn time(days: i64) -> Asn1Time {
+    Asn1Time::from_unix(now() + days * 86_400).unwrap()
+}
+
+extern "C" {
+    fn ASN1_ENUMERATED_new() -> *mut ffi::ASN1_ENUMERATED;
+    fn ASN1_ENUMERATED_set(a: *mut ffi::ASN1_ENUMERATED, v: std::os::raw::c_long) -> i32;
+    fn OCSP_basic_add1_status(
+        rsp: *mut ffi::OCSP_BASICRESP,
+        cid: *mut ffi::OCSP_CERTID,
+        status: i32,
+        reason: i32,
+        revtime: *mut ffi::ASN1_TIME,
+        thisupd: *mut ffi::ASN1_TIME,
+        nextupd: *mut ffi::ASN1_TIME,
+    ) -> *mut std::ffi::c_void;
+    fn OCSP_basic_sign(
+        brsp: *mut ffi::OCSP_BASICRESP,
+        signer: *mut ffi::X509,
+        key: *mut ffi::EVP_PKEY,
+        dgst: *const ffi::EVP_MD,
+        certs: *mut ffi::stack_st_X509,
+        flags: std::os::raw::c_ulong,
+    ) -> i32;
+}
+
+/// A CRL from `issuer` valid from `days.0` to `days.1` (relative to now),
+/// listing `(certificate, revoked days ago, reason)`.
+fn crl(issuer: &Issued, revoked: &[(&X509, i64, i64)], days: (i64, i64)) -> Vec<u8> {
+    unsafe {
+        let crl = ffi::X509_CRL_new();
+        ffi::X509_CRL_set_version(crl, 1);
+        ffi::X509_CRL_set_issuer_name(crl, issuer.cert.subject_name().as_ptr());
+        ffi::X509_CRL_set1_lastUpdate(crl, time(days.0).as_ptr());
+        ffi::X509_CRL_set1_nextUpdate(crl, time(days.1).as_ptr());
+        for (cert, ago, reason) in revoked {
+            let r = ffi::X509_REVOKED_new();
+            ffi::X509_REVOKED_set_serialNumber(r, cert.serial_number().as_ptr());
+            ffi::X509_REVOKED_set_revocationDate(r, time(-ago).as_ptr());
+            let code = ASN1_ENUMERATED_new();
+            ASN1_ENUMERATED_set(code, *reason as _);
+            ffi::X509_REVOKED_add1_ext_i2d(r, ffi::NID_crl_reason, code.cast(), 0, 0);
+            ffi::ASN1_ENUMERATED_free(code);
+            ffi::X509_CRL_add0_revoked(crl, r);
+        }
+        ffi::X509_CRL_sort(crl);
+        ffi::X509_CRL_sign(crl, issuer.key.as_ptr(), MessageDigest::sha256().as_ptr());
+        let crl = openssl::x509::X509Crl::from_ptr(crl);
+        crl.to_der().unwrap()
+    }
+}
+
+/// An OCSP response signed by `signer` about `cert` (issued by `issuer`):
+/// good, or revoked `ago` days back with `reason`.
+fn ocsp(signer: &Issued, cert: &X509, issuer: &X509, revoked: Option<(i64, i32)>) -> Vec<u8> {
+    use openssl::ocsp::{OcspBasicResponse, OcspCertId, OcspResponse, OcspResponseStatus};
+    unsafe {
+        let basic = ffi::OCSP_BASICRESP_new();
+        let id = OcspCertId::from_cert(MessageDigest::sha1(), cert, issuer).unwrap();
+        let (status, reason, at) = match revoked {
+            Some((ago, reason)) => (1, reason, Some(time(-ago))),
+            None => (0, -1, None),
+        };
+        OCSP_basic_add1_status(
+            basic,
+            id.as_ptr(),
+            status,
+            reason,
+            at.as_ref().map_or(std::ptr::null_mut(), |t| t.as_ptr()),
+            time(-1).as_ptr(),
+            time(7).as_ptr(),
+        );
+        let none = Stack::<X509>::new().unwrap();
+        OCSP_basic_sign(
+            basic,
+            signer.cert.as_ptr(),
+            signer.key.as_ptr(),
+            MessageDigest::sha256().as_ptr(),
+            none.as_ptr(),
+            0,
+        );
+        let basic = OcspBasicResponse::from_ptr(basic);
+        OcspResponse::create(OcspResponseStatus::SUCCESSFUL, Some(&basic))
+            .unwrap()
+            .to_der()
+            .unwrap()
+    }
+}
+
+fn enc(tag: u8, content: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    let len = content.len();
+    if len < 0x80 {
+        out.push(len as u8);
+    } else {
+        let bytes: Vec<u8> = len.to_be_bytes().into_iter().skip_while(|b| *b == 0).collect();
+        out.push(0x80 | bytes.len() as u8);
+        out.extend(bytes);
+    }
+    out.extend_from_slice(content);
+    out
+}
+
+/// `sig` with `crls` [1] holding `choices`, before signerInfos.
+fn with_crls(sig: &[u8], choices: &[Vec<u8>]) -> Vec<u8> {
+    use crate::revocation::tlv;
+    let (_, info, _) = tlv(sig).unwrap();
+    let (_, _, rest) = tlv(info).unwrap();
+    let oid = &info[..info.len() - rest.len()];
+    let (_, explicit, _) = tlv(rest).unwrap();
+    let (_, mut signed_data, _) = tlv(explicit).unwrap();
+    let mut fields = Vec::new();
+    while !signed_data.is_empty() {
+        let (_, _, rest) = tlv(signed_data).unwrap();
+        fields.push(&signed_data[..signed_data.len() - rest.len()]);
+        signed_data = rest;
+    }
+    let signer_infos = fields.pop().unwrap();
+    let mut body: Vec<u8> = fields.concat();
+    body.extend(enc(0xa1, &choices.concat()));
+    body.extend_from_slice(signer_infos);
+    let mut info = oid.to_vec();
+    info.extend(enc(0xa0, &enc(0x30, &body)));
+    enc(0x30, &info)
+}
+
+/// The OCSP response as an RFC 5940 OtherRevocationInfoFormat.
+fn ocsp_choice(response: &[u8]) -> Vec<u8> {
+    let mut body = vec![0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x10, 0x02];
+    body.extend_from_slice(response);
+    enc(0xa1, &body)
+}
+
+/// Phase D (5.1), inside the one test: roots and stored revocation data
+/// are process-wide.
+fn revocation() {
+    use crate::revocation::{add_revocation, clear_revocation, ocsp_request};
+    clear_trust_roots();
+    clear_revocation();
+    let root = issue("Rev Root", None, true, None, (-1000, 3650));
+    let stranger = issue("Other Root", None, true, None, (-1000, 3650));
+    let leaf = |cn: &str| issue(cn, Some(&root), false, Some(Leaf::Sign), (-100, 365));
+    let (good, lost, moved, stapled) = (
+        leaf("gus@example.com"),
+        leaf("lou@example.com"),
+        leaf("mo@example.com"),
+        leaf("sam@example.com"),
+    );
+    set_trust_roots(&pem(&[&root.cert])).unwrap();
+    // lou's key was compromised 10 days ago; mo moved on 10 days ago.
+    let list = crl(&root, &[(&lost.cert, 10, 1), (&moved.cert, 10, 4)], (-1, 7));
+    let verdict = |who: &Issued, sender: &str, choices: &[Vec<u8>], at: Option<i64>| {
+        let sig = sign(DATA, &entry(who), SignAlg::RsaPkcs1).unwrap();
+        let sig = if choices.is_empty() { sig } else { with_crls(&sig, choices) };
+        with_verify_time(at, || verify_detached(DATA, &sig, None, Some(sender)).unwrap())
+    };
+
+    // Nothing carried or stored: not checked, but the issuer is named.
+    let v = verdict(&lost, "lou@example.com", &[], None);
+    assert_eq!(v.chain, ChainStatus::TrustedRoot);
+    assert_eq!(v.revocation, Revocation::default());
+    assert_eq!(
+        v.issuer_cert_pem.as_deref(),
+        Some(std::str::from_utf8(&root.cert.to_pem().unwrap()).unwrap())
+    );
+
+    // A CRL the message carries.
+    let v = verdict(&lost, "lou@example.com", std::slice::from_ref(&list), None);
+    assert_eq!(v.validity, SignatureValidity::CryptographicallyValid);
+    assert_eq!(v.revocation.status, RevocationStatus::Revoked);
+    assert_eq!(v.revocation.reason.as_deref(), Some("keyCompromise"));
+    assert_eq!(v.revocation.source, Some(RevocationSource::Message));
+    assert_eq!(v.revocation.kind, Some(RevocationKind::Crl));
+    assert!(v.revocation.revoked_at.unwrap() < now() - 9 * 86_400);
+    let v = verdict(&good, "gus@example.com", std::slice::from_ref(&list), None);
+    assert_eq!(v.revocation.status, RevocationStatus::Good);
+
+    // Signed before a revocation that was no compromise: still good then.
+    let month_ago = Some(now() - 20 * 86_400);
+    let v = verdict(&moved, "mo@example.com", std::slice::from_ref(&list), month_ago);
+    assert_eq!(v.revocation.status, RevocationStatus::Good);
+    let v = verdict(&lost, "lou@example.com", std::slice::from_ref(&list), month_ago);
+    assert_eq!(v.revocation.status, RevocationStatus::Revoked);
+
+    // Past its nextUpdate the CRL no longer counts.
+    let later = Some(now() + 30 * 86_400);
+    let v = verdict(&lost, "lou@example.com", std::slice::from_ref(&list), later);
+    assert_eq!(v.revocation.status, RevocationStatus::NotChecked);
+
+    // A CRL signed by another CA is ignored.
+    let forged = crl(&stranger, &[(&good.cert, 1, 1)], (-1, 7));
+    let v = verdict(&good, "gus@example.com", &[forged], None);
+    assert_eq!(v.revocation.status, RevocationStatus::NotChecked);
+
+    // OCSP responses carried in the message (RFC 5940).
+    let revoked = ocsp(&root, &stapled.cert, &root.cert, Some((2, 1)));
+    let v = verdict(&stapled, "sam@example.com", &[ocsp_choice(&revoked)], None);
+    assert_eq!(v.revocation.status, RevocationStatus::Revoked);
+    assert_eq!(v.revocation.kind, Some(RevocationKind::Ocsp));
+    assert_eq!(v.revocation.reason.as_deref(), Some("keyCompromise"));
+    let fine = ocsp(&root, &good.cert, &root.cert, None);
+    let v = verdict(&good, "gus@example.com", &[ocsp_choice(&fine)], None);
+    assert_eq!(v.revocation.status, RevocationStatus::Good);
+    let forged = ocsp(&stranger, &stapled.cert, &root.cert, Some((2, 1)));
+    let v = verdict(&stapled, "sam@example.com", &[ocsp_choice(&forged)], None);
+    assert_eq!(v.revocation.status, RevocationStatus::NotChecked);
+
+    // Imported data counts for later messages and certificate checks.
+    let list_pem = pem::encode(&pem::Pem::new("X509 CRL", list.clone()));
+    assert_eq!(add_revocation(list_pem.as_bytes(), RevocationSource::Imported).unwrap(), 1);
+    assert_eq!(add_revocation(&list, RevocationSource::Imported).unwrap(), 1);
+    assert_eq!(add_revocation(&revoked, RevocationSource::Fetched).unwrap(), 2);
+    assert!(add_revocation(b"junk", RevocationSource::Imported).is_err());
+    let v = verdict(&lost, "lou@example.com", &[], None);
+    assert_eq!(v.revocation.status, RevocationStatus::Revoked);
+    assert_eq!(v.revocation.source, Some(RevocationSource::Imported));
+    let c = check_certificate(&pem(&[&stapled.cert]), None, CertPurpose::SmimeSign).unwrap();
+    assert_eq!(c.revocation.status, RevocationStatus::Revoked);
+    assert_eq!(c.revocation.source, Some(RevocationSource::Fetched));
+    let c = check_certificate(&pem(&[&good.cert]), None, CertPurpose::SmimeSign).unwrap();
+    assert_eq!(c.revocation.status, RevocationStatus::Good);
+
+    // An untrusted chain is never checked.
+    clear_trust_roots();
+    let v = verdict(&lost, "lou@example.com", &[list], None);
+    assert_eq!(v.revocation.status, RevocationStatus::NotChecked);
+    assert_eq!(v.issuer_cert_pem, None);
+
+    let request = ocsp_request(&pem(&[&good.cert]), &pem(&[&root.cert])).unwrap();
+    assert_eq!(request[0], 0x30);
+    clear_revocation();
 }

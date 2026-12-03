@@ -29,4 +29,8 @@ pub use types::*;
 /// given time), `scomm_smime_add_intermediates_v1`, the verdict's
 /// `certificate_expired_now` and `ca_certs_pem`, `key_type` (P-256, P-384)
 /// in certificate requests and `policy_oids` in certificate details.
-pub const ABI_VERSION: u32 = 12;
+/// 13: revocation from CRLs and OCSP responses (`revocation` and its
+/// details, `issuer_cert_pem` in the verdict and certificate check),
+/// `scomm_smime_add_revocation_v1`, `scomm_smime_ocsp_request_v1`, and
+/// `ocsp_urls`/`crl_urls` in certificate details.
+pub const ABI_VERSION: u32 = 13;

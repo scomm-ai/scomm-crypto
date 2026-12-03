@@ -223,8 +223,13 @@ pub struct SignatureVerdict {
     pub email_match: Option<bool>,
     /// SHA-1 or MD5 digest, or an RSA key under 2048 bits.
     pub weak_algorithm: bool,
-    /// Always false: revocation needs a server and the app contacts none.
-    pub revocation_checked: bool,
+    /// The signer certificate's revocation status from CRLs and OCSP
+    /// responses the message carries or the app added (task 5.1). Checked
+    /// only for a trusted chain.
+    pub revocation: Revocation,
+    /// The certificate that issued the signer's, as PEM, when the chain is
+    /// trusted: what an OCSP request names (task 5.3).
+    pub issuer_cert_pem: Option<String>,
     /// The signer certificate's end date is past now, even when the chain
     /// was judged at an earlier time (task 4.5: "trusted, certificate has
     /// since expired").
@@ -247,7 +252,8 @@ impl SignatureVerdict {
             chain_top_ca_pem: None,
             email_match: None,
             weak_algorithm: false,
-            revocation_checked: false,
+            revocation: Revocation::default(),
+            issuer_cert_pem: None,
             certificate_expired_now: false,
             ca_certs_pem: Vec::new(),
         }
@@ -267,6 +273,51 @@ pub struct CertCheck {
     /// As in [`SignatureVerdict::org_anchor_id`].
     pub org_anchor_id: Option<String>,
     pub email_match: Option<bool>,
+    /// As in [`SignatureVerdict::revocation`], from the data the app added.
+    pub revocation: Revocation,
+    /// As in [`SignatureVerdict::issuer_cert_pem`].
+    pub issuer_cert_pem: Option<String>,
+}
+
+/// Whether a certificate was found revoked (task 5.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RevocationStatus {
+    /// No fresh CRL or OCSP response covers the certificate.
+    #[default]
+    NotChecked,
+    Good,
+    Revoked,
+}
+
+/// Where the revocation data that decided came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevocationSource {
+    /// Carried in the signed message (RFC 5940).
+    Message,
+    /// Added by the user.
+    Imported,
+    /// Fetched online with the user's opt-in (task 5.3).
+    Fetched,
+}
+
+/// A CRL or an OCSP response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevocationKind {
+    Crl,
+    Ocsp,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Revocation {
+    pub status: RevocationStatus,
+    /// RFC 5280 reason name (`keyCompromise`, …) when revoked and given.
+    pub reason: Option<String>,
+    /// Unix seconds, when revoked.
+    pub revoked_at: Option<i64>,
+    pub source: Option<RevocationSource>,
+    pub kind: Option<RevocationKind>,
+    /// The deciding CRL's or response's thisUpdate, Unix seconds.
+    pub updated_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default)]

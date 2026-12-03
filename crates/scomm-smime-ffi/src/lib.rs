@@ -6,7 +6,7 @@ use std::ptr;
 use std::slice;
 
 use scomm_smime_cms::{
-    add_intermediates, add_mldsa_certificates, cert_info, reissue_self_signed, check_certificate, create_csr, import, remove_entries, set_org_anchors,
+    add_intermediates, add_mldsa_certificates, add_revocation, ocsp_request, cert_info, reissue_self_signed, check_certificate, create_csr, import, remove_entries, set_org_anchors,
     set_trust_roots, with_verify_time, CmsSmime, DecryptEnvelope, MAX_PLAINTEXT_LEN,
 };
 use scomm_smime_core::*;
@@ -160,6 +160,35 @@ fn chain_name(c: ChainStatus) -> &'static str {
     }
 }
 
+fn revocation_name(s: RevocationStatus) -> &'static str {
+    match s {
+        RevocationStatus::NotChecked => "not-checked",
+        RevocationStatus::Good => "good",
+        RevocationStatus::Revoked => "revoked",
+    }
+}
+
+/// `{reason, revoked_at, source, kind, updated_at}`; null when not checked.
+fn revocation_json(r: &Revocation) -> serde_json::Value {
+    if r.status == RevocationStatus::NotChecked {
+        return serde_json::Value::Null;
+    }
+    json!({
+        "reason": r.reason,
+        "revoked_at": r.revoked_at,
+        "source": r.source.map(|s| match s {
+            RevocationSource::Message => "message",
+            RevocationSource::Imported => "imported",
+            RevocationSource::Fetched => "fetched",
+        }),
+        "kind": r.kind.map(|k| match k {
+            RevocationKind::Crl => "crl",
+            RevocationKind::Ocsp => "ocsp",
+        }),
+        "updated_at": r.updated_at,
+    })
+}
+
 /// Verdict JSON (`design.md` "Trust model", "Verdict").
 fn verdict_json(v: &SignatureVerdict) -> String {
     json!({
@@ -176,7 +205,9 @@ fn verdict_json(v: &SignatureVerdict) -> String {
         "chain_top_ca_pem": v.chain_top_ca_pem,
         "email_match": v.email_match,
         "weak_algorithm": v.weak_algorithm,
-        "revocation": "not-checked",
+        "revocation": revocation_name(v.revocation.status),
+        "revocation_details": revocation_json(&v.revocation),
+        "issuer_cert_pem": v.issuer_cert_pem,
         "certificate_expired_now": v.certificate_expired_now,
         "ca_certs_pem": v.ca_certs_pem,
     })
@@ -779,6 +810,52 @@ pub unsafe extern "C" fn scomm_smime_add_intermediates_v1(
     })
 }
 
+/// ABI 13. Adds CRLs (PEM or DER) or one OCSP response (DER) that the user
+/// imported (`source` 0) or the app fetched with the user's opt-in (1);
+/// writes how many the store holds. Refuses anything else.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_add_revocation_v1(
+    data: *const u8,
+    data_len: usize,
+    source: i32,
+    count_out: *mut usize,
+) -> i32 {
+    let data = read_slice(data, data_len).to_vec();
+    run(|| {
+        clear_error();
+        let source = match source {
+            0 => RevocationSource::Imported,
+            1 => RevocationSource::Fetched,
+            other => return Err(SmimeError::InvalidArgument(format!("source {other}"))),
+        };
+        let n = add_revocation(&data, source)?;
+        unsafe { *count_out = n };
+        Ok(0)
+    })
+}
+
+/// ABI 13. A DER OCSP request for a certificate and its issuer (PEM each).
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_ocsp_request_v1(
+    cert_pem: *const u8,
+    cert_pem_len: usize,
+    issuer_pem: *const u8,
+    issuer_pem_len: usize,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    let cert_pem = read_slice(cert_pem, cert_pem_len).to_vec();
+    let issuer_pem = read_slice(issuer_pem, issuer_pem_len).to_vec();
+    *out = ptr::null_mut();
+    *out_len = 0;
+    run(|| {
+        clear_error();
+        let der = ocsp_request(&cert_pem, &issuer_pem)?;
+        unsafe { write_buf(&der, out, out_len) };
+        Ok(0)
+    })
+}
+
 /// Path B check of a certificate (with its chain, PEM) for signing
 /// (`purpose` 0) or encryption (1); JSON `{chain, email_match}`.
 #[no_mangle]
@@ -807,6 +884,9 @@ pub unsafe extern "C" fn scomm_smime_check_certificate(
             "chain": chain_name(c.chain),
             "org_anchor_id": c.org_anchor_id,
             "email_match": c.email_match,
+            "revocation": revocation_name(c.revocation.status),
+            "revocation_details": revocation_json(&c.revocation),
+            "issuer_cert_pem": c.issuer_cert_pem,
         }).to_string();
         unsafe { write_buf(text.as_bytes(), json_out, json_len) };
         Ok(0)
@@ -1279,7 +1359,7 @@ pub extern "C" fn scomm_smime_max_plaintext_len() -> usize {
 /// Referenced by `libscomm_openpgp` so the linker keeps these CMS exports
 /// in the one client library.
 pub fn link_anchor() -> usize {
-    let exports: [*const (); 37] = [
+    let exports: [*const (); 39] = [
         scomm_smime_buffer_free as *const (),
         scomm_smime_last_error as *const (),
         scomm_smime_inspect as *const (),
@@ -1317,6 +1397,8 @@ pub fn link_anchor() -> usize {
         scomm_smime_set_org_anchors_v1 as *const (),
         scomm_smime_add_intermediates_v1 as *const (),
         scomm_smime_verify_detached_with_details_v2 as *const (),
+        scomm_smime_add_revocation_v1 as *const (),
+        scomm_smime_ocsp_request_v1 as *const (),
     ];
     exports
         .iter()

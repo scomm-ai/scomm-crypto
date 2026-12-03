@@ -43,6 +43,10 @@ pub struct CertInfo {
     /// (2.23.140.1.5.{1,2,3,4}.x: mailbox, organization, sponsor,
     /// individual).
     pub policy_oids: Vec<String>,
+    /// OCSP responder URLs (AIA), for the opt-in online check (task 5.3).
+    pub ocsp_urls: Vec<String>,
+    /// CRL distribution point URLs.
+    pub crl_urls: Vec<String>,
 }
 
 /// `KU_*` bits from `openssl/x509v3.h`, in the Dart parser's order.
@@ -186,6 +190,17 @@ struct PolicyInfo {
     qualifiers: *mut ffi::OPENSSL_STACK,
 }
 
+fn crl_urls(cert: &X509) -> Vec<String> {
+    let Some(points) = cert.crl_distribution_points() else {
+        return Vec::new();
+    };
+    points
+        .iter()
+        .filter_map(|p| p.distpoint()?.fullname())
+        .flat_map(|names| names.iter().filter_map(|n| n.uri().map(str::to_owned)))
+        .collect()
+}
+
 fn policy_oids(cert: &X509) -> Vec<String> {
     let mut out = Vec::new();
     unsafe {
@@ -289,6 +304,11 @@ pub fn cert_info(input: &[u8]) -> Result<CertInfo> {
             .or_else(|| name_value(cert.subject_name(), Nid::PKCS9_EMAILADDRESS)),
         common_name: name_value(cert.subject_name(), Nid::COMMONNAME),
         policy_oids: policy_oids(&cert),
+        ocsp_urls: cert
+            .ocsp_responders()
+            .map(|s| s.iter().map(|u| u.to_string()).collect())
+            .unwrap_or_default(),
+        crl_urls: crl_urls(&cert),
     };
     let _ = openssl::error::ErrorStack::get();
     Ok(info)

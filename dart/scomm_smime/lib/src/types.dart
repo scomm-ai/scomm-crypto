@@ -182,6 +182,80 @@ SmimeChain _chain(Object? v) => switch (v) {
   _ => SmimeChain.noChain,
 };
 
+enum SmimeRevocationStatus { notChecked, good, revoked }
+
+/// Where the deciding CRL or OCSP response came from.
+enum SmimeRevocationSource {
+  /// Carried in the signed message (RFC 5940).
+  message,
+
+  /// Added by the user ([ScommSmime.addRevocation]).
+  imported,
+
+  /// Fetched online with the user's opt-in.
+  fetched,
+}
+
+/// A certificate's revocation status from CRLs and OCSP responses, checked
+/// offline by the engine (ABI 13) and only for a trusted chain.
+class SmimeRevocation {
+  const SmimeRevocation({
+    required this.status,
+    this.reason,
+    this.revokedAt,
+    this.source,
+    this.kind,
+    this.updatedAt,
+  });
+
+  static const notChecked = SmimeRevocation(
+    status: SmimeRevocationStatus.notChecked,
+  );
+
+  final SmimeRevocationStatus status;
+
+  /// RFC 5280 reason name (`keyCompromise`, …) when revoked and given.
+  final String? reason;
+  final DateTime? revokedAt;
+  final SmimeRevocationSource? source;
+
+  /// `crl` or `ocsp`.
+  final String? kind;
+
+  /// The deciding CRL's or response's thisUpdate.
+  final DateTime? updatedAt;
+
+  bool get isRevoked => status == SmimeRevocationStatus.revoked;
+
+  /// From the `revocation` and `revocation_details` members of a verdict
+  /// or certificate check; engines before ABI 13 give not checked.
+  factory SmimeRevocation.fromJson(Object? status, Object? details) {
+    final d = details is Map ? details : const {};
+    DateTime? time(Object? v) => v is num
+        ? DateTime.fromMillisecondsSinceEpoch(v.toInt() * 1000, isUtc: true)
+        : null;
+    final s = switch (status) {
+      'good' => SmimeRevocationStatus.good,
+      'revoked' => SmimeRevocationStatus.revoked,
+      _ => SmimeRevocationStatus.notChecked,
+    };
+    if (s == SmimeRevocationStatus.notChecked) return notChecked;
+    return SmimeRevocation(
+      status: s,
+      reason: d['reason'] as String?,
+      revokedAt: time(d['revoked_at']),
+      source: switch (d['source']) {
+        'message' => SmimeRevocationSource.message,
+        'imported' => SmimeRevocationSource.imported,
+        'fetched' => SmimeRevocationSource.fetched,
+        _ => null,
+      },
+      kind: d['kind'] as String?,
+      updatedAt: time(d['updated_at']),
+    );
+  }
+}
+
 /// Per-signature verdict. `verified` is the app's decision from this plus
 /// its own pins; validity alone never means trusted.
 class SmimeSignatureVerdict {
@@ -198,6 +272,8 @@ class SmimeSignatureVerdict {
     this.emailMatch,
     this.certificateExpiredNow = false,
     this.caCertsPem = const [],
+    this.revocation = SmimeRevocation.notChecked,
+    this.issuerCertPem,
   });
 
   final SmimeValidity validity;
@@ -236,8 +312,12 @@ class SmimeSignatureVerdict {
   /// [ScommSmime.addIntermediates] (ABI 12). Never trusted by themselves.
   final List<String> caCertsPem;
 
-  /// Revocation is never checked: the app contacts no server.
-  bool get revocationChecked => false;
+  /// The signer certificate's revocation status (ABI 13).
+  final SmimeRevocation revocation;
+
+  /// The certificate that issued the signer's (PEM) when the chain is
+  /// trusted: what an OCSP request names (ABI 13).
+  final String? issuerCertPem;
 
   bool get isValid => validity == SmimeValidity.valid;
   bool get isLegacy => format == 's0';
@@ -255,6 +335,11 @@ class SmimeSignatureVerdict {
       emailMatch: json['email_match'] as bool?,
       weakAlgorithm: json['weak_algorithm'] as bool? ?? false,
       certificateExpiredNow: json['certificate_expired_now'] as bool? ?? false,
+      revocation: SmimeRevocation.fromJson(
+        json['revocation'],
+        json['revocation_details'],
+      ),
+      issuerCertPem: json['issuer_cert_pem'] as String?,
       caCertsPem: [
         for (final s in json['ca_certs_pem'] as List? ?? const [])
           if (s is String) s,
@@ -277,6 +362,8 @@ class SmimeCertCheck {
     required this.chain,
     this.emailMatch,
     this.orgAnchorId,
+    this.revocation = SmimeRevocation.notChecked,
+    this.issuerCertPem,
   });
 
   final SmimeChain chain;
@@ -285,11 +372,22 @@ class SmimeCertCheck {
   /// The organization anchor behind [SmimeChain.trustedOrgAnchor].
   final String? orgAnchorId;
 
+  /// As in [SmimeSignatureVerdict.revocation], from the data the app added.
+  final SmimeRevocation revocation;
+
+  /// As in [SmimeSignatureVerdict.issuerCertPem].
+  final String? issuerCertPem;
+
   factory SmimeCertCheck.fromJson(Map<String, dynamic> json) {
     return SmimeCertCheck(
       chain: _chain(json['chain']),
       orgAnchorId: json['org_anchor_id'] as String?,
       emailMatch: json['email_match'] as bool?,
+      revocation: SmimeRevocation.fromJson(
+        json['revocation'],
+        json['revocation_details'],
+      ),
+      issuerCertPem: json['issuer_cert_pem'] as String?,
     );
   }
 }
@@ -316,6 +414,8 @@ class SmimeCertificateInfo {
     this.emailAddress,
     this.commonName,
     this.policyOids = const [],
+    this.ocspUrls = const [],
+    this.crlUrls = const [],
   });
 
   final int version;
@@ -341,6 +441,12 @@ class SmimeCertificateInfo {
   /// certificatePolicies OIDs, dotted (ABI 12). The CA/Browser Forum S/MIME
   /// Baseline Requirements put the validation type here.
   final List<String> policyOids;
+
+  /// OCSP responder URLs from the certificate (ABI 13).
+  final List<String> ocspUrls;
+
+  /// CRL distribution point URLs (ABI 13).
+  final List<String> crlUrls;
 
   factory SmimeCertificateInfo.fromJson(Map<String, dynamic> json) {
     DateTime time(Object? v) => DateTime.fromMillisecondsSinceEpoch(
@@ -370,6 +476,8 @@ class SmimeCertificateInfo {
       emailAddress: json['email_address'] as String?,
       commonName: json['common_name'] as String?,
       policyOids: strings(json['policy_oids']),
+      ocspUrls: strings(json['ocsp_urls']),
+      crlUrls: strings(json['crl_urls']),
     );
   }
 }
