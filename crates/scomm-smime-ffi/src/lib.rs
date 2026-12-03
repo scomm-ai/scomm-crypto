@@ -6,7 +6,7 @@ use std::ptr;
 use std::slice;
 
 use scomm_smime_cms::{
-    add_mldsa_certificates, cert_info, check_certificate, create_csr, import, remove_entries,
+    add_mldsa_certificates, cert_info, reissue_self_signed, check_certificate, create_csr, import, remove_entries,
     set_trust_roots, CmsSmime, DecryptEnvelope, MAX_PLAINTEXT_LEN,
 };
 use scomm_smime_core::*;
@@ -169,6 +169,7 @@ fn verdict_json(v: &SignatureVerdict) -> String {
         }),
         "signer_fingerprint": v.signer_fingerprint,
         "signer_cert_pem": v.signer_cert_pem,
+        "encryption_cert_pem": v.encryption_cert_pem,
         "chain": chain_name(v.chain),
         "email_match": v.email_match,
         "weak_algorithm": v.weak_algorithm,
@@ -791,6 +792,32 @@ pub unsafe extern "C" fn scomm_smime_add_mldsa_certificates(
     })
 }
 
+/// ABI 10. Gives the user's own self-signed certificates the D1 extensions
+/// (KU, EKU, SAN, SKI, random serial) and certifies X25519 entries from the
+/// Ed25519 signing certificate. Writes the updated secret bundle, or leaves
+/// `out` empty when nothing needed it.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_reissue_self_signed_v1(
+    secret: *const u8,
+    secret_len: usize,
+    userid: *const u8,
+    userid_len: usize,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    let secret = read_slice(secret, secret_len).to_vec();
+    let userid = read_opt_str(userid, userid_len).unwrap_or_default();
+    *out = ptr::null_mut();
+    *out_len = 0;
+    run(|| {
+        clear_error();
+        if let Some(updated) = reissue_self_signed(&secret, &userid)? {
+            unsafe { write_buf(&updated, out, out_len) };
+        }
+        Ok(0)
+    })
+}
+
 /// ABI 4. Writes [secret] without the entries whose `spki_b64` is listed in
 /// [spkis], a JSON array of strings. Fails rather than leave no entry.
 #[no_mangle]
@@ -1132,7 +1159,7 @@ pub extern "C" fn scomm_smime_max_plaintext_len() -> usize {
 /// Referenced by `libscomm_openpgp` so the linker keeps these CMS exports
 /// in the one client library.
 pub fn link_anchor() -> usize {
-    let exports: [*const (); 33] = [
+    let exports: [*const (); 34] = [
         scomm_smime_buffer_free as *const (),
         scomm_smime_last_error as *const (),
         scomm_smime_inspect as *const (),
@@ -1166,6 +1193,7 @@ pub fn link_anchor() -> usize {
         scomm_smime_create_csr as *const (),
         scomm_smime_pop_sign_raw as *const (),
         scomm_smime_pop_ecdh_shared as *const (),
+        scomm_smime_reissue_self_signed_v1 as *const (),
     ];
     exports
         .iter()

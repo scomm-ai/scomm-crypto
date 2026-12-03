@@ -317,6 +317,8 @@ pub fn rsa_encrypt_entry(userid: &str) -> Result<KeyEntry> {
         spki_b64: String::new(),
         pkcs8_b64: Some(b64_encode(&pkcs8)),
         legacy_key_ids: Vec::new(),
+        alias_certs: Vec::new(),
+        chain_pem: String::new(),
     })
 }
 
@@ -331,6 +333,8 @@ pub fn rsa_sign_entry(userid: &str) -> Result<KeyEntry> {
         spki_b64: String::new(),
         pkcs8_b64: Some(b64_encode(&pkcs8)),
         legacy_key_ids: Vec::new(),
+        alias_certs: Vec::new(),
+        chain_pem: String::new(),
     })
 }
 
@@ -349,7 +353,15 @@ pub fn ed25519_sign_entry(userid: &str, validity_years: Option<u32>) -> Result<K
         return Err(SmimeError::InvalidKey("ed25519".into()));
     }
     let spki = ed25519_spki(&raw_public);
-    let cert = self_signed_ed25519(userid, &seed, &spki, validity_years)?;
+    let cert = crate::ee_cert::pem(&crate::ee_cert::build(
+        userid,
+        &key,
+        crate::ee_cert::Usage::Signing,
+        None,
+        &key,
+        None,
+        crate::ee_cert::new_validity(validity_years)?,
+    )?)?;
     Ok(KeyEntry {
         alg: ALG_ED25519.to_string(),
         purpose: "signing".into(),
@@ -357,6 +369,8 @@ pub fn ed25519_sign_entry(userid: &str, validity_years: Option<u32>) -> Result<K
         spki_b64: b64_encode(&spki),
         pkcs8_b64: Some(b64_encode(&seed)),
         legacy_key_ids: Vec::new(),
+        alias_certs: Vec::new(),
+        chain_pem: String::new(),
     })
 }
 
@@ -416,90 +430,19 @@ pub fn ed25519_spki(raw32: &[u8]) -> Vec<u8> {
     out
 }
 
-fn self_signed_ed25519(
+/// An X25519 encryption entry. With [signing] (the identity's Ed25519
+/// signing entry) it carries a certificate issued by that signing
+/// certificate (D1); without one it is a bare key.
+pub fn x25519_encrypt_entry_for(
     userid: &str,
-    seed: &[u8],
-    spki: &[u8],
-    validity_years: Option<u32>,
-) -> Result<String> {
-    let email = parse_email(userid);
-    let (cn, extensions) = subject_and_extensions(&email, true, false)?;
-    let (not_before, not_after) = validity_window(validity_years);
-    let sig_alg = oid(&[1, 3, 101, 112]);
-    let tbs = yasna::construct_der(|w| {
-        w.write_sequence(|w| {
-            w.next().write_tagged(Tag::context(0), |w| {
-                w.write_u8(2);
-            });
-            w.next().write_u64(1);
-            w.next().write_sequence(|w| {
-                w.next().write_oid(&sig_alg);
-            });
-            w.next().write_der(&cn);
-            w.next().write_sequence(|w| {
-                w.next().write_der(&generalized_time(&not_before));
-                w.next().write_der(&generalized_time(&not_after));
-            });
-            w.next().write_der(&cn);
-            w.next().write_der(spki);
-            w.next().write_tagged(Tag::context(3), |w| {
-                w.write_der(&extensions);
-            });
-        });
-    });
-    let sig = ed25519_sign(seed, &tbs)?;
-    let cert_der = yasna::construct_der(|w| {
-        w.write_sequence(|w| {
-            w.next().write_der(&tbs);
-            w.next().write_sequence(|w| {
-                w.next().write_oid(&sig_alg);
-            });
-            w.next().write_bitvec_bytes(&sig, sig.len() * 8);
-        });
-    });
-    Ok(pem::Pem::new("CERTIFICATE", cert_der).to_string())
-}
-
-fn subject_and_extensions(email: &str, sign: bool, encrypt: bool) -> Result<(Vec<u8>, Vec<u8>)> {
-    let mut ku_byte = 0u8;
-    if sign {
-        ku_byte |= 0x80;
+    signing: Option<&KeyEntry>,
+) -> Result<KeyEntry> {
+    let mut entry = x25519_encrypt_entry()?;
+    if let Some(signing) = signing {
+        let raw = x25519_raw_from_spki_or_raw(&crate::bundle::b64_decode(&entry.spki_b64)?)?;
+        entry.cert_pem = crate::ee_cert::x25519_cert(userid, &raw, signing, None)?;
     }
-    if encrypt {
-        ku_byte |= 0x20;
-    }
-    let cn = yasna::construct_der(|w| {
-        w.write_sequence(|w| {
-            w.next().write_set_of(|w| {
-                w.next().write_sequence(|w| {
-                    w.next().write_oid(&oid(&[2, 5, 4, 3]));
-                    w.next().write_utf8_string(email);
-                });
-            });
-        });
-    });
-    let san = yasna::construct_der(|w| {
-        w.write_sequence(|w| {
-            w.next().write_tagged(Tag::context(1), |w| {
-                w.write_ia5_string(email);
-            });
-        });
-    });
-    let ku_ext = yasna::construct_der(|w| w.write_bitvec_bytes(&[ku_byte], 8));
-    let extensions = yasna::construct_der(|w| {
-        w.write_sequence(|w| {
-            w.next().write_sequence(|w| {
-                w.next().write_oid(&oid(&[2, 5, 29, 15]));
-                w.next().write_bool(true);
-                w.next().write_bytes(&ku_ext);
-            });
-            w.next().write_sequence(|w| {
-                w.next().write_oid(&oid(&[2, 5, 29, 17]));
-                w.next().write_bytes(&san);
-            });
-        });
-    });
-    Ok((cn, extensions))
+    Ok(entry)
 }
 
 pub fn x25519_encrypt_entry() -> Result<KeyEntry> {
@@ -511,5 +454,7 @@ pub fn x25519_encrypt_entry() -> Result<KeyEntry> {
         spki_b64: b64_encode(&spki),
         pkcs8_b64: Some(b64_encode(&secret)),
         legacy_key_ids: Vec::new(),
+        alias_certs: Vec::new(),
+        chain_pem: String::new(),
     })
 }

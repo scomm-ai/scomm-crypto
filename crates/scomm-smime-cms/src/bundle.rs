@@ -21,6 +21,14 @@ pub struct KeyEntry {
     /// references to the old ID still resolve. Additive; absent when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub legacy_key_ids: Vec<String>,
+    /// Certificates this entry had before a D1 reissue, for the same key, so
+    /// older messages naming them still match. Additive; absent when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alias_certs: Vec<String>,
+    /// CA intermediates the certificate was issued under (PEM, starting with
+    /// its issuer), sent in SignedData. Empty for self-signed keys.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub chain_pem: String,
 }
 
 impl KeyBundle {
@@ -37,6 +45,8 @@ impl KeyBundle {
                     spki_b64: e.spki_b64.clone(),
                     pkcs8_b64: None,
                     legacy_key_ids: e.legacy_key_ids.clone(),
+                    alias_certs: e.alias_certs.clone(),
+                    chain_pem: e.chain_pem.clone(),
                 })
                 .collect(),
         };
@@ -70,6 +80,8 @@ impl KeyBundle {
                         None
                     },
                     legacy_key_ids: Vec::new(),
+                    alias_certs: Vec::new(),
+                    chain_pem: String::new(),
                 }],
             });
         }

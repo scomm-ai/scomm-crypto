@@ -77,7 +77,8 @@ fn check_profile(cert_pem: &str) {
         &*Asn1Time::from_str("20340101000000Z").unwrap()
     );
     let serial = cert.serial_number().to_bn().unwrap();
-    assert_eq!(serial.num_bytes(), 16);
+    // D1: a random 159-bit serial, so 20 bytes.
+    assert_eq!(serial.num_bytes(), 20);
     let text = String::from_utf8(cert.to_text().unwrap()).unwrap();
     assert!(text.contains("X509v3 Key Usage: critical"), "{text}");
     assert!(text.contains("Digital Signature"), "{text}");

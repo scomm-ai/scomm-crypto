@@ -21,15 +21,16 @@ fn scomm_ed25519_certificate() {
     assert_eq!(i.version, 3);
     assert_eq!(i.public_key_algorithm, "ed25519");
     assert_eq!(i.key_bits, 256);
-    assert_eq!(i.subject_dn, "CN=alice@example.com");
+    // D1: CN is the display name; the address is in the SAN.
+    assert_eq!(i.subject_dn, "CN=Alice");
     assert_eq!(i.issuer_dn, i.subject_dn);
     assert!(i.is_self_signed);
-    // Scomm's own certificates are valid 2024-01-01 to 2034-01-01.
+    // Without a lifetime, certificates are valid 2024-01-01 to 2034-01-01.
     assert_eq!((i.not_before, i.not_after), (1_704_067_200, 2_019_686_400));
-    assert_eq!(i.key_usages, ["Digital Signature"]);
-    assert!(i.extended_key_usages.is_empty());
+    assert_eq!(i.key_usages, ["Digital Signature", "Non Repudiation"]);
+    assert_eq!(i.extended_key_usages, ["E-mail Protection"]);
     assert_eq!(i.email_address.as_deref(), Some("alice@example.com"));
-    assert_eq!(i.common_name.as_deref(), Some("alice@example.com"));
+    assert_eq!(i.common_name.as_deref(), Some("Alice"));
     // DER input gives the same answer; the pin fingerprint is the SPKI hash.
     let der = X509::from_pem(e.cert_pem.as_bytes())
         .unwrap()

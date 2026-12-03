@@ -15,7 +15,7 @@ use openssl::x509::{X509Ref, X509};
 use openssl_sys as ffi;
 use scomm_smime_core::*;
 
-use crate::bundle::{b64_decode, KeyEntry};
+use crate::bundle::{b64_decode, KeyBundle, KeyEntry};
 use crate::cert::rsa_from_pkcs8;
 use crate::pqc;
 use crate::reader::ossl_failed;
@@ -64,6 +64,22 @@ extern "C" {
         psig: *mut *mut ffi::X509_ALGOR,
     );
     fn CMS_get1_certs(cms: *mut ffi::CMS_ContentInfo) -> *mut ffi::stack_st_X509;
+    fn CMS_add1_cert(cms: *mut ffi::CMS_ContentInfo, cert: *mut ffi::X509) -> c_int;
+    fn CMS_signed_add1_attr(si: *mut c_void, attr: *mut c_void) -> c_int;
+    fn CMS_signed_get_attr_by_OBJ(
+        si: *const c_void,
+        obj: *const ffi::ASN1_OBJECT,
+        lastpos: c_int,
+    ) -> c_int;
+    fn CMS_signed_get_attr(si: *const c_void, loc: c_int) -> *mut c_void;
+    fn X509_ATTRIBUTE_get0_type(attr: *mut c_void, idx: c_int) -> *mut ffi::ASN1_TYPE;
+    fn d2i_X509_ATTRIBUTE(
+        a: *mut *mut c_void,
+        pp: *mut *const u8,
+        length: std::ffi::c_long,
+    ) -> *mut c_void;
+    fn X509_ATTRIBUTE_free(attr: *mut c_void);
+    fn i2d_ASN1_TYPE(a: *mut ffi::ASN1_TYPE, out: *mut *mut u8) -> c_int;
 }
 
 /// `openssl/cms.h` and `openssl/rsa.h`.
@@ -139,7 +155,137 @@ impl SignAlg {
 /// certificate and content type, message digest and signing time as the
 /// only signed attributes.
 pub(crate) fn sign(data: &[u8], entry: &KeyEntry, alg: SignAlg) -> Result<Vec<u8>> {
-    sign_with_digest(data, entry, alg, alg.digest())
+    sign_with_digest(data, entry, alg, alg.digest(), None)
+}
+
+/// [sign] for a whole identity (D2): the signed attributes also name the
+/// identity's encryption certificate, and the `certificates` field carries
+/// it with the CA intermediates, so a recipient can reply encrypted.
+pub(crate) fn sign_for_bundle(
+    data: &[u8],
+    entry: &KeyEntry,
+    alg: SignAlg,
+    bundle: &KeyBundle,
+) -> Result<Vec<u8>> {
+    sign_with_digest(data, entry, alg, alg.digest(), Some(bundle))
+}
+
+/// The OIDs D2 uses.
+const OID_SMIME_CAPABILITIES: &[u64] = &[1, 2, 840, 113549, 1, 9, 15];
+const OID_ENCRYP_KEY_PREF: &[u64] = &[1, 2, 840, 113549, 1, 9, 16, 2, 11];
+const OID_MS_OE_KEY_PREF: &[u64] = &[1, 3, 6, 1, 4, 1, 311, 16, 4];
+const OID_AES256_GCM: &[u64] = &[2, 16, 840, 1, 101, 3, 4, 1, 46];
+const OID_AES256_CBC: &[u64] = &[2, 16, 840, 1, 101, 3, 4, 1, 42];
+const OID_RSAES_OAEP: &[u64] = &[1, 2, 840, 113549, 1, 1, 7];
+const OID_X25519: &[u64] = &[1, 3, 101, 110];
+const OID_ECDH_SHA256_KDF: &[u64] = &[1, 3, 132, 1, 11, 1];
+const OID_ECDH_SHA384_KDF: &[u64] = &[1, 3, 132, 1, 11, 2];
+const OID_ECDH_SHA512_KDF: &[u64] = &[1, 3, 132, 1, 11, 3];
+
+fn yasna_oid(oid: &[u64]) -> yasna::models::ObjectIdentifier {
+    yasna::models::ObjectIdentifier::from_slice(oid)
+}
+
+/// The encryption entry a recipient should reply to: the same family as the
+/// signing key when there is one, else the first with a certificate.
+fn encryption_entry_for<'a>(bundle: &'a KeyBundle, signing: &KeyEntry) -> Option<&'a KeyEntry> {
+    let with_cert = || bundle.encryption_entries().filter(|e| !e.cert_pem.is_empty());
+    let same_family = |e: &&KeyEntry| match signing.alg.as_str() {
+        ALG_ED25519 => e.alg == ALG_X25519,
+        alg if alg.contains("rsa") => e.alg.contains("rsa"),
+        alg => crate::ec::Curve::from_signing(alg)
+            .is_some_and(|c| crate::ec::Curve::from_encryption(&e.alg) == Some(c)),
+    };
+    with_cert().find(same_family).or_else(|| with_cert().next())
+}
+
+/// SMIMECapabilities: AES-256-GCM, AES-256-CBC, then the key algorithms
+/// the identity can receive with.
+fn capabilities_attribute(bundle: Option<&KeyBundle>) -> Vec<u8> {
+    let mut caps: Vec<&[u64]> = vec![OID_AES256_GCM, OID_AES256_CBC];
+    for e in bundle.into_iter().flat_map(|b| b.encryption_entries()) {
+        let oid: &[u64] = match e.alg.as_str() {
+            ALG_X25519 => OID_X25519,
+            ALG_ECDH_P256 => OID_ECDH_SHA256_KDF,
+            ALG_ECDH_P384 => OID_ECDH_SHA384_KDF,
+            ALG_ECDH_P521 => OID_ECDH_SHA512_KDF,
+            alg if alg.contains("rsa") => OID_RSAES_OAEP,
+            _ => continue,
+        };
+        if !caps.contains(&oid) {
+            caps.push(oid);
+        }
+    }
+    attribute(OID_SMIME_CAPABILITIES, |w| {
+        w.write_sequence(|w| {
+            for oid in &caps {
+                w.next().write_sequence(|w| w.next().write_oid(&yasna_oid(oid)));
+            }
+        })
+    })
+}
+
+/// `IssuerAndSerialNumber` of [cert], written into [w].
+fn issuer_and_serial(w: &mut yasna::DERWriterSeq, cert: &X509Ref) -> Result<()> {
+    let issuer = cert
+        .issuer_name()
+        .to_der()
+        .map_err(|_| SmimeError::Internal("issuer".into()))?;
+    let serial = cert
+        .serial_number()
+        .to_bn()
+        .map_err(|_| SmimeError::Internal("serial".into()))?
+        .to_vec();
+    w.next().write_der(&issuer);
+    w.next().write_bigint_bytes(&serial, true);
+    Ok(())
+}
+
+/// `id-aa-encrypKeyPref` (RFC 8551 §2.5.3, `[0] IssuerAndSerialNumber`) and
+/// Outlook's `msOE` preference (a bare `IssuerAndSerialNumber`).
+fn key_preference_attributes(cert: &X509Ref) -> Result<[Vec<u8>; 2]> {
+    let mut failed = None;
+    let pref = attribute(OID_ENCRYP_KEY_PREF, |w| {
+        w.write_tagged_implicit(yasna::Tag::context(0), |w| {
+            w.write_sequence(|w| failed = issuer_and_serial(w, cert).err())
+        })
+    });
+    let ms = attribute(OID_MS_OE_KEY_PREF, |w| {
+        w.write_sequence(|w| {
+            if let Err(e) = issuer_and_serial(w, cert) {
+                failed = Some(e);
+            }
+        })
+    });
+    match failed {
+        Some(e) => Err(e),
+        None => Ok([pref, ms]),
+    }
+}
+
+/// `Attribute ::= SEQUENCE { attrType, attrValues SET { value } }`.
+fn attribute(oid: &[u64], value: impl FnOnce(yasna::DERWriter)) -> Vec<u8> {
+    yasna::construct_der(|w| {
+        w.write_sequence(|w| {
+            w.next().write_oid(&yasna_oid(oid));
+            w.next().write_set(|w| value(w.next()));
+        })
+    })
+}
+
+/// Adds one DER `Attribute` to the signer's signed attributes.
+unsafe fn add_signed_attribute(si: *mut c_void, der: &[u8]) -> Result<()> {
+    let mut p = der.as_ptr();
+    let attr = d2i_X509_ATTRIBUTE(ptr::null_mut(), &mut p, der.len() as std::ffi::c_long);
+    if attr.is_null() {
+        return Err(ossl_failed(SmimeError::Internal("signed attribute".into())));
+    }
+    let ok = CMS_signed_add1_attr(si, attr);
+    X509_ATTRIBUTE_free(attr);
+    if ok != 1 {
+        return Err(ossl_failed(SmimeError::Internal("signed attribute".into())));
+    }
+    Ok(())
 }
 
 /// [sign] with an explicit message digest; tests use it to make weak
@@ -149,6 +295,7 @@ fn sign_with_digest(
     entry: &KeyEntry,
     alg: SignAlg,
     digest: *const ffi::EVP_MD,
+    bundle: Option<&KeyBundle>,
 ) -> Result<Vec<u8>> {
     if entry.cert_pem.is_empty() {
         return Err(SmimeError::NoSuitableSigningKey);
@@ -156,6 +303,29 @@ fn sign_with_digest(
     let cert = X509::from_pem(entry.cert_pem.as_bytes())
         .map_err(|_| ossl_failed(SmimeError::InvalidKey("X.509".into())))?;
     let key = alg.private_key(entry)?;
+    let encryption_cert = bundle
+        .and_then(|b| encryption_entry_for(b, entry))
+        .map(|e| {
+            X509::from_pem(e.cert_pem.as_bytes())
+                .map_err(|_| ossl_failed(SmimeError::InvalidKey("encryption certificate".into())))
+        })
+        .transpose()?;
+    // CA intermediates of the signing and encryption certificates, never a
+    // root: the app stores intermediates only.
+    let mut extra_certs: Vec<X509> = Vec::new();
+    for pem in [Some(&entry.chain_pem), bundle.and_then(|b| encryption_entry_for(b, entry)).map(|e| &e.chain_pem)]
+        .into_iter()
+        .flatten()
+        .filter(|p| !p.is_empty())
+    {
+        for cert in X509::stack_from_pem(pem.as_bytes()).unwrap_or_default() {
+            let der = cert.to_der().ok();
+            if !extra_certs.iter().any(|c| c.to_der().ok() == der) {
+                extra_certs.push(cert);
+            }
+        }
+    }
+    let _ = openssl::error::ErrorStack::get();
     let len = c_int::try_from(data.len())
         .map_err(|_| SmimeError::InvalidArgument("message too large".into()))?;
     let flags = CMS_DETACHED | CMS_BINARY | CMS_NOSMIMECAP;
@@ -190,6 +360,22 @@ fn sign_with_digest(
             return Err(ossl_failed(SmimeError::InvalidKey(
                 "signing key and certificate".into(),
             )));
+        }
+        // CMS_NOSMIMECAP keeps OpenSSL's own list (which offers 3DES and
+        // RC2) out; ours lists only what Scomm writes and reads.
+        add_signed_attribute(si, &capabilities_attribute(bundle))?;
+        if let Some(cert) = &encryption_cert {
+            for attr in key_preference_attributes(cert)? {
+                add_signed_attribute(si, &attr)?;
+            }
+            if CMS_add1_cert(cms.as_ptr(), cert.as_ptr()) != 1 {
+                return Err(ossl_failed(SmimeError::Internal("certificates".into())));
+            }
+        }
+        for cert in &extra_certs {
+            if CMS_add1_cert(cms.as_ptr(), cert.as_ptr()) != 1 {
+                return Err(ossl_failed(SmimeError::Internal("certificates".into())));
+            }
         }
         if alg == SignAlg::RsaPss {
             let ctx = CMS_SignerInfo_get0_pkey_ctx(si);
@@ -404,10 +590,66 @@ pub(crate) fn verify_with_algorithms(
         format: Some(SignatureFormat::S1),
         signer_fingerprint: Some(spki_fingerprint(&key)?),
         signer_cert_pem: cert.to_pem().ok().and_then(|p| String::from_utf8(p).ok()),
+        encryption_cert_pem: preferred_encryption_cert(&cms, &untrusted)
+            .and_then(|c| c.to_pem().ok())
+            .and_then(|p| String::from_utf8(p).ok()),
         chain: chain_status(&cert, &untrusted, CertPurpose::SmimeSign),
         email_match: sender.map(|e| email_match(&cert, e)),
         weak_algorithm: weak_digest || weak_key,
         revocation_checked: false,
+    })
+}
+
+/// The certificate in [certs] that the signer's encryption-key preference
+/// names (`id-aa-encrypKeyPref`, else Outlook's `msOE`), by issuer and
+/// serial. Only the signed attributes count: they are covered by the
+/// signature.
+fn preferred_encryption_cert(cms: &CmsContentInfo, certs: &Stack<X509>) -> Option<X509> {
+    let wanted = unsafe {
+        let infos = CMS_get0_SignerInfos(cms.as_ptr());
+        if infos.is_null() || ffi::OPENSSL_sk_num(infos) != 1 {
+            return None;
+        }
+        let si = ffi::OPENSSL_sk_value(infos, 0);
+        let mut found = None;
+        for oid in [OID_ENCRYP_KEY_PREF, OID_MS_OE_KEY_PREF] {
+            let text = oid.iter().map(u64::to_string).collect::<Vec<_>>().join(".");
+            let Ok(obj) = openssl::asn1::Asn1Object::from_str(&text) else {
+                continue;
+            };
+            let loc = CMS_signed_get_attr_by_OBJ(si, obj.as_ptr(), -1);
+            if loc < 0 {
+                continue;
+            }
+            let value = X509_ATTRIBUTE_get0_type(CMS_signed_get_attr(si, loc), 0);
+            if value.is_null() {
+                continue;
+            }
+            let mut out = ptr::null_mut();
+            let n = i2d_ASN1_TYPE(value, &mut out);
+            if n <= 0 || out.is_null() {
+                continue;
+            }
+            let der = std::slice::from_raw_parts(out, n as usize).to_vec();
+            ffi::CRYPTO_free(out.cast(), concat!(file!(), "\0").as_ptr().cast(), line!() as c_int);
+            found = Some(der);
+            break;
+        }
+        found
+    };
+    let _ = openssl::error::ErrorStack::get();
+    let wanted = wanted?;
+    certs.iter().find_map(|c| {
+        let mut w = yasna::construct_der(|w| {
+            w.write_sequence(|w| {
+                let _ = issuer_and_serial(w, c);
+            })
+        });
+        // `[0]` IMPLICIT differs from the bare SEQUENCE only in its tag.
+        if wanted.first() == Some(&0xA0) {
+            w[0] = 0xA0;
+        }
+        (w == wanted).then(|| c.to_owned())
     })
 }
 

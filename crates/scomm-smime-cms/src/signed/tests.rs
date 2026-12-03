@@ -171,7 +171,10 @@ fn structure_matches_the_design_per_openssl_cli() {
         for attr in ["contentType", "messageDigest", "signingTime"] {
             assert!(printed.contains(attr), "{alg:?} lacks {attr}\n{printed}");
         }
-        assert!(!printed.contains("SMIMECapabilities"), "{alg:?}\n{printed}");
+        // D2: only the algorithms Scomm writes, not OpenSSL's own list.
+        assert!(printed.contains("S/MIME Capabilities"), "{alg:?}\n{printed}");
+        assert!(printed.contains("aes-256-gcm"), "{alg:?}\n{printed}");
+        assert!(!printed.contains("des-ede3-cbc"), "{alg:?}\n{printed}");
         let (digest, signature) = match alg {
             SignAlg::RsaPkcs1 => ("sha256", "rsaEncryption"),
             SignAlg::RsaPss => ("sha256", "rsassaPss"),
@@ -359,7 +362,7 @@ fn more_than_one_signer_is_malformed() {
 #[test]
 fn sha1_digests_and_short_rsa_keys_are_weak() {
     let rsa = rsa_sign_entry("rsa@example.com").unwrap();
-    let sha1 = sign_with_digest(DATA, &rsa, SignAlg::RsaPkcs1, unsafe { ffi::EVP_sha1() }).unwrap();
+    let sha1 = sign_with_digest(DATA, &rsa, SignAlg::RsaPkcs1, unsafe { ffi::EVP_sha1() }, None).unwrap();
     let v = verify_detached(DATA, &sha1, None, None).unwrap();
     assert_eq!(v.validity, SignatureValidity::CryptographicallyValid);
     assert!(v.weak_algorithm);

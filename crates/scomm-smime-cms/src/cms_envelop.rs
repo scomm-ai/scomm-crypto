@@ -191,8 +191,9 @@ pub(crate) fn verify_detached_with_algorithms(
             let known: Vec<X509> = public
                 .into_iter()
                 .flat_map(|b| b.signing_entries())
-                .filter(|e| !e.cert_pem.is_empty())
-                .filter_map(|e| X509::from_pem(e.cert_pem.as_bytes()).ok())
+                .flat_map(|e| std::iter::once(&e.cert_pem).chain(e.alias_certs.iter()))
+                .filter(|pem| !pem.is_empty())
+                .filter_map(|pem| X509::from_pem(pem.as_bytes()).ok())
                 .collect();
             let _ = openssl::error::ErrorStack::get();
             signed::verify_with_algorithms(data, &parsed.der, &known, sender, algorithms)

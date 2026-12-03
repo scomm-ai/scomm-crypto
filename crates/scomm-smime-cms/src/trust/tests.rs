@@ -117,6 +117,8 @@ fn entry(leaf: &Issued) -> KeyEntry {
         spki_b64: String::new(),
         pkcs8_b64: Some(b64_encode(&leaf.key.private_key_to_pkcs8().unwrap())),
         legacy_key_ids: Vec::new(),
+        alias_certs: Vec::new(),
+        chain_pem: String::new(),
     }
 }
 

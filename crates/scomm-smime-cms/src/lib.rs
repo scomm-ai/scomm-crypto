@@ -4,6 +4,7 @@ mod certinfo;
 mod classify;
 mod csr;
 mod ec;
+mod ee_cert;
 mod import;
 mod cms_envelop;
 mod kekri;
@@ -18,6 +19,7 @@ pub use certinfo::{cert_info, CertInfo};
 pub use csr::{create_csr, CsrRequest, CsrResult, CSR_KEY_BITS};
 pub use import::{import, ImportResult, ImportedCertificate, MAX_IMPORT_FILE_LEN};
 pub use classify::{inspect_public_envelope, MAX_MESSAGE_LEN, MAX_PLAINTEXT_LEN};
+pub use ee_cert::reissue_self_signed;
 pub use pqc::add_mldsa_certificates;
 pub use trust::{check_certificate, set_trust_roots};
 pub use signed::SignatureAlgorithms;
@@ -25,7 +27,7 @@ pub use signed::SignatureAlgorithms;
 use scomm_smime_core::*;
 
 use bundle::KeyBundle;
-use cert::{ed25519_sign_entry, fingerprint_of, parse_email, x25519_encrypt_entry};
+use cert::{ed25519_sign_entry, fingerprint_of, parse_email, x25519_encrypt_entry_for};
 use cms_envelop::{
     decrypt_with_bundle, inspect_cms, pem_pkcs7, rsa_oaep_decrypt_raw, sign_pss_raw,
     verify_detached, verify_signature,
@@ -165,17 +167,21 @@ impl SmimeProvider for CmsSmime {
             || pqc::mldsa_sign_entry(Some(email.as_str()).filter(|e| e.contains('@')), years);
         let entries = match options.profile {
             KeyProfile::Classical => {
-                vec![x25519_encrypt_entry()?, ed25519_sign_entry(userid, years)?]
+                let signing = ed25519_sign_entry(userid, years)?;
+                vec![x25519_encrypt_entry_for(userid, Some(&signing))?, signing]
             }
             KeyProfile::ClassicalP256 => ec::entries(userid, ec::Curve::P256, years)?,
             KeyProfile::ClassicalP384 => ec::entries(userid, ec::Curve::P384, years)?,
             KeyProfile::ClassicalP521 => ec::entries(userid, ec::Curve::P521, years)?,
-            KeyProfile::PqcCms => vec![
-                x25519_encrypt_entry()?,
-                ed25519_sign_entry(userid, years)?,
+            KeyProfile::PqcCms => {
+                let signing = ed25519_sign_entry(userid, years)?;
+                vec![
+                x25519_encrypt_entry_for(userid, Some(&signing))?,
+                signing,
                 pqc::hybrid_encrypt_entry()?,
                 mldsa()?,
-            ],
+                ]
+            }
             KeyProfile::PqcEncryption => vec![pqc::hybrid_encrypt_entry()?],
             KeyProfile::PqcSigning => vec![mldsa()?],
         };
@@ -208,8 +214,10 @@ impl SmimeProvider for CmsSmime {
             .find(|e| alg.matches_entry(&e.alg))
             .ok_or(SmimeError::NoSuitableSigningKey)?;
         match alg {
-            SignAlg::RsaPkcs1 | SignAlg::Ecdsa(_) => signed::sign(data, entry, alg),
-            _ if RELEASE_2_WRITERS => signed::sign(data, entry, alg),
+            SignAlg::RsaPkcs1 | SignAlg::Ecdsa(_) => {
+                signed::sign_for_bundle(data, entry, alg, &bundle)
+            }
+            _ if RELEASE_2_WRITERS => signed::sign_for_bundle(data, entry, alg, &bundle),
             SignAlg::Ed25519 => sign_ed25519(data, entry),
             SignAlg::MlDsa65 => sign_mldsa(data, entry),
             SignAlg::RsaPss => sign_pss(data, entry),

@@ -25,6 +25,10 @@ const int scommSmimeAbiCsr = 7;
 /// ABI with the directory proofs for ECDSA, RSA PKCS#1 and NIST ECDH keys.
 const int scommSmimeAbiPop = 9;
 
+/// ABI 10: [ScommSmime.reissueSelfSigned] and the verdict's
+/// `encryption_cert_pem`.
+const int scommSmimeAbiD1 = 10;
+
 /// RSA sizes [ScommSmime.createCsr] accepts.
 const List<int> scommSmimeCsrKeyBits = [2048, 3072];
 
@@ -707,6 +711,40 @@ class ScommSmime {
         sk.len,
         e.ptr,
         e.len,
+        outPtr,
+        outLen,
+      );
+      if (code != 0) {
+        throw ScommSmimeException(code, _readLastError());
+      }
+      final out = _take(outPtr.value, outLen.value);
+      return out.isEmpty ? null : Uint8List.fromList(out);
+    });
+  }
+
+  late final _TwoInD _reissueSelfSigned = _lib.lookupFunction<_TwoInN, _TwoInD>(
+    'scomm_smime_reissue_self_signed_v1',
+  );
+
+  /// D1 certificates for the user's own self-signed keys: the updated secret
+  /// bundle, or null when every certificate is current. The key material and
+  /// the old certificates (in `alias_certs`) are kept, so old mail still
+  /// opens. Write it back only when non-null.
+  Uint8List? reissueSelfSigned({
+    required List<int> secretKey,
+    required String userId,
+  }) {
+    _requireAbi(scommSmimeAbiD1);
+    return using((arena) {
+      final sk = _copy(arena, secretKey);
+      final u = _copy(arena, utf8.encode(userId));
+      final outPtr = arena<ffi.Pointer<ffi.Uint8>>();
+      final outLen = arena<ffi.Size>();
+      final code = _reissueSelfSigned(
+        sk.ptr,
+        sk.len,
+        u.ptr,
+        u.len,
         outPtr,
         outLen,
       );

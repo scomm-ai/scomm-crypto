@@ -69,12 +69,12 @@ fn nist_curves_roundtrip_and_mixed_recipients() {
             assert_eq!(cert.public_key().unwrap().bits(), bits);
             assert!(info.is_self_signed);
             assert_eq!(info.key_bits, bits);
-            let usage = if entry["purpose"] == "signing" {
-                "Digital Signature"
+            let usage: &[&str] = if entry["purpose"] == "signing" {
+                &["Digital Signature", "Non Repudiation"]
             } else {
-                "Key Agreement"
+                &["Key Agreement"]
             };
-            assert_eq!(info.key_usages, vec![usage.to_string()]);
+            assert_eq!(info.key_usages, usage);
             assert!(info
                 .extended_key_usages
                 .iter()

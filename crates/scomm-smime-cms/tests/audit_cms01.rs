@@ -27,6 +27,7 @@ fn cms02_pqc_signature_shape() {
 
 #[test]
 fn int02_fixed_serial_and_validity() {
+    // INT-02 is fixed by D1: every certificate gets a random 159-bit serial.
     let certs = |k: &GeneratedKey, alg: &str| -> X509 {
         let v: serde_json::Value = serde_json::from_slice(&k.public).unwrap();
         let pem = v["entries"].as_array().unwrap().iter()
@@ -38,8 +39,8 @@ fn int02_fixed_serial_and_validity() {
     let (ea, eb) = (certs(&a, ALG_ED25519), certs(&b, ALG_ED25519));
     let sn = |c: &X509| c.serial_number().to_bn().unwrap().to_dec_str().unwrap().to_string();
     println!("ed25519 serials {} {}; validity {} - {}", sn(&ea), sn(&eb), ea.not_before(), ea.not_after());
-    assert_eq!(sn(&ea), "1");
-    assert_eq!(sn(&ea), sn(&eb));
+    assert_ne!(sn(&ea), sn(&eb));
+    assert!(ea.serial_number().to_bn().unwrap().num_bits() > 120);
     assert_eq!(ea.issuer_name().to_der().unwrap(), eb.issuer_name().to_der().unwrap());
     assert_eq!(ea.not_after().to_string(), eb.not_after().to_string());
     let (ma, mb) = (certs(&a, ALG_MLDSA65), certs(&b, ALG_MLDSA65));

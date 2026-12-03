@@ -791,6 +791,8 @@ fn rsa_entry() -> (KeyEntry, openssl::pkey::PKey<openssl::pkey::Private>) {
         spki_b64: String::new(),
         pkcs8_b64: Some(b64_encode(&key.private_key_to_pkcs8().unwrap())),
         legacy_key_ids: Vec::new(),
+        alias_certs: Vec::new(),
+        chain_pem: String::new(),
     };
     (entry, key)
 }

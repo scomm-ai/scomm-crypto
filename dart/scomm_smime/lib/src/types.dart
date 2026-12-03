@@ -187,6 +187,7 @@ class SmimeSignatureVerdict {
     this.format,
     this.signerFingerprint,
     this.signerCertPem,
+    this.encryptionCertPem,
     this.emailMatch,
   });
 
@@ -199,6 +200,11 @@ class SmimeSignatureVerdict {
   /// for S0 and S1, and the value pins are keyed by.
   final String? signerFingerprint;
   final String? signerCertPem;
+
+  /// The certificate the signer asks replies to be encrypted to
+  /// (`id-aa-encrypKeyPref`, else the msOE attribute), when the signature
+  /// carries it. Null otherwise.
+  final String? encryptionCertPem;
   final SmimeChain chain;
 
   /// Null when no sender was given or there is no certificate.
@@ -217,6 +223,7 @@ class SmimeSignatureVerdict {
       format: json['format'] as String?,
       signerFingerprint: json['signer_fingerprint'] as String?,
       signerCertPem: json['signer_cert_pem'] as String?,
+      encryptionCertPem: json['encryption_cert_pem'] as String?,
       chain: _chain(json['chain']),
       emailMatch: json['email_match'] as bool?,
       weakAlgorithm: json['weak_algorithm'] as bool? ?? false,

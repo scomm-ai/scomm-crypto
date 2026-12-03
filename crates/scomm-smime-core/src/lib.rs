@@ -21,4 +21,6 @@ pub use types::*;
 /// 8: NIST EC profiles 4/5/6, ECDSA and CMS ECDH support.
 /// 9: `scomm_smime_pop_sign_raw` and `scomm_smime_pop_ecdh_shared`, the
 /// directory proofs of possession for ECDSA, RSA PKCS#1 and NIST ECDH keys.
-pub const ABI_VERSION: u32 = 9;
+/// 10: `scomm_smime_reissue_self_signed_v1` (D1 certificates for the user's
+/// own keys) and `encryption_cert_pem` in the signature verdict.
+pub const ABI_VERSION: u32 = 10;

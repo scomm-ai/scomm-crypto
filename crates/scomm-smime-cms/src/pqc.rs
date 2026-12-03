@@ -205,6 +205,8 @@ pub fn hybrid_encrypt_entry() -> Result<KeyEntry> {
         spki_b64: b64_encode(&spki),
         pkcs8_b64: Some(b64_encode(&secret)),
         legacy_key_ids: Vec::new(),
+        alias_certs: Vec::new(),
+        chain_pem: String::new(),
     })
 }
 
@@ -218,51 +220,19 @@ pub(crate) fn mldsa_certificate(
     email: &str,
     validity_years: Option<u32>,
 ) -> Result<String> {
-    use openssl::asn1::{Asn1Integer, Asn1Time};
-    use openssl::bn::BigNum;
-    use openssl::x509::extension::{KeyUsage, SubjectAlternativeName};
-    use openssl::x509::{X509Name, X509};
-    let failed = |what: &str| SmimeError::Internal(format!("ML-DSA certificate: {what}"));
     let seed = b64_decode(entry.pkcs8_b64.as_ref().ok_or(SmimeError::NoSuitableSigningKey)?)?;
     let key = mldsa_pkey(&seed)?;
-    let mut name = X509Name::builder().map_err(|_| failed("name"))?;
-    name.append_entry_by_text("CN", email).map_err(|_| failed("CN"))?;
-    let name = name.build();
-    let mut serial = [0u8; 16];
-    rand_bytes(&mut serial).map_err(|_| failed("serial"))?;
-    serial[0] = (serial[0] & 0x7f) | 0x01; // positive, full 16 bytes
-    let serial: Asn1Integer = BigNum::from_slice(&serial)
-        .and_then(|b| b.to_asn1_integer())
-        .map_err(|_| failed("serial"))?;
-    let mut b = X509::builder().map_err(|_| failed("builder"))?;
-    b.set_version(2).map_err(|_| failed("version"))?;
-    b.set_serial_number(&serial).map_err(|_| failed("serial"))?;
-    b.set_subject_name(&name).map_err(|_| failed("subject"))?;
-    b.set_issuer_name(&name).map_err(|_| failed("issuer"))?;
-    b.set_pubkey(&key).map_err(|_| failed("key"))?;
-    let (not_before, not_after) = crate::cert::validity_window(validity_years);
-    let not_before = Asn1Time::from_str(&not_before).map_err(|_| failed("validity"))?;
-    let not_after = Asn1Time::from_str(&not_after).map_err(|_| failed("validity"))?;
-    b.set_not_before(&not_before)
-        .map_err(|_| failed("validity"))?;
-    b.set_not_after(&not_after)
-        .map_err(|_| failed("validity"))?;
-    let ku = KeyUsage::new()
-        .critical()
-        .digital_signature()
-        .build()
-        .map_err(|_| failed("key usage"))?;
-    b.append_extension(ku).map_err(|_| failed("key usage"))?;
-    let san = SubjectAlternativeName::new()
-        .email(email)
-        .build(&b.x509v3_context(None, None))
-        .map_err(|_| failed("SAN"))?;
-    b.append_extension(san).map_err(|_| failed("SAN"))?;
     // ML-DSA signs the TBS directly; X509_sign takes no digest.
-    b.sign(&key, unsafe { MessageDigest::from_ptr(std::ptr::null()) })
-        .map_err(|_| failed("sign"))?;
-    let pem = b.build().to_pem().map_err(|_| failed("PEM"))?;
-    String::from_utf8(pem).map_err(|_| failed("PEM"))
+    let cert = crate::ee_cert::build(
+        email,
+        &key,
+        crate::ee_cert::Usage::Signing,
+        None,
+        &key,
+        None,
+        crate::ee_cert::new_validity(validity_years)?,
+    )?;
+    crate::ee_cert::pem(&cert)
 }
 
 /// The checks a new certificate must pass before the bundle is written
@@ -358,6 +328,8 @@ fn bare_mldsa_sign_entry() -> Result<KeyEntry> {
         spki_b64: b64_encode(&public),
         pkcs8_b64: Some(b64_encode(&seed)),
         legacy_key_ids: Vec::new(),
+        alias_certs: Vec::new(),
+        chain_pem: String::new(),
     })
 }
 

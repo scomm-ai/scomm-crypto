@@ -152,33 +152,40 @@ pub(crate) fn decrypt(
         let Some(pkcs8) = entry.pkcs8_b64.as_ref() else {
             continue;
         };
-        let loaded = match crate::ec::Curve::from_encryption(&entry.alg) {
+        let key = match crate::ec::Curve::from_encryption(&entry.alg) {
             Some(curve) => crate::ec::private_key(entry, curve),
             None => rsa_from_pkcs8(pkcs8.as_bytes()),
-        }
-        .and_then(|key| {
-            X509::from_pem(entry.cert_pem.as_bytes())
-                .map(|cert| (key, cert))
-                .map_err(|_| ossl_failed(SmimeError::InvalidKey("X.509".into())))
-        });
-        let (key, cert) = match loaded {
-            Ok(pair) => pair,
+        };
+        let key = match key {
+            Ok(key) => key,
             Err(e) => {
                 bad_key = Some(e);
                 continue;
             }
         };
-        if unsafe { CMS_decrypt_set1_pkey(cms.as_ptr(), key.as_ptr(), cert.as_ptr()) } != 1 {
-            let _ = ErrorStack::get();
-            continue;
-        }
-        matched = true;
-        if let Ok(plaintext) = unsafe { release_plaintext(&cms) } {
-            return Ok(DecryptResult {
-                plaintext,
-                algorithm: entry.alg.clone(),
-                format: format.to_string(),
-            });
+        // The current certificate, then those a D1 reissue replaced: an
+        // older message names the certificate it was encrypted to.
+        for pem in std::iter::once(&entry.cert_pem).chain(entry.alias_certs.iter()) {
+            let cert = match X509::from_pem(pem.as_bytes()) {
+                Ok(cert) => cert,
+                Err(_) => {
+                    bad_key = Some(ossl_failed(SmimeError::InvalidKey("X.509".into())));
+                    continue;
+                }
+            };
+            if unsafe { CMS_decrypt_set1_pkey(cms.as_ptr(), key.as_ptr(), cert.as_ptr()) } != 1
+            {
+                let _ = ErrorStack::get();
+                continue;
+            }
+            matched = true;
+            if let Ok(plaintext) = unsafe { release_plaintext(&cms) } {
+                return Ok(DecryptResult {
+                    plaintext,
+                    algorithm: entry.alg.clone(),
+                    format: format.to_string(),
+                });
+            }
         }
     }
     Err(if matched {

@@ -195,6 +195,17 @@ int32_t scomm_smime_pop_ecdh_shared(const uint8_t *private_key, size_t private_k
     const uint8_t *algorithm, size_t algorithm_len,
     const uint8_t *peer_spki, size_t peer_spki_len, uint8_t **out, size_t *out_len);
 
+/* ABI 10: gives the user's own self-signed certificates the D1 extensions
+   (KU, EKU, SAN, SKI, random serial); X25519 entries get a certificate issued
+   by the Ed25519 signing certificate. The old certificate stays in the entry's
+   alias_certs, its ID in legacy_key_ids. Writes the updated secret bundle, or
+   nothing (out_len 0) when no certificate needs it. The verify verdict JSON
+   gains encryption_cert_pem: the signer's preferred encryption certificate. */
+int32_t scomm_smime_reissue_self_signed_v1(
+    const uint8_t *secret, size_t secret_len,
+    const uint8_t *userid, size_t userid_len,
+    uint8_t **out, size_t *out_len);
+
 #ifdef __cplusplus
 }
 #endif

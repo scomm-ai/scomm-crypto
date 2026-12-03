@@ -1,18 +1,11 @@
 //! Classical NIST profiles. All key, certificate and CMS crypto uses OpenSSL.
-use openssl::asn1::Asn1Time;
-use openssl::bn::{BigNum, MsbOption};
 use openssl::ec::{EcGroup, EcKey};
 use openssl::hash::MessageDigest;
 use openssl::nid::Nid;
 use openssl::pkey::{HasPublic, PKey, PKeyRef, Private};
-use openssl::x509::extension::{
-    BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAlternativeName,
-};
-use openssl::x509::{X509NameBuilder, X509};
 use scomm_smime_core::*;
 
 use crate::bundle::{b64_decode, b64_encode, KeyEntry};
-use crate::cert::{parse_email, validity_window};
 use crate::reader::ossl_failed;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +29,15 @@ impl Curve {
             Self::P256 => ALG_ECDH_P256,
             Self::P384 => ALG_ECDH_P384,
             Self::P521 => ALG_ECDH_P521,
+        }
+    }
+
+    pub(crate) fn from_signing(alg: &str) -> Option<Self> {
+        match alg {
+            ALG_ECDSA_P256 => Some(Self::P256),
+            ALG_ECDSA_P384 => Some(Self::P384),
+            ALG_ECDSA_P521 => Some(Self::P521),
+            _ => None,
         }
     }
 
@@ -108,51 +110,20 @@ pub(crate) fn entries(userid: &str, curve: Curve, years: Option<u32>) -> Result<
 fn entry(userid: &str, curve: Curve, years: Option<u32>, signing: bool) -> Result<KeyEntry> {
     let group = EcGroup::from_curve_name(curve.nid()).map_err(failed)?;
     let key = PKey::from_ec_key(EcKey::generate(&group).map_err(failed)?).map_err(failed)?;
-    let email = parse_email(userid);
-    let mut subject = X509NameBuilder::new().map_err(failed)?;
-    subject
-        .append_entry_by_nid(Nid::COMMONNAME, &email)
-        .map_err(failed)?;
-    let subject = subject.build();
-    let mut cert = X509::builder().map_err(failed)?;
-    cert.set_version(2).map_err(failed)?;
-    let mut serial = BigNum::new().map_err(failed)?;
-    serial.rand(159, MsbOption::ONE, false).map_err(failed)?;
-    let serial = serial.to_asn1_integer().map_err(failed)?;
-    cert.set_serial_number(&serial).map_err(failed)?;
-    cert.set_subject_name(&subject).map_err(failed)?;
-    cert.set_issuer_name(&subject).map_err(failed)?;
-    cert.set_pubkey(&key).map_err(failed)?;
-    let (start, end) = validity_window(years);
-    let start = Asn1Time::from_str_x509(&start).map_err(failed)?;
-    cert.set_not_before(&start).map_err(failed)?;
-    let end = Asn1Time::from_str_x509(&end).map_err(failed)?;
-    cert.set_not_after(&end).map_err(failed)?;
-    cert.append_extension(BasicConstraints::new().critical().build().map_err(failed)?)
-        .map_err(failed)?;
-    let mut usage = KeyUsage::new();
-    usage.critical();
-    if signing {
-        usage.digital_signature();
-    } else {
-        usage.key_agreement();
-    }
-    cert.append_extension(usage.build().map_err(failed)?)
-        .map_err(failed)?;
-    cert.append_extension(
-        ExtendedKeyUsage::new()
-            .email_protection()
-            .build()
-            .map_err(failed)?,
-    )
-    .map_err(failed)?;
-    let san = SubjectAlternativeName::new()
-        .email(&email)
-        .build(&cert.x509v3_context(None, None))
-        .map_err(failed)?;
-    cert.append_extension(san).map_err(failed)?;
-    cert.sign(&key, curve.digest()).map_err(failed)?;
-    let cert = cert.build();
+    // ECDH keys sign their own certificate, as other S/MIME clients expect.
+    let cert = crate::ee_cert::build(
+        userid,
+        &key,
+        if signing {
+            crate::ee_cert::Usage::Signing
+        } else {
+            crate::ee_cert::Usage::KeyAgreement
+        },
+        None,
+        &key,
+        Some(curve.digest()),
+        crate::ee_cert::new_validity(years)?,
+    )?;
     if !cert.verify(&key).map_err(failed)? {
         return Err(SmimeError::Internal("EC certificate signature".into()));
     }
@@ -169,6 +140,8 @@ fn entry(userid: &str, curve: Curve, years: Option<u32>, signing: bool) -> Resul
         spki_b64: b64_encode(&key.public_key_to_der().map_err(failed)?),
         pkcs8_b64: Some(b64_encode(&key.private_key_to_pkcs8().map_err(failed)?)),
         legacy_key_ids: Vec::new(),
+        alias_certs: Vec::new(),
+        chain_pem: String::new(),
     })
 }
 

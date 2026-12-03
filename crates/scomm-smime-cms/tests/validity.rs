@@ -40,8 +40,9 @@ fn now() -> i64 {
 #[test]
 fn every_certificate_runs_the_requested_years_from_now() {
     for (profile, certs) in [
-        (KeyProfile::Classical, 1),
-        (KeyProfile::PqcCms, 2),
+        // D1: the X25519 key has a certificate too.
+        (KeyProfile::Classical, 2),
+        (KeyProfile::PqcCms, 3),
         (KeyProfile::PqcSigning, 1),
     ] {
         for years in [1u32, 3, 10] {

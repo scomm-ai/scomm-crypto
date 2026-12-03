@@ -202,6 +202,10 @@ pub struct SignatureVerdict {
     pub signer_fingerprint: Option<String>,
     /// The signer certificate as PEM, for display and saving (S1 only).
     pub signer_cert_pem: Option<String>,
+    /// The sender's encryption certificate from the message (D2): the one
+    /// its encryption-key preference names, as PEM. `None` when the message
+    /// names none or does not carry it.
+    pub encryption_cert_pem: Option<String>,
     pub chain: ChainStatus,
     /// `X509_check_email` against the sender; `None` when no sender was
     /// given or there is no certificate.
@@ -219,6 +223,7 @@ impl SignatureVerdict {
             format: None,
             signer_fingerprint: None,
             signer_cert_pem: None,
+            encryption_cert_pem: None,
             chain: ChainStatus::NoChain,
             email_match: None,
             weak_algorithm: false,
