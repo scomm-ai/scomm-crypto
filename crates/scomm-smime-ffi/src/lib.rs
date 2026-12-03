@@ -93,12 +93,17 @@ fn run(f: impl FnOnce() -> Result<i32>) -> i32 {
 
 fn sign_algorithm(name: &[u8]) -> Result<&'static str> {
     [
-        ALG_ED25519, ALG_MLDSA65, ALG_RSA_PSS, ALG_RSA_PKCS1,
-        ALG_ECDSA_P256, ALG_ECDSA_P384, ALG_ECDSA_P521,
+        ALG_ED25519,
+        ALG_MLDSA65,
+        ALG_RSA_PSS,
+        ALG_RSA_PKCS1,
+        ALG_ECDSA_P256,
+        ALG_ECDSA_P384,
+        ALG_ECDSA_P521,
     ]
-        .into_iter()
-        .find(|alg| alg.as_bytes() == name)
-        .ok_or_else(|| SmimeError::UnsupportedAlgorithm(String::from_utf8_lossy(name).into_owned()))
+    .into_iter()
+    .find(|alg| alg.as_bytes() == name)
+    .ok_or_else(|| SmimeError::UnsupportedAlgorithm(String::from_utf8_lossy(name).into_owned()))
 }
 
 fn parse_recipients(buf: &[u8]) -> Result<Vec<Vec<u8>>> {
@@ -575,6 +580,54 @@ pub unsafe extern "C" fn scomm_smime_pop_rsa_decrypt(
         clear_error();
         let plaintext = engine().pop_rsa_decrypt(&ciphertext, &private_key, pass.as_deref())?;
         unsafe { write_buf(&plaintext, out, out_len) };
+        Ok(0)
+    })
+}
+
+/// Raw proof-of-possession signature with the signing entry named
+/// `algorithm` (ABI 9).
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_pop_sign_raw(
+    data: *const u8,
+    data_len: usize,
+    private_key: *const u8,
+    private_key_len: usize,
+    algorithm: *const u8,
+    algorithm_len: usize,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    let data = read_slice(data, data_len).to_vec();
+    let private_key = read_slice(private_key, private_key_len).to_vec();
+    let algorithm = String::from_utf8_lossy(read_slice(algorithm, algorithm_len)).into_owned();
+    run(|| {
+        clear_error();
+        let sig = engine().pop_sign_raw(&data, &private_key, &algorithm, None)?;
+        unsafe { write_buf(&sig, out, out_len) };
+        Ok(0)
+    })
+}
+
+/// Raw ECDH shared secret between the encryption entry named `algorithm`
+/// and the peer SPKI (DER), for a directory decrypt challenge (ABI 9).
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_pop_ecdh_shared(
+    private_key: *const u8,
+    private_key_len: usize,
+    algorithm: *const u8,
+    algorithm_len: usize,
+    peer_spki: *const u8,
+    peer_spki_len: usize,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    let private_key = read_slice(private_key, private_key_len).to_vec();
+    let algorithm = String::from_utf8_lossy(read_slice(algorithm, algorithm_len)).into_owned();
+    let peer = read_slice(peer_spki, peer_spki_len).to_vec();
+    run(|| {
+        clear_error();
+        let shared = engine().pop_ecdh_shared(&private_key, &algorithm, &peer, None)?;
+        unsafe { write_buf(&shared, out, out_len) };
         Ok(0)
     })
 }
@@ -1079,7 +1132,7 @@ pub extern "C" fn scomm_smime_max_plaintext_len() -> usize {
 /// Referenced by `libscomm_openpgp` so the linker keeps these CMS exports
 /// in the one client library.
 pub fn link_anchor() -> usize {
-    let exports: [*const (); 31] = [
+    let exports: [*const (); 33] = [
         scomm_smime_buffer_free as *const (),
         scomm_smime_last_error as *const (),
         scomm_smime_inspect as *const (),
@@ -1111,6 +1164,8 @@ pub fn link_anchor() -> usize {
         scomm_smime_generate_with_validity as *const (),
         scomm_smime_import as *const (),
         scomm_smime_create_csr as *const (),
+        scomm_smime_pop_sign_raw as *const (),
+        scomm_smime_pop_ecdh_shared as *const (),
     ];
     exports
         .iter()

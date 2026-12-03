@@ -184,6 +184,17 @@ int32_t scomm_smime_verify_detached_with_details_v1(const uint8_t *data, size_t 
 int32_t scomm_smime_inspect_public_envelope_v1(const uint8_t *envelope, size_t envelope_len,
     uint32_t input_kind, uint32_t input_extent, uint8_t **details, size_t *details_len);
 
+/* ABI 9: directory proofs of possession. pop_sign_raw signs with the signing
+   entry named `algorithm` (ECDSA in DER, RSA PKCS#1 v1.5 or RSA-PSS with
+   SHA-256, Ed25519); pop_ecdh_shared returns the raw ECDH secret between the
+   encryption entry named `algorithm` and a peer SPKI (DER). */
+int32_t scomm_smime_pop_sign_raw(const uint8_t *data, size_t data_len,
+    const uint8_t *private_key, size_t private_key_len,
+    const uint8_t *algorithm, size_t algorithm_len, uint8_t **out, size_t *out_len);
+int32_t scomm_smime_pop_ecdh_shared(const uint8_t *private_key, size_t private_key_len,
+    const uint8_t *algorithm, size_t algorithm_len,
+    const uint8_t *peer_spki, size_t peer_spki_len, uint8_t **out, size_t *out_len);
+
 #ifdef __cplusplus
 }
 #endif

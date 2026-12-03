@@ -372,6 +372,36 @@ impl SmimeProvider for CmsSmime {
         sign_pss_raw(data, entry)
     }
 
+    fn pop_sign_raw(
+        &self,
+        data: &[u8],
+        private_key: &[u8],
+        algorithm: &str,
+        _passphrase: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        let bundle = KeyBundle::parse(private_key)?;
+        let entry = bundle
+            .signing_entries()
+            .find(|e| algorithm.is_empty() || e.alg == algorithm)
+            .ok_or(SmimeError::NoSuitableSigningKey)?;
+        cms_envelop::pop_sign_raw(data, entry)
+    }
+
+    fn pop_ecdh_shared(
+        &self,
+        private_key: &[u8],
+        algorithm: &str,
+        peer_spki_der: &[u8],
+        _passphrase: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        let bundle = KeyBundle::parse(private_key)?;
+        let entry = bundle
+            .encryption_entries()
+            .find(|e| e.alg == algorithm)
+            .ok_or(SmimeError::NoSuitableEncryptionKey)?;
+        cms_envelop::pop_ecdh_shared(entry, peer_spki_der)
+    }
+
     fn pop_rsa_decrypt(
         &self,
         ciphertext: &[u8],

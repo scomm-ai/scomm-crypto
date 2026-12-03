@@ -144,7 +144,9 @@ fn open_standard(
         })
         .collect();
     let mut failure = SmimeError::WrongPrivateKey;
-    if recipients.contains(&Recipient::KeyTransport) || recipients.contains(&Recipient::KeyAgreement) {
+    if recipients.contains(&Recipient::KeyTransport)
+        || recipients.contains(&Recipient::KeyAgreement)
+    {
         match reader::decrypt(der, authenticated, bundle) {
             Ok(r) => return Ok(r),
             Err(SmimeError::WrongPrivateKey) => {}
@@ -315,6 +317,64 @@ pub fn rsa_oaep_decrypt_raw(ciphertext: &[u8], entry: &KeyEntry) -> Result<Vec<u
         .ok_or(SmimeError::NoSuitableEncryptionKey)?;
     let sk = rsa_from_pkcs8(pkcs8.as_bytes())?;
     oaep_decrypt(&sk, ciphertext)
+}
+
+/// Raw signature over [data] with [entry], for a directory artifact's
+/// proof of possession: ECDSA in DER with the curve's hash, RSA PKCS#1 v1.5
+/// or RSA-PSS with SHA-256, or Ed25519. No CMS wrapping.
+pub fn pop_sign_raw(data: &[u8], entry: &KeyEntry) -> Result<Vec<u8>> {
+    let digest = match entry.alg.as_str() {
+        ALG_ED25519 => return sign_ed25519_raw(data, entry),
+        ALG_RSA_PSS => return sign_pss_raw(data, entry),
+        ALG_RSA_PKCS1 | ALG_ECDSA_P256 => MessageDigest::sha256(),
+        ALG_ECDSA_P384 => MessageDigest::sha384(),
+        ALG_ECDSA_P521 => MessageDigest::sha512(),
+        other => return Err(SmimeError::UnsupportedAlgorithm(other.into())),
+    };
+    let pkcs8 = entry
+        .pkcs8_b64
+        .as_ref()
+        .ok_or(SmimeError::NoSuitableSigningKey)?;
+    let sk = rsa_from_pkcs8(pkcs8.as_bytes())?;
+    let internal = |e: openssl::error::ErrorStack| SmimeError::Internal(e.to_string());
+    let mut signer = Signer::new(digest, &sk).map_err(internal)?;
+    if entry.alg == ALG_RSA_PKCS1 {
+        signer.set_rsa_padding(Padding::PKCS1).map_err(internal)?;
+    }
+    signer.update(data).map_err(internal)?;
+    signer.sign_to_vec().map_err(internal)
+}
+
+/// Raw ECDH shared secret between [entry] (X25519 or a NIST curve) and the
+/// peer public key in [peer_spki_der], for a directory decrypt challenge.
+/// The caller hashes it as the directory does.
+pub fn pop_ecdh_shared(entry: &KeyEntry, peer_spki_der: &[u8]) -> Result<Vec<u8>> {
+    if !matches!(
+        entry.alg.as_str(),
+        ALG_X25519 | ALG_ECDH_P256 | ALG_ECDH_P384 | ALG_ECDH_P521
+    ) {
+        return Err(SmimeError::UnsupportedAlgorithm(entry.alg.clone()));
+    }
+    let pkcs8 = entry
+        .pkcs8_b64
+        .as_ref()
+        .ok_or(SmimeError::NoSuitableEncryptionKey)?;
+    let raw = b64_decode(pkcs8).unwrap_or_default();
+    // X25519 entries hold the bare 32-byte scalar.
+    let sk = if entry.alg == ALG_X25519 && raw.len() == 32 {
+        PKey::private_key_from_raw_bytes(&raw, openssl::pkey::Id::X25519)
+            .map_err(|_| SmimeError::InvalidKey("x25519 scalar".into()))?
+    } else {
+        rsa_from_pkcs8(pkcs8.as_bytes())?
+    };
+    let peer = PKey::public_key_from_der(peer_spki_der)
+        .map_err(|_| SmimeError::InvalidKey("peer public key".into()))?;
+    let internal = |e: openssl::error::ErrorStack| SmimeError::Internal(e.to_string());
+    let mut deriver = openssl::derive::Deriver::new(&sk).map_err(internal)?;
+    deriver
+        .set_peer(&peer)
+        .map_err(|_| SmimeError::InvalidKey("peer key does not match".into()))?;
+    deriver.derive_to_vec().map_err(internal)
 }
 
 pub fn pem_pkcs7(der: &[u8]) -> Vec<u8> {

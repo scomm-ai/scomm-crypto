@@ -21,7 +21,12 @@ pub trait SmimeProvider: Send + Sync {
         options: &SignOptions,
     ) -> Result<Vec<u8>>;
 
-    fn verify(&self, data: &[u8], signature: &[u8], public_key: &[u8]) -> Result<VerificationResult>;
+    fn verify(
+        &self,
+        data: &[u8],
+        signature: &[u8],
+        public_key: &[u8],
+    ) -> Result<VerificationResult>;
 
     /// Detached signature verdict (`design.md` "Trust model"). `public_key`
     /// is a bundle of keys already held for the sender: needed for S0, and
@@ -96,6 +101,35 @@ pub trait SmimeProvider: Send + Sync {
         Err(SmimeError::UnsupportedAlgorithm(
             "RSA-PSS artifact PoP signing".into(),
         ))
+    }
+
+    /// Raw signature over [data] with the signing entry whose catalog name
+    /// is [algorithm] (any signing entry when empty), for a directory
+    /// artifact's proof of possession.
+    fn pop_sign_raw(
+        &self,
+        data: &[u8],
+        private_key: &[u8],
+        algorithm: &str,
+        passphrase: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        let _ = (data, private_key, algorithm, passphrase);
+        Err(SmimeError::UnsupportedAlgorithm(
+            "artifact PoP signing".into(),
+        ))
+    }
+
+    /// Raw ECDH shared secret between the encryption entry named
+    /// [algorithm] and [peer_spki_der], for a directory decrypt challenge.
+    fn pop_ecdh_shared(
+        &self,
+        private_key: &[u8],
+        algorithm: &str,
+        peer_spki_der: &[u8],
+        passphrase: Option<&str>,
+    ) -> Result<Vec<u8>> {
+        let _ = (private_key, algorithm, peer_spki_der, passphrase);
+        Err(SmimeError::UnsupportedAlgorithm("artifact PoP ECDH".into()))
     }
 
     /// Raw RSA-OAEP-SHA256 decrypt of [ciphertext] — no CMS EnvelopedData

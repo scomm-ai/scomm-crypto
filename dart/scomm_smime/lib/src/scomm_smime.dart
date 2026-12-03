@@ -22,6 +22,9 @@ const int scommSmimeAbiImport = 6;
 /// Lowest native ABI with [ScommSmime.createCsr].
 const int scommSmimeAbiCsr = 7;
 
+/// ABI with the directory proofs for ECDSA, RSA PKCS#1 and NIST ECDH keys.
+const int scommSmimeAbiPop = 9;
+
 /// RSA sizes [ScommSmime.createCsr] accepts.
 const List<int> scommSmimeCsrKeyBits = [2048, 3072];
 
@@ -414,56 +417,77 @@ typedef _PopHybridD = int Function(
   ffi.Pointer<ffi.Size>,
 );
 
+typedef _PopSignRawN = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _PopSignRawD = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+
 /// Bytes-in / bytes-out S/MIME. The CMS engine does not appear in this API.
 class ScommSmime {
   ScommSmime._(this._lib)
-      : _abiVersion = _lib.lookupFunction<_AbiVersionN, _AbiVersionD>(
-          'scomm_smime_abi_version',
-        ),
-        _bufferFree = _lib.lookupFunction<_BufferFreeN, _BufferFreeD>(
-          'scomm_smime_buffer_free',
-        ),
-        _lastError = _lib.lookupFunction<_LastErrorN, _LastErrorD>(
-          'scomm_smime_last_error',
-        ),
-        _inspect = _lib.lookupFunction<_InspectN, _InspectD>(
-          'scomm_smime_inspect',
-        ),
-        _generate = _lib.lookupFunction<_GenerateN, _GenerateD>(
-          'scomm_smime_generate',
-        ),
-        _pqcReady = _lib.lookupFunction<_ReadyN, _ReadyD>(
-          'scomm_smime_pqc_ready',
-        ),
-        _exportPublic = _lib.lookupFunction<_InspectN, _InspectD>(
-          'scomm_smime_export_public',
-        ),
-        _encrypt = _lib.lookupFunction<_EncryptN, _EncryptD>(
-          'scomm_smime_encrypt',
-        ),
-        _decrypt = _lib.lookupFunction<_DecryptN, _DecryptD>(
-          'scomm_smime_decrypt',
-        ),
-        _sign = _lib.lookupFunction<_SignAlgN, _SignAlgD>('scomm_smime_sign'),
-        _verify = _lib.lookupFunction<_VerifyN, _VerifyD>('scomm_smime_verify'),
-        _inspectMessage = _lib.lookupFunction<_InspectN, _InspectD>(
-          'scomm_smime_inspect_message',
-        ),
-        _testPass = _lib.lookupFunction<_TestPassN, _TestPassD>(
-          'scomm_smime_test_passphrase',
-        ),
-        _popSign = _lib.lookupFunction<_SignN, _SignD>(
-          'scomm_smime_pop_sign_mldsa',
-        ),
-        _popHybrid = _lib.lookupFunction<_PopHybridN, _PopHybridD>(
-          'scomm_smime_pop_hybrid_shared',
-        ),
-        _popSignClassical = _lib.lookupFunction<_SignN, _SignD>(
-          'scomm_smime_pop_sign_classical',
-        ),
-        _popRsaDecrypt = _lib.lookupFunction<_SignN, _SignD>(
-          'scomm_smime_pop_rsa_decrypt',
-        );
+    : _abiVersion = _lib.lookupFunction<_AbiVersionN, _AbiVersionD>(
+        'scomm_smime_abi_version',
+      ),
+      _bufferFree = _lib.lookupFunction<_BufferFreeN, _BufferFreeD>(
+        'scomm_smime_buffer_free',
+      ),
+      _lastError = _lib.lookupFunction<_LastErrorN, _LastErrorD>(
+        'scomm_smime_last_error',
+      ),
+      _inspect = _lib.lookupFunction<_InspectN, _InspectD>(
+        'scomm_smime_inspect',
+      ),
+      _generate = _lib.lookupFunction<_GenerateN, _GenerateD>(
+        'scomm_smime_generate',
+      ),
+      _pqcReady = _lib.lookupFunction<_ReadyN, _ReadyD>(
+        'scomm_smime_pqc_ready',
+      ),
+      _exportPublic = _lib.lookupFunction<_InspectN, _InspectD>(
+        'scomm_smime_export_public',
+      ),
+      _encrypt = _lib.lookupFunction<_EncryptN, _EncryptD>(
+        'scomm_smime_encrypt',
+      ),
+      _decrypt = _lib.lookupFunction<_DecryptN, _DecryptD>(
+        'scomm_smime_decrypt',
+      ),
+      _sign = _lib.lookupFunction<_SignAlgN, _SignAlgD>('scomm_smime_sign'),
+      _verify = _lib.lookupFunction<_VerifyN, _VerifyD>('scomm_smime_verify'),
+      _inspectMessage = _lib.lookupFunction<_InspectN, _InspectD>(
+        'scomm_smime_inspect_message',
+      ),
+      _testPass = _lib.lookupFunction<_TestPassN, _TestPassD>(
+        'scomm_smime_test_passphrase',
+      ),
+      _popSign = _lib.lookupFunction<_SignN, _SignD>(
+        'scomm_smime_pop_sign_mldsa',
+      ),
+      _popHybrid = _lib.lookupFunction<_PopHybridN, _PopHybridD>(
+        'scomm_smime_pop_hybrid_shared',
+      ),
+      _popSignClassical = _lib.lookupFunction<_SignN, _SignD>(
+        'scomm_smime_pop_sign_classical',
+      ),
+      _popRsaDecrypt = _lib.lookupFunction<_SignN, _SignD>(
+        'scomm_smime_pop_rsa_decrypt',
+      );
 
   static ScommSmime? _instance;
 
@@ -494,29 +518,30 @@ class ScommSmime {
 
   // ABI 3 symbols are looked up on first use, so the older calls keep
   // working against an ABI 2 library until the native rev is bumped.
-  late final _VerifyDetachedD _verifyDetached =
-      _lib.lookupFunction<_VerifyDetachedN, _VerifyDetachedD>(
-    'scomm_smime_verify_detached',
-  );
-  late final _SignAlgD _signDetached =
-      _lib.lookupFunction<_SignAlgN, _SignAlgD>('scomm_smime_sign_detached');
+  late final _VerifyDetachedD _verifyDetached = _lib
+      .lookupFunction<_VerifyDetachedN, _VerifyDetachedD>(
+        'scomm_smime_verify_detached',
+      );
+  late final _SignAlgD _signDetached = _lib
+      .lookupFunction<_SignAlgN, _SignAlgD>('scomm_smime_sign_detached');
   late final _InspectD _certInfo = _lib.lookupFunction<_InspectN, _InspectD>(
     'scomm_smime_cert_info',
   );
   late final _SetRootsD _setTrustRoots = _lib
       .lookupFunction<_SetRootsN, _SetRootsD>('scomm_smime_set_trust_roots');
-  late final _CheckCertD _checkCertificate =
-      _lib.lookupFunction<_CheckCertN, _CheckCertD>(
-    'scomm_smime_check_certificate',
-  );
+  late final _CheckCertD _checkCertificate = _lib
+      .lookupFunction<_CheckCertN, _CheckCertD>(
+        'scomm_smime_check_certificate',
+      );
   late final _TwoInD _addMldsaCertificates = _lib
       .lookupFunction<_TwoInN, _TwoInD>('scomm_smime_add_mldsa_certificates');
-  late final _TwoInD _removeEntries =
-      _lib.lookupFunction<_TwoInN, _TwoInD>('scomm_smime_remove_entries');
-  late final int Function() _maxPlaintextLen =
-      _lib.lookupFunction<ffi.Size Function(), int Function()>(
-    'scomm_smime_max_plaintext_len',
+  late final _TwoInD _removeEntries = _lib.lookupFunction<_TwoInN, _TwoInD>(
+    'scomm_smime_remove_entries',
   );
+  late final int Function() _maxPlaintextLen = _lib
+      .lookupFunction<ffi.Size Function(), int Function()>(
+        'scomm_smime_max_plaintext_len',
+      );
 
   /// Largest plaintext [encrypt] accepts. Check it before sending: anything
   /// larger is refused, and anything within it can be read back.
@@ -525,8 +550,8 @@ class ScommSmime {
     return _maxPlaintextLen();
   }
 
-  late final _DecryptExD _decryptEx =
-      _lib.lookupFunction<_DecryptExN, _DecryptExD>('scomm_smime_decrypt_ex');
+  late final _DecryptExD _decryptEx = _lib
+      .lookupFunction<_DecryptExN, _DecryptExD>('scomm_smime_decrypt_ex');
 
   void _requireAbi(int version) {
     final have = abiVersion;
@@ -720,8 +745,9 @@ class ScommSmime {
     });
   }
 
-  late final _InspectD _createCsr =
-      _lib.lookupFunction<_InspectN, _InspectD>('scomm_smime_create_csr');
+  late final _InspectD _createCsr = _lib.lookupFunction<_InspectN, _InspectD>(
+    'scomm_smime_create_csr',
+  );
 
   /// A PKCS#10 request for a CA-issued S/MIME certificate, with a new RSA
   /// key of [keyBits] (see [scommSmimeCsrKeyBits]) generated natively (ABI
@@ -765,8 +791,9 @@ class ScommSmime {
     });
   }
 
-  late final _TwoInD _import =
-      _lib.lookupFunction<_TwoInN, _TwoInD>('scomm_smime_import');
+  late final _TwoInD _import = _lib.lookupFunction<_TwoInN, _TwoInD>(
+    'scomm_smime_import',
+  );
 
   /// Reads S/MIME import files with OpenSSL (ABI 6): PKCS#12, PKCS#7 (PEM
   /// or DER, also with the whole PEM block on one line), PEM and DER
@@ -858,8 +885,8 @@ class ScommSmime {
   /// load; passing [generateKey]'s `validityYears` to one throws.
   late final _GenerateValidityD _generateWithValidity = _lib
       .lookupFunction<_GenerateValidityN, _GenerateValidityD>(
-    'scomm_smime_generate_with_validity',
-  );
+        'scomm_smime_generate_with_validity',
+      );
 
   /// [validityYears] (1 to 10) sets how long the key or its certificates
   /// stay valid from now. Null keeps the native default.
@@ -1147,6 +1174,58 @@ class ScommSmime {
     });
   }
 
+  late final _PopSignRawD _popSignRaw = _lib
+      .lookupFunction<_PopSignRawN, _PopSignRawD>('scomm_smime_pop_sign_raw');
+  late final _PopSignRawD _popEcdhShared = _lib
+      .lookupFunction<_PopSignRawN, _PopSignRawD>(
+        'scomm_smime_pop_ecdh_shared',
+      );
+
+  /// Raw signature over [data] with the signing entry of [privateKey] named
+  /// [algorithm] (a catalog name such as `smime-ecdsa-p256-sha256`), for a
+  /// directory artifact's proof of possession. ECDSA signatures are DER.
+  /// ABI 9.
+  Uint8List popSignRaw({
+    required List<int> data,
+    required List<int> privateKey,
+    required String algorithm,
+  }) {
+    _requireAbi(scommSmimeAbiPop);
+    return _threeIn(_popSignRaw, data, privateKey, utf8.encode(algorithm));
+  }
+
+  /// Raw ECDH shared secret between the encryption entry of [privateKey]
+  /// named [algorithm] (`smime-x25519` or `smime-ecdh-p256`/`-p384`/`-p521`)
+  /// and [peerSpki] (DER), for a directory decrypt challenge. ABI 9.
+  Uint8List popEcdhShared({
+    required List<int> privateKey,
+    required String algorithm,
+    required List<int> peerSpki,
+  }) {
+    _requireAbi(scommSmimeAbiPop);
+    return _threeIn(
+      _popEcdhShared,
+      privateKey,
+      utf8.encode(algorithm),
+      peerSpki,
+    );
+  }
+
+  Uint8List _threeIn(_PopSignRawD fn, List<int> a, List<int> b, List<int> c) {
+    return using((arena) {
+      final x = _copy(arena, a);
+      final y = _copy(arena, b);
+      final z = _copy(arena, c);
+      final outPtr = arena<ffi.Pointer<ffi.Uint8>>();
+      final outLen = arena<ffi.Size>();
+      final code = fn(x.ptr, x.len, y.ptr, y.len, z.ptr, z.len, outPtr, outLen);
+      if (code != 0) {
+        throw ScommSmimeException(code, _readLastError());
+      }
+      return Uint8List.fromList(_take(outPtr.value, outLen.value));
+    });
+  }
+
   /// Raw RSA-OAEP-SHA256 decrypt of [ciphertext] — no CMS EnvelopedData
   /// parsing, unlike [decrypt]. For solving a pubkey-server
   /// `smime-rsa-oaep-sha256` decrypt proof-of-possession challenge (a small
@@ -1186,7 +1265,8 @@ class ScommSmime {
       int,
       ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
       ffi.Pointer<ffi.Size>,
-    ) fn,
+    )
+    fn,
   ) {
     return using((arena) {
       final buf = _copy(arena, input);
@@ -1211,24 +1291,24 @@ class ScommSmime {
 
   late final _DetailsDecryptD? _detailsDecrypt =
       _lib.providesSymbol('scomm_smime_decrypt_with_details_v1')
-          ? _lib.lookupFunction<_DetailsDecryptN, _DetailsDecryptD>(
-              'scomm_smime_decrypt_with_details_v1',
-            )
-          : null;
+      ? _lib.lookupFunction<_DetailsDecryptN, _DetailsDecryptD>(
+          'scomm_smime_decrypt_with_details_v1',
+        )
+      : null;
 
   late final _DetailsVerifyD? _detailsVerify =
       _lib.providesSymbol('scomm_smime_verify_detached_with_details_v1')
-          ? _lib.lookupFunction<_DetailsVerifyN, _DetailsVerifyD>(
-              'scomm_smime_verify_detached_with_details_v1',
-            )
-          : null;
+      ? _lib.lookupFunction<_DetailsVerifyN, _DetailsVerifyD>(
+          'scomm_smime_verify_detached_with_details_v1',
+        )
+      : null;
 
   late final _DetailsInspectD? _detailsInspect =
       _lib.providesSymbol('scomm_smime_inspect_public_envelope_v1')
-          ? _lib.lookupFunction<_DetailsInspectN, _DetailsInspectD>(
-              'scomm_smime_inspect_public_envelope_v1',
-            )
-          : null;
+      ? _lib.lookupFunction<_DetailsInspectN, _DetailsInspectD>(
+          'scomm_smime_inspect_public_envelope_v1',
+        )
+      : null;
 
   /// Optional versioned native metadata. A malformed diagnostic cannot
   /// change the independently decoded operation result.
@@ -1252,9 +1332,7 @@ class ScommSmime {
 
   /// Inspects a complete small artifact without using a key or decrypting.
   /// A null result means this engine has no compatible metadata support.
-  Map<String, Object?>? inspectPublicEnvelope(
-    List<int> envelope,
-  ) {
+  Map<String, Object?>? inspectPublicEnvelope(List<int> envelope) {
     final inspect = _detailsInspect;
     if (inspect == null || envelope.isEmpty || envelope.length > 16 * 1024) {
       return null;
@@ -1263,21 +1341,14 @@ class ScommSmime {
       final input = _copy(arena, envelope);
       final out = arena<ffi.Pointer<ffi.Uint8>>();
       final length = arena<ffi.Size>();
-      final status = inspect(
-        input.ptr,
-        input.len,
-        1,
-        1,
-        out,
-        length,
-      );
+      final status = inspect(input.ptr, input.len, 1, 1, out, length);
       final details = _takeSecurityEvidence(out.value, length.value);
       return status == 0 ? details : null;
     });
   }
 
   ({SmimeSignatureVerdict verdict, Map<String, Object?>? evidence})
-      verifyWithDetails({
+  verifyWithDetails({
     required List<int> data,
     required List<int> signature,
     List<int>? publicKey,
@@ -1334,7 +1405,7 @@ class ScommSmime {
   }
 
   ({SmimeDecryptResult result, Map<String, Object?>? evidence})
-      decryptWithDetails({
+  decryptWithDetails({
     required List<int> ciphertext,
     required List<int> privateKey,
     String passphrase = '',

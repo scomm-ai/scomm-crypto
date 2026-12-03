@@ -19,4 +19,6 @@ pub use types::*;
 /// and error codes 12 (password required) and 13 (wrong password).
 /// 7: `scomm_smime_create_csr` (PKCS#10 request for a CA certificate).
 /// 8: NIST EC profiles 4/5/6, ECDSA and CMS ECDH support.
-pub const ABI_VERSION: u32 = 8;
+/// 9: `scomm_smime_pop_sign_raw` and `scomm_smime_pop_ecdh_shared`, the
+/// directory proofs of possession for ECDSA, RSA PKCS#1 and NIST ECDH keys.
+pub const ABI_VERSION: u32 = 9;
