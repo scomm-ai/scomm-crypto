@@ -129,6 +129,29 @@ fn cert_emails(cert: &X509Ref) -> Vec<String> {
     out
 }
 
+/// The topmost CA certificate in [untrusted] on the issuer path above
+/// [cert]: what an organization would hand out as its root (or the highest
+/// sub-CA the message carries).
+pub(crate) fn top_ca(cert: &X509Ref, untrusted: &StackRef<X509>) -> Option<X509> {
+    let mut current = cert.to_owned();
+    let mut top = None;
+    // A short, bounded walk: S/MIME chains are a few certificates deep.
+    for _ in 0..8 {
+        let Some(issuer) = untrusted.iter().find(|c| {
+            c.issued(&current) == X509VerifyResult::OK
+                && c.to_der().ok() != current.to_der().ok()
+        }) else {
+            break;
+        };
+        if unsafe { X509_check_ca(issuer.as_ptr()) } == 1 {
+            top = Some(issuer.to_owned());
+        }
+        current = issuer.to_owned();
+    }
+    let _ = openssl::error::ErrorStack::get();
+    top
+}
+
 fn in_scope(email: &str, scopes: &[String]) -> bool {
     let Some((_, domain)) = email.rsplit_once('@') else {
         return false;

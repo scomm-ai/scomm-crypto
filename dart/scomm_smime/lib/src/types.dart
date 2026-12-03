@@ -194,6 +194,7 @@ class SmimeSignatureVerdict {
     this.signerCertPem,
     this.encryptionCertPem,
     this.orgAnchorId,
+    this.chainTopCaPem,
     this.emailMatch,
   });
 
@@ -216,6 +217,11 @@ class SmimeSignatureVerdict {
   /// The organization anchor behind [SmimeChain.trustedOrgAnchor].
   final String? orgAnchorId;
 
+  /// For an untrusted chain: the topmost CA certificate the message
+  /// carries above the signer (PEM), which the user may trust as an
+  /// organization anchor.
+  final String? chainTopCaPem;
+
   /// Null when no sender was given or there is no certificate.
   final bool? emailMatch;
   final bool weakAlgorithm;
@@ -234,6 +240,7 @@ class SmimeSignatureVerdict {
       signerCertPem: json['signer_cert_pem'] as String?,
       encryptionCertPem: json['encryption_cert_pem'] as String?,
       orgAnchorId: json['org_anchor_id'] as String?,
+      chainTopCaPem: json['chain_top_ca_pem'] as String?,
       chain: _chain(json['chain']),
       emailMatch: json['email_match'] as bool?,
       weakAlgorithm: json['weak_algorithm'] as bool? ?? false,

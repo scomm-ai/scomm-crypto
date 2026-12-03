@@ -214,6 +214,10 @@ pub struct SignatureVerdict {
     /// The organization anchor that made the chain trusted, when `chain` is
     /// `TrustedOrgAnchor`.
     pub org_anchor_id: Option<String>,
+    /// When the chain is untrusted: the topmost CA certificate the message
+    /// carries above the signer, as PEM, which the user may choose to trust
+    /// as an organization anchor (Phase B, "Trust this organization").
+    pub chain_top_ca_pem: Option<String>,
     /// `X509_check_email` against the sender; `None` when no sender was
     /// given or there is no certificate.
     pub email_match: Option<bool>,
@@ -233,6 +237,7 @@ impl SignatureVerdict {
             encryption_cert_pem: None,
             chain: ChainStatus::NoChain,
             org_anchor_id: None,
+            chain_top_ca_pem: None,
             email_match: None,
             weak_algorithm: false,
             revocation_checked: false,

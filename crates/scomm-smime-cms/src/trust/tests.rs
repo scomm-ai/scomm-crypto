@@ -383,4 +383,34 @@ fn org_anchors() {
     );
     assert_eq!(anchors(&[("old", &old.cert)]).unwrap(), 1);
     assert_eq!(status(&under_old), (ChainStatus::UntrustedRoot, None));
+
+    // "Trust this organization": an untrusted chain names the top CA the
+    // message carries, and that sub-CA can be anchored on its own.
+    assert_eq!(set_org_anchors(b"[]").unwrap(), 0);
+    let sub = issue("Corp Mail CA", Some(&org), true, None, (-10, 3650));
+    let dave = issue(
+        "dave@corp.example",
+        Some(&sub),
+        false,
+        Some(Leaf::Sign),
+        (-1, 365),
+    );
+    let mut with_chain = entry(&dave);
+    with_chain.chain_pem = String::from_utf8(sub.cert.to_pem().unwrap()).unwrap();
+    let signed = sign(DATA, &with_chain, SignAlg::RsaPkcs1).unwrap();
+    let v = verify_detached(DATA, &signed, None, None).unwrap();
+    assert_eq!(v.chain, ChainStatus::UntrustedRoot);
+    assert_eq!(
+        X509::from_pem(v.chain_top_ca_pem.expect("top CA").as_bytes())
+            .unwrap()
+            .to_der()
+            .unwrap(),
+        sub.cert.to_der().unwrap()
+    );
+    assert_eq!(anchors(&[("sub", &sub.cert)]).unwrap(), 1);
+    let v = verify_detached(DATA, &signed, None, None).unwrap();
+    assert_eq!(
+        (v.chain, v.org_anchor_id, v.chain_top_ca_pem),
+        (ChainStatus::TrustedOrgAnchor, Some("sub".into()), None)
+    );
 }

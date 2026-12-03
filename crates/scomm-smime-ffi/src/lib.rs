@@ -173,6 +173,7 @@ fn verdict_json(v: &SignatureVerdict) -> String {
         "encryption_cert_pem": v.encryption_cert_pem,
         "chain": chain_name(v.chain),
         "org_anchor_id": v.org_anchor_id,
+        "chain_top_ca_pem": v.chain_top_ca_pem,
         "email_match": v.email_match,
         "weak_algorithm": v.weak_algorithm,
         "revocation": "not-checked",
