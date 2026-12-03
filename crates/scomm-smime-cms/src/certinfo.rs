@@ -38,6 +38,11 @@ pub struct CertInfo {
     pub subject_key_identifier: Option<String>,
     pub email_address: Option<String>,
     pub common_name: Option<String>,
+    /// certificatePolicies OIDs, dotted. The CA/Browser Forum S/MIME
+    /// Baseline Requirements put the validation type here
+    /// (2.23.140.1.5.{1,2,3,4}.x: mailbox, organization, sponsor,
+    /// individual).
+    pub policy_oids: Vec<String>,
 }
 
 /// `KU_*` bits from `openssl/x509v3.h`, in the Dart parser's order.
@@ -170,6 +175,42 @@ fn spki_algorithm_oid(cert: &X509) -> String {
     }
 }
 
+extern "C" {
+    fn CERTIFICATEPOLICIES_free(p: *mut ffi::OPENSSL_STACK);
+}
+
+/// `POLICYINFO`: its first member is the policy OID.
+#[repr(C)]
+struct PolicyInfo {
+    policyid: *mut ffi::ASN1_OBJECT,
+    qualifiers: *mut ffi::OPENSSL_STACK,
+}
+
+fn policy_oids(cert: &X509) -> Vec<String> {
+    let mut out = Vec::new();
+    unsafe {
+        let policies = ffi::X509_get_ext_d2i(
+            cert.as_ptr(),
+            ffi::NID_certificate_policies,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        ) as *mut ffi::OPENSSL_STACK;
+        if policies.is_null() {
+            return out;
+        }
+        for i in 0..ffi::OPENSSL_sk_num(policies) {
+            let info = ffi::OPENSSL_sk_value(policies, i) as *const PolicyInfo;
+            if !info.is_null() && !(*info).policyid.is_null() {
+                out.push(oid_text(openssl::asn1::Asn1ObjectRef::from_ptr(
+                    (*info).policyid,
+                )));
+            }
+        }
+        CERTIFICATEPOLICIES_free(policies);
+    }
+    out
+}
+
 unsafe extern "C" fn free_object(p: *mut std::ffi::c_void) {
     ffi::ASN1_OBJECT_free(p as *mut ffi::ASN1_OBJECT);
 }
@@ -247,6 +288,7 @@ pub fn cert_info(input: &[u8]) -> Result<CertInfo> {
         email_address: san_email
             .or_else(|| name_value(cert.subject_name(), Nid::PKCS9_EMAILADDRESS)),
         common_name: name_value(cert.subject_name(), Nid::COMMONNAME),
+        policy_oids: policy_oids(&cert),
     };
     let _ = openssl::error::ErrorStack::get();
     Ok(info)

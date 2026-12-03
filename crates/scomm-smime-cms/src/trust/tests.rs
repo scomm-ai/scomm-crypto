@@ -287,7 +287,56 @@ fn path_b_judges_chain_purpose_validity_and_e_mail() {
         ChainStatus::UntrustedRoot
     );
 
+    time_and_intermediates();
     org_anchors();
+    clear_trust_roots();
+}
+
+/// Phase C (4.5, 4.6), inside the one test: roots and the intermediate
+/// cache are process-wide.
+fn time_and_intermediates() {
+    clear_trust_roots();
+    let root = issue("Time Root", None, true, None, (-1000, 3650));
+    let inter = issue("Time Intermediate", Some(&root), true, None, (-1000, 3650));
+    let leaf = issue(
+        "dora@example.com",
+        Some(&inter),
+        false,
+        Some(Leaf::Sign),
+        (-1, 365),
+    );
+    let lapsed = issue(
+        "erin@example.com",
+        Some(&root),
+        false,
+        Some(Leaf::Sign),
+        (-400, -100),
+    );
+    set_trust_roots(&pem(&[&root.cert])).unwrap();
+
+    // The message carries only the signer; the cached intermediate fills
+    // the gap, and a non-CA certificate is never cached.
+    assert_eq!(chain_of(&leaf, "dora@example.com").0, ChainStatus::UntrustedRoot);
+    assert_eq!(add_intermediates(&pem(&[&lapsed.cert])).unwrap(), 0);
+    assert_eq!(add_intermediates(&pem(&[&inter.cert, &inter.cert])).unwrap(), 1);
+    assert_eq!(chain_of(&leaf, "dora@example.com").0, ChainStatus::TrustedRoot);
+
+    // Judged at a time inside its validity, an expired certificate chains,
+    // and the verdict says it has since expired.
+    let sig = sign(DATA, &entry(&lapsed), SignAlg::RsaPkcs1).unwrap();
+    let now = verify_detached(DATA, &sig, None, Some("erin@example.com")).unwrap();
+    assert_eq!(now.chain, ChainStatus::Expired);
+    assert!(now.certificate_expired_now);
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        - 200 * 86_400;
+    let then = with_verify_time(Some(at), || {
+        verify_detached(DATA, &sig, None, Some("erin@example.com")).unwrap()
+    });
+    assert_eq!(then.chain, ChainStatus::TrustedRoot);
+    assert!(then.certificate_expired_now);
     clear_trust_roots();
 }
 

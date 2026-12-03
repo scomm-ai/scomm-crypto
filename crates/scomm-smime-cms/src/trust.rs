@@ -7,6 +7,7 @@
 //! stores, apart from the bundled roots, so an anchor never widens what the
 //! public roots are trusted for.
 
+use std::cell::Cell;
 use std::sync::RwLock;
 
 use foreign_types::ForeignTypeRef;
@@ -45,8 +46,94 @@ struct OrgAnchor {
 /// The user's organization anchors; replaced whole on every call.
 static ANCHORS: RwLock<Vec<OrgAnchor>> = RwLock::new(Vec::new());
 
+/// CA certificates seen in signed mail (task 4.6): untrusted helpers for
+/// building chains, never anchors.
+static INTERMEDIATES: RwLock<Vec<X509>> = RwLock::new(Vec::new());
+
+/// The most intermediates kept; the oldest go first.
+const MAX_INTERMEDIATES: usize = 1000;
+
+thread_local! {
+    /// The time chains are judged at (task 4.5), Unix seconds; `None` is
+    /// now. Set only for the length of one call, on that call's thread.
+    static VERIFY_AT: Cell<Option<i64>> = const { Cell::new(None) };
+}
+
+/// Runs `f` with chains judged at `at` (Unix seconds) instead of now.
+pub fn with_verify_time<R>(at: Option<i64>, f: impl FnOnce() -> R) -> R {
+    let previous = VERIFY_AT.replace(at);
+    let result = f();
+    VERIFY_AT.set(previous);
+    result
+}
+
+/// The validation time as `time_t`, clamped where `time_t` is 32 bits.
+fn verify_at() -> Option<libc::time_t> {
+    VERIFY_AT.get().map(|t| {
+        t.clamp(libc::time_t::MIN as i64, libc::time_t::MAX as i64) as libc::time_t
+    })
+}
+
+/// Adds CA certificates (PEM) to the intermediate cache. Anything that is
+/// not a CA certificate is skipped. Returns how many the cache holds.
+pub fn add_intermediates(pem: &[u8]) -> Result<usize> {
+    let certs = if pem.iter().all(u8::is_ascii_whitespace) {
+        Vec::new()
+    } else {
+        X509::stack_from_pem(pem)
+            .map_err(|_| ossl_failed(SmimeError::InvalidArgument("intermediates PEM".into())))?
+    };
+    let mut cache = INTERMEDIATES.write().unwrap_or_else(|e| e.into_inner());
+    for cert in certs {
+        if unsafe { X509_check_ca(cert.as_ptr()) } != 1 {
+            continue;
+        }
+        let der = cert.to_der().ok();
+        if cache.iter().any(|c| c.to_der().ok() == der) {
+            continue;
+        }
+        if cache.len() >= MAX_INTERMEDIATES {
+            cache.remove(0);
+        }
+        cache.push(cert);
+    }
+    let _ = openssl::error::ErrorStack::get();
+    Ok(cache.len())
+}
+
+/// `untrusted` plus the cached intermediates.
+fn with_helpers(untrusted: &StackRef<X509>) -> Option<Stack<X509>> {
+    let cache = INTERMEDIATES.read().unwrap_or_else(|e| e.into_inner());
+    if cache.is_empty() {
+        return None;
+    }
+    let mut all = Stack::new().ok()?;
+    for c in untrusted.iter().chain(cache.iter().map(|c| c.as_ref())) {
+        all.push(c.to_owned()).ok()?;
+    }
+    Some(all)
+}
+
+/// The CA certificates in `certs`, as PEM: what a message carries that the
+/// app may add to the intermediate cache.
+pub(crate) fn ca_certs_pem(certs: &StackRef<X509>) -> Vec<String> {
+    let out = certs
+        .iter()
+        .filter(|c| unsafe { X509_check_ca(c.as_ptr()) } == 1)
+        .filter_map(|c| c.to_pem().ok())
+        .filter_map(|p| String::from_utf8(p).ok())
+        .collect();
+    let _ = openssl::error::ErrorStack::get();
+    out
+}
+
 extern "C" {
     fn X509_check_ca(x: *mut ffi::X509) -> std::os::raw::c_int;
+    fn X509_STORE_CTX_set_time(
+        ctx: *mut ffi::X509_STORE_CTX,
+        flags: std::os::raw::c_ulong,
+        t: libc::time_t,
+    );
 }
 
 #[derive(serde::Deserialize)]
@@ -192,8 +279,12 @@ fn verify(
     cert: &X509Ref,
     untrusted: &StackRef<X509>,
 ) -> std::result::Result<X509VerifyResult, ()> {
+    let at = verify_at();
     let result = X509StoreContext::new().and_then(|mut ctx| {
         ctx.init(store, cert, untrusted, |c| {
+            if let Some(t) = at {
+                unsafe { X509_STORE_CTX_set_time(c.as_ptr(), 0, t) };
+            }
             c.verify_cert()?;
             Ok(c.error())
         })
@@ -253,6 +344,8 @@ pub(crate) fn chain_status(
     untrusted: &StackRef<X509>,
     purpose: CertPurpose,
 ) -> (ChainStatus, Option<String>) {
+    let helped = with_helpers(untrusted);
+    let untrusted = helped.as_deref().unwrap_or(untrusted);
     let status = root_status(cert, untrusted, purpose);
     if status != ChainStatus::UntrustedRoot {
         return (status, None);
@@ -264,7 +357,11 @@ pub(crate) fn chain_status(
 }
 
 fn root_status(cert: &X509Ref, untrusted: &StackRef<X509>, purpose: CertPurpose) -> ChainStatus {
-    let Ok(now) = Asn1Time::days_from_now(0) else {
+    let now = match verify_at() {
+        Some(t) => Asn1Time::from_unix(t),
+        None => Asn1Time::days_from_now(0),
+    };
+    let Ok(now) = now else {
         return ChainStatus::UntrustedRoot;
     };
     if cert.not_before() > now {
@@ -325,6 +422,7 @@ pub fn check_certificate(
 pub(crate) fn clear_trust_roots() {
     *ROOTS.write().unwrap_or_else(|e| e.into_inner()) = None;
     ANCHORS.write().unwrap_or_else(|e| e.into_inner()).clear();
+    INTERMEDIATES.write().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 #[cfg(test)]

@@ -1,13 +1,13 @@
 //! PKCS#10 certificate requests for a CA-issued S/MIME certificate (ABI 7).
 //!
 //! The key is generated here and returned with the request; the caller
-//! stores it before showing the request. Only RSA is offered: it is the one
-//! key type the app imports, signs and decrypts with once a CA has issued
-//! the certificate. Nothing is sent anywhere.
+//! stores it before showing the request. RSA-2048 and RSA-3072 since ABI 7;
+//! P-256 and P-384 since ABI 12 (`key_type`). Nothing is sent anywhere.
 
 use openssl::hash::{hash, MessageDigest};
 use openssl::nid::Nid;
-use openssl::pkey::PKey;
+use openssl::ec::{EcGroup, EcKey};
+use openssl::pkey::{PKey, Private};
 use openssl::rsa::Rsa;
 use openssl::stack::Stack;
 use openssl::x509::extension::{ExtendedKeyUsage, KeyUsage, SubjectAlternativeName};
@@ -27,7 +27,13 @@ pub struct CsrRequest {
     /// CN; mailbox-validated ones leave it out and use the address.
     #[serde(default)]
     pub name: Option<String>,
+    /// RSA size, used when `key_type` is absent (ABI 7 callers).
+    #[serde(default)]
     pub key_bits: u32,
+    /// `rsa-2048`, `rsa-3072`, `p256` or `p384` (ABI 12). Wins over
+    /// `key_bits`.
+    #[serde(default)]
+    pub key_type: Option<String>,
     pub sign: bool,
     pub encrypt: bool,
 }
@@ -40,6 +46,12 @@ pub struct CsrResult {
     pub spki_b64: String,
     /// SHA-256 of the SubjectPublicKeyInfo, upper-case hex.
     pub spki_sha256: String,
+}
+
+#[derive(Clone, Copy)]
+enum KeyKind {
+    Rsa(u32),
+    Ec(Nid),
 }
 
 fn invalid(what: &str) -> SmimeError {
@@ -69,9 +81,17 @@ pub fn create_csr(req: &CsrRequest) -> Result<CsrResult> {
     if !valid_email(email) {
         return Err(invalid("csr email"));
     }
-    if !CSR_KEY_BITS.contains(&req.key_bits) {
-        return Err(SmimeError::UnsupportedAlgorithm(format!("RSA-{}", req.key_bits)));
-    }
+    let kind = match req.key_type.as_deref() {
+        Some("rsa-2048") => KeyKind::Rsa(2048),
+        Some("rsa-3072") => KeyKind::Rsa(3072),
+        Some("p256") => KeyKind::Ec(Nid::X9_62_PRIME256V1),
+        Some("p384") => KeyKind::Ec(Nid::SECP384R1),
+        Some(other) => return Err(SmimeError::UnsupportedAlgorithm(other.into())),
+        None if CSR_KEY_BITS.contains(&req.key_bits) => KeyKind::Rsa(req.key_bits),
+        None => {
+            return Err(SmimeError::UnsupportedAlgorithm(format!("RSA-{}", req.key_bits)));
+        }
+    };
     if !req.sign && !req.encrypt {
         return Err(invalid("csr purpose"));
     }
@@ -81,7 +101,14 @@ pub fn create_csr(req: &CsrRequest) -> Result<CsrResult> {
         return Err(invalid("csr name"));
     }
 
-    let key = PKey::from_rsa(Rsa::generate(req.key_bits).map_err(ossl)?).map_err(ossl)?;
+    let key: PKey<Private> = match kind {
+        KeyKind::Rsa(bits) => PKey::from_rsa(Rsa::generate(bits).map_err(ossl)?).map_err(ossl)?,
+        KeyKind::Ec(nid) => {
+            let group = EcGroup::from_curve_name(nid).map_err(ossl)?;
+            PKey::from_ec_key(EcKey::generate(&group).map_err(ossl)?).map_err(ossl)?
+        }
+    };
+    let ec = matches!(kind, KeyKind::Ec(_));
 
     let mut subject = X509NameBuilder::new().map_err(ossl)?;
     subject
@@ -108,14 +135,23 @@ pub fn create_csr(req: &CsrRequest) -> Result<CsrResult> {
         usage.digital_signature();
     }
     if req.encrypt {
-        usage.key_encipherment();
+        // An EC key encrypts by key agreement (ECDH, RFC 5753).
+        if ec {
+            usage.key_agreement();
+        } else {
+            usage.key_encipherment();
+        }
     }
     extensions.push(usage.build().map_err(ossl)?).map_err(ossl)?;
     extensions
         .push(ExtendedKeyUsage::new().email_protection().build().map_err(ossl)?)
         .map_err(ossl)?;
     builder.add_extensions(&extensions).map_err(ossl)?;
-    builder.sign(&key, MessageDigest::sha256()).map_err(ossl)?;
+    let digest = match kind {
+        KeyKind::Ec(Nid::SECP384R1) => MessageDigest::sha384(),
+        _ => MessageDigest::sha256(),
+    };
+    builder.sign(&key, digest).map_err(ossl)?;
     let csr = builder.build();
 
     // Re-read what will be handed out and check its self-signature.

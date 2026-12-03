@@ -165,22 +165,22 @@ enum SmimeChain {
 }
 
 SmimeValidity _validity(Object? v) => switch (v) {
-      'valid' => SmimeValidity.valid,
-      'invalid' => SmimeValidity.invalid,
-      'unknown-signer' => SmimeValidity.unknownSigner,
-      'unsupported' => SmimeValidity.unsupported,
-      _ => SmimeValidity.malformed,
-    };
+  'valid' => SmimeValidity.valid,
+  'invalid' => SmimeValidity.invalid,
+  'unknown-signer' => SmimeValidity.unknownSigner,
+  'unsupported' => SmimeValidity.unsupported,
+  _ => SmimeValidity.malformed,
+};
 
 SmimeChain _chain(Object? v) => switch (v) {
-      'trusted-root' => SmimeChain.trustedRoot,
-      'trusted-org-anchor' => SmimeChain.trustedOrgAnchor,
-      'untrusted-root' => SmimeChain.untrustedRoot,
-      'expired' => SmimeChain.expired,
-      'not-yet-valid' => SmimeChain.notYetValid,
-      'wrong-purpose' => SmimeChain.wrongPurpose,
-      _ => SmimeChain.noChain,
-    };
+  'trusted-root' => SmimeChain.trustedRoot,
+  'trusted-org-anchor' => SmimeChain.trustedOrgAnchor,
+  'untrusted-root' => SmimeChain.untrustedRoot,
+  'expired' => SmimeChain.expired,
+  'not-yet-valid' => SmimeChain.notYetValid,
+  'wrong-purpose' => SmimeChain.wrongPurpose,
+  _ => SmimeChain.noChain,
+};
 
 /// Per-signature verdict. `verified` is the app's decision from this plus
 /// its own pins; validity alone never means trusted.
@@ -196,6 +196,8 @@ class SmimeSignatureVerdict {
     this.orgAnchorId,
     this.chainTopCaPem,
     this.emailMatch,
+    this.certificateExpiredNow = false,
+    this.caCertsPem = const [],
   });
 
   final SmimeValidity validity;
@@ -226,6 +228,14 @@ class SmimeSignatureVerdict {
   final bool? emailMatch;
   final bool weakAlgorithm;
 
+  /// The signer's certificate has expired by now, though the chain was
+  /// judged at an earlier time (ABI 12).
+  final bool certificateExpiredNow;
+
+  /// The CA certificates (PEM) the message carries, for
+  /// [ScommSmime.addIntermediates] (ABI 12). Never trusted by themselves.
+  final List<String> caCertsPem;
+
   /// Revocation is never checked: the app contacts no server.
   bool get revocationChecked => false;
 
@@ -244,6 +254,11 @@ class SmimeSignatureVerdict {
       chain: _chain(json['chain']),
       emailMatch: json['email_match'] as bool?,
       weakAlgorithm: json['weak_algorithm'] as bool? ?? false,
+      certificateExpiredNow: json['certificate_expired_now'] as bool? ?? false,
+      caCertsPem: [
+        for (final s in json['ca_certs_pem'] as List? ?? const [])
+          if (s is String) s,
+      ],
     );
   }
 }
@@ -300,6 +315,7 @@ class SmimeCertificateInfo {
     this.subjectKeyIdentifier,
     this.emailAddress,
     this.commonName,
+    this.policyOids = const [],
   });
 
   final int version;
@@ -322,15 +338,19 @@ class SmimeCertificateInfo {
   final String? emailAddress;
   final String? commonName;
 
+  /// certificatePolicies OIDs, dotted (ABI 12). The CA/Browser Forum S/MIME
+  /// Baseline Requirements put the validation type here.
+  final List<String> policyOids;
+
   factory SmimeCertificateInfo.fromJson(Map<String, dynamic> json) {
     DateTime time(Object? v) => DateTime.fromMillisecondsSinceEpoch(
-          ((v as num?) ?? 0).toInt() * 1000,
-          isUtc: true,
-        );
+      ((v as num?) ?? 0).toInt() * 1000,
+      isUtc: true,
+    );
     List<String> strings(Object? v) => [
-          for (final s in v as List? ?? const [])
-            if (s is String) s,
-        ];
+      for (final s in v as List? ?? const [])
+        if (s is String) s,
+    ];
     return SmimeCertificateInfo(
       version: (json['version'] as num?)?.toInt() ?? 0,
       serialHex: json['serial_hex'] as String? ?? '',
@@ -349,6 +369,7 @@ class SmimeCertificateInfo {
       subjectKeyIdentifier: json['subject_key_identifier'] as String?,
       emailAddress: json['email_address'] as String?,
       commonName: json['common_name'] as String?,
+      policyOids: strings(json['policy_oids']),
     );
   }
 }
@@ -440,7 +461,10 @@ class SmimeImportedCertificate {
 
 /// [ScommSmime.importFiles] result: personal certificates first.
 class SmimeImportResult {
-  const SmimeImportResult({required this.certificates, required this.unmatchedKeys});
+  const SmimeImportResult({
+    required this.certificates,
+    required this.unmatchedKeys,
+  });
 
   final List<SmimeImportedCertificate> certificates;
 

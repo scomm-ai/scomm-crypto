@@ -225,6 +225,13 @@ pub struct SignatureVerdict {
     pub weak_algorithm: bool,
     /// Always false: revocation needs a server and the app contacts none.
     pub revocation_checked: bool,
+    /// The signer certificate's end date is past now, even when the chain
+    /// was judged at an earlier time (task 4.5: "trusted, certificate has
+    /// since expired").
+    pub certificate_expired_now: bool,
+    /// The CA certificates the message carries, as PEM, for the app's
+    /// intermediate cache (task 4.6). Never trusted by being here.
+    pub ca_certs_pem: Vec<String>,
 }
 
 impl SignatureVerdict {
@@ -241,6 +248,8 @@ impl SignatureVerdict {
             email_match: None,
             weak_algorithm: false,
             revocation_checked: false,
+            certificate_expired_now: false,
+            ca_certs_pem: Vec::new(),
         }
     }
 }

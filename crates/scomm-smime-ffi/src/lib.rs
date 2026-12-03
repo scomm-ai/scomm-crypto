@@ -6,8 +6,8 @@ use std::ptr;
 use std::slice;
 
 use scomm_smime_cms::{
-    add_mldsa_certificates, cert_info, reissue_self_signed, check_certificate, create_csr, import, remove_entries, set_org_anchors,
-    set_trust_roots, CmsSmime, DecryptEnvelope, MAX_PLAINTEXT_LEN,
+    add_intermediates, add_mldsa_certificates, cert_info, reissue_self_signed, check_certificate, create_csr, import, remove_entries, set_org_anchors,
+    set_trust_roots, with_verify_time, CmsSmime, DecryptEnvelope, MAX_PLAINTEXT_LEN,
 };
 use scomm_smime_core::*;
 use serde_json::json;
@@ -177,6 +177,8 @@ fn verdict_json(v: &SignatureVerdict) -> String {
         "email_match": v.email_match,
         "weak_algorithm": v.weak_algorithm,
         "revocation": "not-checked",
+        "certificate_expired_now": v.certificate_expired_now,
+        "ca_certs_pem": v.ca_certs_pem,
     })
     .to_string()
 }
@@ -759,6 +761,24 @@ pub unsafe extern "C" fn scomm_smime_set_org_anchors_v1(
     })
 }
 
+/// ABI 12. Adds CA certificates (PEM) seen in signed mail to the
+/// intermediate cache, which helps build chains and is never trusted;
+/// writes how many the cache holds. Non-CA certificates are skipped.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_add_intermediates_v1(
+    pem: *const u8,
+    pem_len: usize,
+    count_out: *mut usize,
+) -> i32 {
+    let pem = read_slice(pem, pem_len).to_vec();
+    run(|| {
+        clear_error();
+        let n = add_intermediates(&pem)?;
+        unsafe { *count_out = n };
+        Ok(0)
+    })
+}
+
 /// Path B check of a certificate (with its chain, PEM) for signing
 /// (`purpose` 0) or encryption (1); JSON `{chain, email_match}`.
 #[no_mangle]
@@ -1123,6 +1143,81 @@ pub unsafe extern "C" fn scomm_smime_verify_detached_with_details_v1(
     })
 }
 
+/// ABI 12. As `_v1`, with the chain judged at `at_unix` (Unix seconds; 0
+/// is now), such as the time the provider received the message.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_verify_detached_with_details_v2(
+    data: *const u8,
+    data_len: usize,
+    signature: *const u8,
+    signature_len: usize,
+    public_key: *const u8,
+    public_key_len: usize,
+    sender: *const u8,
+    sender_len: usize,
+    at_unix: i64,
+    verdict: *mut *mut u8,
+    verdict_len: *mut usize,
+    details: *mut *mut u8,
+    details_len: *mut usize,
+) -> i32 {
+    if verdict.is_null() || verdict_len.is_null() || details.is_null() || details_len.is_null() {
+        return 1;
+    }
+    *verdict = ptr::null_mut();
+    *verdict_len = 0;
+    *details = ptr::null_mut();
+    *details_len = 0;
+    run(|| {
+        clear_error();
+        let sender = read_opt_str(sender, sender_len);
+        let key = (!public_key.is_null() && public_key_len > 0)
+            .then(|| read_slice(public_key, public_key_len));
+        let at = (at_unix != 0).then_some(at_unix);
+        let (result, algorithms) = with_verify_time(at, || {
+            engine().verify_detached_with_details(
+                read_slice(data, data_len),
+                read_slice(signature, signature_len),
+                key,
+                sender.as_deref(),
+            )
+        })?;
+        let valid = result.validity == SignatureValidity::CryptographicallyValid;
+        let mut evidence = json!({});
+        if valid {
+            evidence["signatureValidity"] = json!({"state":"verified","value":"valid"});
+            if let Some(fp) = result.signer_fingerprint.as_ref() {
+                evidence["signerSpkiFingerprint"] = json!({"state":"verified","value":fp});
+            }
+        }
+        let provenance = if valid { "observed" } else { "declared" };
+        for (field, oid) in [
+            ("digestAlgorithm", algorithms.digest_oid),
+            ("signatureAlgorithm", algorithms.signature_oid),
+        ] {
+            if let Some(oid) = oid {
+                evidence[field] = json!({
+                    "state":provenance, "value":{"namespace":"oid","id":oid},
+                });
+            }
+        }
+        let state = match result.validity {
+            SignatureValidity::CryptographicallyValid => "succeeded",
+            SignatureValidity::UnsupportedAlgorithm => "unsupported",
+            SignatureValidity::UnknownSigner => "incomplete",
+            _ => "failed",
+        };
+        let metadata = json!({
+            "version": 1, "protocol": "smime", "source": "native_operation",
+            "operation": "verify_detached", "state": state, "evidence": evidence,
+        })
+        .to_string();
+        write_buf(verdict_json(&result).as_bytes(), verdict, verdict_len);
+        write_buf(metadata.as_bytes(), details, details_len);
+        Ok(0)
+    })
+}
+
 /// Only complete DER envelopes are supported by this metadata-only reader.
 #[no_mangle]
 pub unsafe extern "C" fn scomm_smime_inspect_public_envelope_v1(
@@ -1184,7 +1279,7 @@ pub extern "C" fn scomm_smime_max_plaintext_len() -> usize {
 /// Referenced by `libscomm_openpgp` so the linker keeps these CMS exports
 /// in the one client library.
 pub fn link_anchor() -> usize {
-    let exports: [*const (); 35] = [
+    let exports: [*const (); 37] = [
         scomm_smime_buffer_free as *const (),
         scomm_smime_last_error as *const (),
         scomm_smime_inspect as *const (),
@@ -1220,6 +1315,8 @@ pub fn link_anchor() -> usize {
         scomm_smime_pop_ecdh_shared as *const (),
         scomm_smime_reissue_self_signed_v1 as *const (),
         scomm_smime_set_org_anchors_v1 as *const (),
+        scomm_smime_add_intermediates_v1 as *const (),
+        scomm_smime_verify_detached_with_details_v2 as *const (),
     ];
     exports
         .iter()

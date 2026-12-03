@@ -25,4 +25,8 @@ pub use types::*;
 /// own keys) and `encryption_cert_pem` in the signature verdict.
 /// 11: `scomm_smime_set_org_anchors_v1`, chain `trusted-org-anchor` and
 /// `org_anchor_id` in the verdict and certificate check.
-pub const ABI_VERSION: u32 = 11;
+/// 12: `scomm_smime_verify_detached_with_details_v2` (chains judged at a
+/// given time), `scomm_smime_add_intermediates_v1`, the verdict's
+/// `certificate_expired_now` and `ca_certs_pem`, `key_type` (P-256, P-384)
+/// in certificate requests and `policy_oids` in certificate details.
+pub const ABI_VERSION: u32 = 12;

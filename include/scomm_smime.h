@@ -216,6 +216,18 @@ int32_t scomm_smime_reissue_self_signed_v1(
 int32_t scomm_smime_set_org_anchors_v1(const uint8_t *json, size_t json_len,
     size_t *count_out);
 
+/* ABI 12: verify_detached_with_details_v2 judges the chain at at_unix (Unix
+   seconds; 0 is now). add_intermediates_v1 adds CA certificates (PEM) seen in
+   signed mail to an untrusted helper cache and writes its size. The verdict
+   gains certificate_expired_now and ca_certs_pem; certificate requests take
+   key_type (rsa-2048, rsa-3072, p256, p384); cert_info gains policy_oids. */
+int32_t scomm_smime_verify_detached_with_details_v2(const uint8_t *data, size_t data_len,
+    const uint8_t *signature, size_t signature_len, const uint8_t *public_key, size_t public_key_len,
+    const uint8_t *sender, size_t sender_len, int64_t at_unix, uint8_t **verdict, size_t *verdict_len,
+    uint8_t **details, size_t *details_len);
+
+int32_t scomm_smime_add_intermediates_v1(const uint8_t *pem, size_t pem_len, size_t *count_out);
+
 #ifdef __cplusplus
 }
 #endif

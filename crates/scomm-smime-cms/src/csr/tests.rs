@@ -11,6 +11,7 @@ fn request(name: Option<&str>, sign: bool, encrypt: bool) -> CsrRequest {
         email: "alice@example.com".into(),
         name: name.map(Into::into),
         key_bits: 2048,
+        key_type: None,
         sign,
         encrypt,
     }
@@ -134,4 +135,33 @@ fn bad_requests_are_refused() {
     let long = "x".repeat(65);
     assert!(matches!(create_csr(&request(Some(&long), true, true)), Err(SmimeError::InvalidArgument(_))));
     assert!(matches!(create_csr(&request(Some("a\nb"), true, true)), Err(SmimeError::InvalidArgument(_))));
+}
+
+#[test]
+fn ec_requests_use_key_agreement_and_complete_on_import() {
+    for (kind, bits) in [("p256", 256), ("p384", 384)] {
+        let req = CsrRequest { key_type: Some(kind.into()), ..request(None, true, true) };
+        let made = create_csr(&req).unwrap();
+        let csr = X509Req::from_pem(made.csr_pem.as_bytes()).unwrap();
+        let key = csr.public_key().unwrap();
+        assert_eq!(key.bits(), bits, "{kind}");
+        assert!(csr.verify(&key).unwrap(), "{kind}");
+        let cert = issue(&csr);
+        let ku = unsafe { openssl_sys::X509_get_key_usage(foreign_types::ForeignType::as_ptr(&cert)) };
+        assert_ne!(ku & 0x0008, 0, "{kind}: keyAgreement");
+        assert_eq!(ku & 0x0020, 0, "{kind}: no keyEncipherment");
+        // The issued certificate finds its key by public key.
+        let pkcs8 = base64::engine::general_purpose::STANDARD
+            .decode(&made.pkcs8_b64)
+            .unwrap();
+        let pem = PKey::private_key_from_pkcs8(&pkcs8)
+            .unwrap()
+            .private_key_to_pem_pkcs8()
+            .unwrap();
+        let found = import(&[cert.to_pem().unwrap(), pem], "").unwrap();
+        assert!(found.certificates[0].pkcs8_b64.is_some(), "{kind}");
+        assert_eq!(found.certificates[0].key_algorithm, "ec");
+    }
+    let bad = CsrRequest { key_type: Some("p521".into()), ..request(None, true, true) };
+    assert!(matches!(create_csr(&bad), Err(SmimeError::UnsupportedAlgorithm(_))));
 }

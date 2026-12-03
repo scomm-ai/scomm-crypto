@@ -19,7 +19,7 @@ use crate::bundle::{b64_decode, KeyBundle, KeyEntry};
 use crate::cert::rsa_from_pkcs8;
 use crate::pqc;
 use crate::reader::ossl_failed;
-use crate::trust::{chain_status, email_match, spki_fingerprint, top_ca};
+use crate::trust::{ca_certs_pem, chain_status, email_match, spki_fingerprint, top_ca};
 
 // Present in the linked libcrypto but not bound by openssl-sys.
 extern "C" {
@@ -604,6 +604,10 @@ pub(crate) fn verify_with_algorithms(
         email_match: sender.map(|e| email_match(&cert, e)),
         weak_algorithm: weak_digest || weak_key,
         revocation_checked: false,
+        certificate_expired_now: openssl::asn1::Asn1Time::days_from_now(0)
+            .map(|now| cert.not_after() < now)
+            .unwrap_or(false),
+        ca_certs_pem: ca_certs_pem(&untrusted),
     })
 }
 

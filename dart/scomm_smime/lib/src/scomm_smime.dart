@@ -32,8 +32,21 @@ const int scommSmimeAbiD1 = 10;
 /// ABI 11: [ScommSmime.setOrgAnchors] and [SmimeChain.trustedOrgAnchor].
 const int scommSmimeAbiOrgAnchors = 11;
 
+/// ABI 12: [ScommSmime.verifyWithDetails] `at`, [ScommSmime.addIntermediates],
+/// the verdict's `certificateExpiredNow` and `caCertsPem`, [ScommSmime.createCsr]
+/// `keyType` and the certificate's `policyOids`.
+const int scommSmimeAbiPhaseC = 12;
+
 /// RSA sizes [ScommSmime.createCsr] accepts.
 const List<int> scommSmimeCsrKeyBits = [2048, 3072];
+
+/// Key types [ScommSmime.createCsr] accepts as `keyType` (ABI 12).
+const List<String> scommSmimeCsrKeyTypes = [
+  'rsa-2048',
+  'rsa-3072',
+  'p256',
+  'p384',
+];
 
 /// [ScommSmimeException.code] for an import file that needs a password.
 const int scommSmimePasswordRequired = 12;
@@ -91,6 +104,36 @@ typedef _DetailsVerifyD = int Function(
   ffi.Pointer<ffi.Uint8>,
   int,
   ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _DetailsVerifyAtN = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Int64,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _DetailsVerifyAtD = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
   int,
   ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
   ffi.Pointer<ffi.Size>,
@@ -692,6 +735,28 @@ class ScommSmime {
     });
   }
 
+  late final _SetRootsD _addIntermediates = _lib
+      .lookupFunction<_SetRootsN, _SetRootsD>(
+        'scomm_smime_add_intermediates_v1',
+      );
+
+  /// Adds CA certificates (PEM) seen in signed mail to the engine's helper
+  /// cache, so a later signature that leaves its intermediates out still
+  /// builds a chain (ABI 12). They are never trusted by themselves; anything
+  /// that is not a CA certificate is skipped. Returns the cache's size.
+  int addIntermediates(List<int> pem) {
+    _requireAbi(scommSmimeAbiPhaseC);
+    return using((arena) {
+      final p = _copy(arena, pem);
+      final count = arena<ffi.Size>();
+      final code = _addIntermediates(p.ptr, p.len, count);
+      if (code != 0) {
+        throw ScommSmimeException(code, _readLastError());
+      }
+      return count.value;
+    });
+  }
+
   /// Checks a certificate (with its chain, PEM) against the bundled roots.
   SmimeCertCheck checkCertificate({
     required List<int> certificatePem,
@@ -818,7 +883,9 @@ class ScommSmime {
 
   /// A PKCS#10 request for a CA-issued S/MIME certificate, with a new RSA
   /// key of [keyBits] (see [scommSmimeCsrKeyBits]) generated natively (ABI
-  /// 7). [name] puts a person's name in the subject (individual validated);
+  /// 7), or, from ABI 12, a key of [keyType] (see [scommSmimeCsrKeyTypes]),
+  /// which takes precedence; EC requests ask for key agreement instead of
+  /// key encipherment. [name] puts a person's name in the subject (individual validated);
   /// without it the subject names [email] only (mailbox validated). The
   /// request carries [email] as its subject alternative name, the key usages
   /// for [sign] and [encrypt], and e-mail protection; its signature is
@@ -828,10 +895,11 @@ class ScommSmime {
     required String email,
     String? name,
     required int keyBits,
+    String? keyType,
     required bool sign,
     required bool encrypt,
   }) {
-    _requireAbi(scommSmimeAbiCsr);
+    _requireAbi(keyType == null ? scommSmimeAbiCsr : scommSmimeAbiPhaseC);
     return using((arena) {
       final req = _copy(
         arena,
@@ -840,6 +908,7 @@ class ScommSmime {
             'email': email,
             if (name != null) 'name': name,
             'key_bits': keyBits,
+            if (keyType != null) 'key_type': keyType,
             'sign': sign,
             'encrypt': encrypt,
           }),
@@ -1370,6 +1439,13 @@ class ScommSmime {
         )
       : null;
 
+  late final _DetailsVerifyAtD? _detailsVerifyAt =
+      _lib.providesSymbol('scomm_smime_verify_detached_with_details_v2')
+      ? _lib.lookupFunction<_DetailsVerifyAtN, _DetailsVerifyAtD>(
+          'scomm_smime_verify_detached_with_details_v2',
+        )
+      : null;
+
   late final _DetailsInspectD? _detailsInspect =
       _lib.providesSymbol('scomm_smime_inspect_public_envelope_v1')
       ? _lib.lookupFunction<_DetailsInspectN, _DetailsInspectD>(
@@ -1414,15 +1490,20 @@ class ScommSmime {
     });
   }
 
+  /// Verdict and evidence. From ABI 12 the chain is judged at [at] (the
+  /// time the mail was received) when given, and the verdict says whether
+  /// the signer's certificate has expired since; older engines judge it now.
   ({SmimeSignatureVerdict verdict, Map<String, Object?>? evidence})
   verifyWithDetails({
     required List<int> data,
     required List<int> signature,
     List<int>? publicKey,
     String? sender,
+    DateTime? at,
   }) {
+    final verifyAt = _detailsVerifyAt;
     final verify = _detailsVerify;
-    if (verify == null) {
+    if (verifyAt == null && verify == null) {
       return (
         verdict: verifyDetached(
           data: data,
@@ -1442,20 +1523,36 @@ class ScommSmime {
       final verdictLength = arena<ffi.Size>();
       final evidence = arena<ffi.Pointer<ffi.Uint8>>();
       final evidenceLength = arena<ffi.Size>();
-      final code = verify(
-        body.ptr,
-        body.len,
-        sig.ptr,
-        sig.len,
-        key.ptr,
-        key.len,
-        address.ptr,
-        address.len,
-        verdict,
-        verdictLength,
-        evidence,
-        evidenceLength,
-      );
+      final code = verifyAt != null
+          ? verifyAt(
+              body.ptr,
+              body.len,
+              sig.ptr,
+              sig.len,
+              key.ptr,
+              key.len,
+              address.ptr,
+              address.len,
+              at == null ? 0 : at.millisecondsSinceEpoch ~/ 1000,
+              verdict,
+              verdictLength,
+              evidence,
+              evidenceLength,
+            )
+          : verify!(
+              body.ptr,
+              body.len,
+              sig.ptr,
+              sig.len,
+              key.ptr,
+              key.len,
+              address.ptr,
+              address.len,
+              verdict,
+              verdictLength,
+              evidence,
+              evidenceLength,
+            );
       final details = _takeSecurityEvidence(
         evidence.value,
         evidenceLength.value,
