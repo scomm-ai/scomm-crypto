@@ -44,9 +44,10 @@ pub const RELEASE_2_WRITERS: bool = true;
 /// S/MIME hybrid KEM v2 switch (`adopt-openssl-4-1-1-and-x25519mlkem768`,
 /// approved 2026-12-03). Off: ML-KEM-768 + X25519 recipients get v1, the
 /// IETF composite KEM. On: v2, OpenSSL's `X25519MLKEM768` with the D3 KDF
-/// binding. Every release reads both; turn this on only in a release after
-/// the v2 reader has shipped to every client.
-pub const HYBRID_KEM_V2_WRITER: bool = false;
+/// binding. Every release reads both. On since 2026-12-03: the owner flipped
+/// it with the reader, because the app is greenfield and its updates are
+/// controlled, so no deployed client reads only v1.
+pub const HYBRID_KEM_V2_WRITER: bool = true;
 
 /// Removes the entries named by their `spki_b64` from a secret bundle and
 /// returns the rest unchanged (ABI 4). Used to drop copies another record
