@@ -35,7 +35,9 @@ pub fn inspect_cms(cms: &[u8]) -> Result<MessageInfo> {
     Ok(match classify(cms)?.kind {
         Kind::Enveloped { recipients, .. } => {
             let hybrid = recipients.contains(&Recipient::LegacyHybrid)
-                || recipients.contains(&Recipient::ScommKem(Scheme::MlKem768X25519));
+                || recipients
+                    .iter()
+                    .any(|r| matches!(r, Recipient::ScommKem(s) if s.is_hybrid()));
             let ec = recipients.contains(&Recipient::KeyAgreement);
             let x25519 = recipients.contains(&Recipient::LegacyX25519)
                 || recipients.contains(&Recipient::ScommKem(Scheme::X25519));

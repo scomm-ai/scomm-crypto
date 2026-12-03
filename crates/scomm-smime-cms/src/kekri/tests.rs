@@ -28,7 +28,7 @@ struct Key {
 fn key(scheme: Scheme) -> Key {
     let entry = match scheme {
         Scheme::X25519 => x25519_encrypt_entry().unwrap(),
-        Scheme::MlKem768X25519 => pqc::hybrid_encrypt_entry().unwrap(),
+        Scheme::MlKem768X25519 | Scheme::X25519MlKem768 => pqc::hybrid_encrypt_entry().unwrap(),
     };
     Key {
         scheme,
@@ -262,12 +262,12 @@ fn kek_derivation_matches_independent_vectors() {
     ];
     for (scheme, info, kek) in cases {
         assert_eq!(
-            hex(&kdf_info(scheme, &kek_id, &rkid).unwrap()),
+            hex(&kdf_info(scheme, &kek_id, &rkid, &[]).unwrap()),
             info,
             "{scheme:?} info"
         );
         assert_eq!(
-            hex(&derive_kek(&ss, scheme, &kek_id, &rkid).unwrap().0),
+            hex(&derive_kek(&ss.0, scheme, &kek_id, &rkid, &[]).unwrap().0),
             kek,
             "{scheme:?} kek"
         );
@@ -279,7 +279,7 @@ fn kdf_refuses_identifiers_of_the_wrong_size() {
     let ss = Secret([7u8; 32]);
     for (kek_id, rkid) in [(15, 32), (17, 32), (16, 31), (16, 33), (0, 0)] {
         assert_eq!(
-            derive_kek(&ss, Scheme::X25519, &vec![1u8; kek_id], &vec![2u8; rkid]).err(),
+            derive_kek(&ss.0, Scheme::X25519, &vec![1u8; kek_id], &vec![2u8; rkid], &[]).err(),
             Some(SmimeError::MalformedMessage),
             "kekId {kek_id}, recipientKeyId {rkid}"
         );
@@ -289,32 +289,178 @@ fn kdf_refuses_identifiers_of_the_wrong_size() {
 #[test]
 fn kek_binds_every_kdf_input() {
     let ss = Secret([7u8; 32]);
-    let base = derive_kek(&ss, Scheme::X25519, &[1u8; 16], &[2u8; 32])
+    let base = derive_kek(&ss.0, Scheme::X25519, &[1u8; 16], &[2u8; 32], &[])
         .unwrap()
         .0;
     let variants = [
-        derive_kek(&Secret([8u8; 32]), Scheme::X25519, &[1u8; 16], &[2u8; 32]),
-        derive_kek(&ss, Scheme::MlKem768X25519, &[1u8; 16], &[2u8; 32]),
-        derive_kek(&ss, Scheme::X25519, &[9u8; 16], &[2u8; 32]),
-        derive_kek(&ss, Scheme::X25519, &[1u8; 16], &[9u8; 32]),
+        derive_kek(&[8u8; 32], Scheme::X25519, &[1u8; 16], &[2u8; 32], &[]),
+        derive_kek(&ss.0, Scheme::MlKem768X25519, &[1u8; 16], &[2u8; 32], &[]),
+        derive_kek(&ss.0, Scheme::X25519, &[9u8; 16], &[2u8; 32], &[]),
+        derive_kek(&ss.0, Scheme::X25519, &[1u8; 16], &[9u8; 32], &[]),
     ];
     for v in variants {
         assert_ne!(v.unwrap().0, base);
     }
 }
 
+/// v2 (D3, D4): the KEK also binds the X25519 ciphertext, and the KEM
+/// secret is 64 bytes; anything else is refused.
 #[test]
-fn both_schemes_round_trip_in_one_message() {
-    let (a, b, outsider) = (
+fn v2_kek_binds_the_x25519_ciphertext() {
+    let v2 = Scheme::X25519MlKem768;
+    let ss = [7u8; 64];
+    let mut ct = vec![3u8; v2.ciphertext_len()];
+    let base = derive_kek(&ss, v2, &[1u8; 16], &[2u8; 32], &ct).unwrap().0;
+    ct[pqc::MLKEM_CT_LEN] ^= 1;
+    assert_ne!(derive_kek(&ss, v2, &[1u8; 16], &[2u8; 32], &ct).unwrap().0, base);
+    let mut other_ss = ss;
+    other_ss[63] ^= 1;
+    assert_ne!(derive_kek(&other_ss, v2, &[1u8; 16], &[2u8; 32], &ct).unwrap().0, base);
+    for n in [0, pqc::MLKEM_CT_LEN, ct.len() - 1, ct.len() + 1] {
+        assert_eq!(
+            derive_kek(&ss, v2, &[1u8; 16], &[2u8; 32], &vec![3u8; n]).err(),
+            Some(SmimeError::MalformedMessage),
+            "ciphertext length {n}"
+        );
+    }
+    assert!(derive_kek(&ss[..32], v2, &[1u8; 16], &[2u8; 32], &ct).is_err());
+    assert!(derive_kek(&ss, Scheme::MlKem768X25519, &[1u8; 16], &[2u8; 32], &[]).is_err());
+}
+
+/// v2 KDF known answer. secMail0's
+/// `openspec/changes/adopt-openssl-4-1-1-and-x25519mlkem768/evidence/kat_v2.py`
+/// builds the DER by hand from design D4 and runs RFC 5869 with
+/// hmac/hashlib; the same script reproduces the v1 vector above.
+#[test]
+fn v2_kek_derivation_matches_independent_vector() {
+    let ss: Vec<u8> = (0..64).collect();
+    let kek_id: Vec<u8> = (0xa0..0xb0).collect();
+    let rkid = sha256(b"scomm kek kat recipient").unwrap();
+    let mut ct = vec![0u8; pqc::MLKEM_CT_LEN];
+    ct.extend(0x40..0x60u8);
+    let v2 = Scheme::X25519MlKem768;
+    assert_eq!(
+        hex(&kdf_info(v2, &kek_id, &rkid, &ct).unwrap()),
+        "308199300b060960864801650304012d020120a081860481833081800c0f53636f6d6d2d434d532d\
+         4b454b52490614698393ceb4a6b1a2929dbfb7e0f89f98eaec95340201020410a0a1a2a3a4a5a6a7\
+         a8a9aaabacadaeaf04204d25c7ca32f94e9ee1161e0bf25479b29d84092251e4f7cec000a883ecb9\
+         6a4c0420404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"
+    );
+    assert_eq!(
+        hex(&derive_kek(&ss, v2, &kek_id, &rkid, &ct).unwrap().0),
+        "777b3861953da6d3c1b26b75f1dd48693603a699d2f5187204d75a534f0248ac"
+    );
+}
+
+/// OpenSSL publishes no `X25519MLKEM768` vectors, so v2 is pinned to the
+/// draft-23 Appendix G vector: OpenSSL's decapsulation of the same
+/// ciphertext gives `mlkemSS ‖ tradSS`, and the composite combiner over
+/// those halves gives the published key.
+#[test]
+fn x25519mlkem768_decaps_matches_draft_23_appendix_g() {
+    use base64::Engine;
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/composite-kem/mlkem768-x25519-sha3-256.json");
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let b = |k: &str| {
+        base64::engine::general_purpose::STANDARD
+            .decode(v[k].as_str().unwrap())
+            .unwrap()
+    };
+    let (dk, ek, c) = (b("dk"), b("ek"), b("c"));
+    let ss = mlx_decaps(&dk, &c).unwrap();
+    let combined = composite_combiner(
+        &ss.0[..32],
+        &ss.0[32..],
+        &c[pqc::MLKEM_CT_LEN..],
+        &ek[pqc::MLKEM_EK_LEN..],
+    )
+    .unwrap();
+    assert_eq!(combined.0.to_vec(), b("k"));
+}
+
+/// v2 Encaps agrees with the separate ML-KEM and X25519 primitives, and
+/// v2 Decaps returns the same secret.
+#[test]
+fn x25519mlkem768_halves_match_the_component_primitives() {
+    let k = key(Scheme::X25519MlKem768);
+    let (ss, ct) = mlx_encaps(&k.public).unwrap();
+    assert_eq!(ct.len(), 1120);
+    let (seed, x_secret) = k.secret.split_at(pqc::MLKEM_SEED_LEN);
+    assert_eq!(
+        pqc::mlkem_decaps(seed, &ct[..pqc::MLKEM_CT_LEN]).unwrap(),
+        ss.0[..32]
+    );
+    assert_eq!(
+        x25519_dh(x_secret, &ct[pqc::MLKEM_CT_LEN..].try_into().unwrap()).unwrap(),
+        ss.0[32..]
+    );
+    assert_eq!(mlx_decaps(&k.secret, &ct).unwrap().0, ss.0);
+}
+
+/// As for v1: an error in either half is returned, never a secret.
+#[test]
+fn x25519mlkem768_forwards_component_errors() {
+    let k = key(Scheme::X25519MlKem768);
+    let (_, good_ct) = mlx_encaps(&k.public).unwrap();
+    let x_at = pqc::MLKEM_EK_LEN;
+
+    let mut low_pk = k.public.clone();
+    low_pk[x_at..].fill(0);
+    assert!(mlx_encaps(&low_pk).is_err());
+    let mut low_ct = good_ct.clone();
+    low_ct[pqc::MLKEM_CT_LEN..].fill(0);
+    assert_eq!(
+        mlx_decaps(&k.secret, &low_ct).err(),
+        Some(SmimeError::DecryptionFailed)
+    );
+
+    let mut bad_ek = k.public.clone();
+    bad_ek[..x_at].fill(0xff);
+    assert!(matches!(mlx_encaps(&bad_ek), Err(SmimeError::InvalidKey(_))));
+
+    for n in [0, pqc::MLKEM_CT_LEN, good_ct.len() - 1, good_ct.len() + 1] {
+        let mut ct = good_ct.clone();
+        ct.resize(n, 0);
+        assert_eq!(
+            mlx_decaps(&k.secret, &ct).err(),
+            Some(SmimeError::MalformedMessage),
+            "ciphertext length {n}"
+        );
+    }
+    assert!(mlx_encaps(&k.public[..k.public.len() - 1]).is_err());
+    assert!(mlx_decaps(&k.secret[1..], &good_ct).is_err());
+}
+
+#[test]
+fn every_scheme_round_trips_in_one_message() {
+    let (a, b, c, outsider) = (
         key(Scheme::X25519),
         key(Scheme::MlKem768X25519),
+        key(Scheme::X25519MlKem768),
         key(Scheme::X25519),
     );
     let pt = plaintext();
-    let (der, _) = seal(&pt, &[&a, &b]);
+    let (der, _) = seal(&pt, &[&a, &b, &c]);
     assert_eq!(open(&der, &a).unwrap(), pt);
     assert_eq!(open(&der, &b).unwrap(), pt);
+    assert_eq!(open(&der, &c).unwrap(), pt);
     assert_eq!(open(&der, &outsider), Err(SmimeError::WrongPrivateKey));
+    // One hybrid key sealed to under v2 does not open as v1, nor the reverse.
+    let only_v2 = seal(&pt, &[&c]).0;
+    let c_as_v1 = Key {
+        scheme: Scheme::MlKem768X25519,
+        public: c.public.clone(),
+        secret: c.secret.clone(),
+    };
+    assert_eq!(open(&only_v2, &c_as_v1), Err(SmimeError::WrongPrivateKey));
+    let only_v1 = seal(&pt, &[&b]).0;
+    let b_as_v2 = Key {
+        scheme: Scheme::X25519MlKem768,
+        public: b.public.clone(),
+        secret: b.secret.clone(),
+    };
+    assert_eq!(open(&only_v1, &b_as_v2), Err(SmimeError::WrongPrivateKey));
     // A hybrid key never opens the X25519 recipient and the reverse.
     let b_as_x25519 = Key {
         scheme: Scheme::X25519,
@@ -378,7 +524,7 @@ fn other_key_attribute_survives_round_trip() {
 #[test]
 fn every_bound_field_rejects_tampering() {
     let wrap_alg_then_key = unhex("300b060960864801650304012d0428");
-    for scheme in [Scheme::X25519, Scheme::MlKem768X25519] {
+    for scheme in Scheme::ALL {
         let k = key(scheme);
         let pt = plaintext();
         let (der, written) = seal(&pt, &[&k]);
@@ -419,7 +565,7 @@ fn every_bound_field_rejects_tampering() {
         ];
         match scheme {
             Scheme::X25519 => cases.push(("enc", flip(&der, ct), SmimeError::WrongPrivateKey)),
-            Scheme::MlKem768X25519 => {
+            Scheme::MlKem768X25519 | Scheme::X25519MlKem768 => {
                 cases.push((
                     "ML-KEM ct",
                     flip(&der, &ct[..64]),
@@ -514,9 +660,13 @@ fn openssl_cli_opens_engine_output_with_exported_kek() {
     let Some(bin) = cli() else { return };
     let dir = std::env::temp_dir().join(format!("scomm-kekri-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let (a, b) = (key(Scheme::X25519), key(Scheme::MlKem768X25519));
+    let (a, b, c) = (
+        key(Scheme::X25519),
+        key(Scheme::MlKem768X25519),
+        key(Scheme::X25519MlKem768),
+    );
     let pt = plaintext();
-    let (der, written) = seal(&pt, &[&a, &b]);
+    let (der, written) = seal(&pt, &[&a, &b, &c]);
     let msg = dir.join("msg.der");
     std::fs::write(&msg, &der).unwrap();
     let run = |args: &[&str]| Command::new(&bin).args(args).output().unwrap();
@@ -532,7 +682,7 @@ fn openssl_cli_opens_engine_output_with_exported_kek() {
     ]);
     let printed = String::from_utf8_lossy(&printed.stdout);
     assert!(printed.contains("authEnvelopedData"), "{printed}");
-    for k in [&a, &b] {
+    for k in [&a, &b, &c] {
         assert!(
             printed.contains(k.scheme.oid().to_str().unwrap()),
             "{printed}"
@@ -680,7 +830,7 @@ fn f1_writer_mixes_rsa_and_kem_recipients_and_each_opens_it() {
             recipients: vec![
                 Ri::KeyTransport,
                 Ri::ScommKem(Scheme::X25519),
-                Ri::ScommKem(Scheme::MlKem768X25519),
+                Ri::ScommKem(Scheme::WRITTEN[1]),
             ],
         }
     );
@@ -1014,5 +1164,75 @@ fn f1_short_gcm_tag_is_refused() {
                 entry.alg
             );
         }
+    }
+}
+
+/// The hybrid writer follows [crate::HYBRID_KEM_V2_WRITER]; the reader opens
+/// v1 and v2 alike and reports the same algorithm for both.
+#[test]
+fn hybrid_writer_follows_the_v2_switch_and_the_reader_opens_both() {
+    let h = pqc::hybrid_encrypt_entry().unwrap();
+    let pt = plaintext();
+    let want = if crate::HYBRID_KEM_V2_WRITER {
+        Scheme::X25519MlKem768
+    } else {
+        Scheme::MlKem768X25519
+    };
+    assert_eq!(
+        classify(&encrypt_entries(&pt, &[&h]).unwrap()).unwrap().kind,
+        Kind::Enveloped {
+            authenticated: true,
+            recipients: vec![Ri::ScommKem(want)],
+        }
+    );
+    let public = b64_decode(&h.spki_b64).unwrap();
+    for scheme in [Scheme::MlKem768X25519, Scheme::X25519MlKem768] {
+        let (der, _) = encrypt(&pt, &[Recipient { scheme, public: &public }], &[]).unwrap();
+        let out = engine_decrypt(&der, &[&h]).unwrap();
+        assert_eq!(out.plaintext, pt, "{scheme:?}");
+        assert_eq!(
+            (out.format.as_str(), out.algorithm.as_str()),
+            (FORMAT_F1, ALG_MLKEM_HYBRID),
+            "{scheme:?}"
+        );
+        let info = CmsSmime::new().inspect_message(&der).unwrap();
+        assert!(info.encrypted && info.pqc && !info.classical_recipient, "{scheme:?}");
+        assert_eq!(info.algorithm, ALG_MLKEM_HYBRID, "{scheme:?}");
+    }
+}
+
+/// Writes the frozen F1 corpus that `tests/frozen_f1_corpus.rs` opens:
+/// `cargo test -p scomm-smime-cms write_frozen_f1_corpus -- --ignored`.
+/// Runs only when the directory has no keys yet; existing files are never
+/// rewritten, because replacing one would hide the failure it guards.
+#[test]
+#[ignore]
+fn write_frozen_f1_corpus() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/f1");
+    if dir.join("hybrid.sec.json").exists() {
+        return;
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    let pt = b"Content-Type: text/plain\r\n\r\nfrozen F1 plaintext\r\n";
+    let h = pqc::hybrid_encrypt_entry().unwrap();
+    let x = x25519_encrypt_entry().unwrap();
+    let (hp, xp) = (
+        b64_decode(&h.spki_b64).unwrap(),
+        b64_decode(&x.spki_b64).unwrap(),
+    );
+    let r = |scheme, public| Recipient { scheme, public };
+    let seal_to = |rs: &[Recipient]| encrypt(pt, rs, &[]).unwrap().0;
+    let files: [(&str, Vec<u8>); 5] = [
+        ("hybrid.sec.json", bundle_json(&[&h], true)),
+        ("classical.sec.json", bundle_json(&[&x], true)),
+        ("hybrid-v1.cms", seal_to(&[r(Scheme::MlKem768X25519, &hp)])),
+        ("hybrid-v2.cms", seal_to(&[r(Scheme::X25519MlKem768, &hp)])),
+        (
+            "mixed-v2.cms",
+            seal_to(&[r(Scheme::X25519, &xp), r(Scheme::X25519MlKem768, &hp)]),
+        ),
+    ];
+    for (name, bytes) in files {
+        std::fs::write(dir.join(name), bytes).unwrap();
     }
 }

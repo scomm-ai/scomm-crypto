@@ -41,6 +41,13 @@ use signed::SignAlg;
 /// exercised by tests. RSA PKCS#1 v1.5 is S1 in both releases.
 pub const RELEASE_2_WRITERS: bool = true;
 
+/// S/MIME hybrid KEM v2 switch (`adopt-openssl-4-1-1-and-x25519mlkem768`,
+/// approved 2026-12-03). Off: ML-KEM-768 + X25519 recipients get v1, the
+/// IETF composite KEM. On: v2, OpenSSL's `X25519MLKEM768` with the D3 KDF
+/// binding. Every release reads both; turn this on only in a release after
+/// the v2 reader has shipped to every client.
+pub const HYBRID_KEM_V2_WRITER: bool = false;
+
 /// Removes the entries named by their `spki_b64` from a secret bundle and
 /// returns the rest unchanged (ABI 4). Used to drop copies another record
 /// owns from a legacy combined bundle. Errors when nothing would remain.

@@ -6,7 +6,7 @@ First-ship algorithms:
 
 - Classical encrypt: `smime-rsa-oaep-sha256` and `smime-x25519` (dual-publish)
 - Classical sign: `smime-rsa-pss-sha256`
-- PQC encrypt: `smime-mlkem768-x25519`
+- PQC encrypt: `smime-mlkem768-x25519`. Messages carry it as v1, the IETF composite KEM `id-MLKEM768-X25519-SHA3-256`, or v2, OpenSSL's `X25519MLKEM768` with a KDF that binds the X25519 ciphertext and the recipient key. Both are read; `HYBRID_KEM_V2_WRITER` picks the one written (v1 until the gated flip).
 - PQC sign: `pqc-mldsa65` (family `smime`)
 
 RSA and ECC S/MIME are free in the Scomm.AI client. PQC decrypt/sign use the same `crypto` add-on as OpenPGP PQC.

@@ -11,8 +11,14 @@
 //! - KEK: HKDF-SHA256 over the RFC 9629 `CMSORIforKEMOtherInfo`, then
 //!   AES-256 key wrap by OpenSSL.
 //! - X25519: RFC 9180 DHKEM through OpenSSL's EVP KEM.
-//! - ML-KEM-768 + X25519: `id-MLKEM768-X25519-SHA3-256`,
-//!   draft-ietf-lamps-pq-composite-kem-23, unmodified.
+//! - ML-KEM-768 + X25519, v1 (read forever, written until the v2 flip):
+//!   `id-MLKEM768-X25519-SHA3-256`, draft-ietf-lamps-pq-composite-kem-23,
+//!   unmodified.
+//! - ML-KEM-768 + X25519, v2 (`adopt-openssl-4-1-1-and-x25519mlkem768`, D3
+//!   and D4): OpenSSL's `X25519MLKEM768` KEM on the same keys. Its secret is
+//!   the bare `mlkemSS ‖ x25519SS`, so the KDF binds the X25519 ciphertext
+//!   (in the UKM) and the recipient public key (`recipientKeyId`). Written
+//!   only when [crate::HYBRID_KEM_V2_WRITER] is on.
 
 use std::ffi::{c_char, c_int, c_long, c_uint, c_void, CStr};
 use std::ptr;
@@ -49,6 +55,14 @@ const CMS_KEY_PARAM: c_uint = 0x40000;
 const RSA_PKCS1_OAEP_PADDING: c_int = 4;
 const KDF_LABEL: &str = "Scomm-CMS-KEKRI";
 const VERSION: u64 = 1;
+/// `ScommKekUkm` version under the v2 scheme, which adds `tradCT`.
+const UKM_VERSION_V2: u64 = 2;
+/// OpenSSL's name for the ML-KEM-768 + X25519 hybrid KEM.
+const MLX_NAME: &CStr = c"X25519MLKEM768";
+/// `mlkemSS (32) ‖ x25519SS (32)` from `X25519MLKEM768`.
+const MLX_SS_LEN: usize = 64;
+/// ML-KEM-768 expanded decapsulation key (FIPS 203).
+const MLKEM_DK_LEN: usize = 2400;
 const KEK_ID_LEN: usize = 16;
 const KEY_ID_LEN: usize = 32;
 const X25519_LEN: usize = 32;
@@ -118,6 +132,21 @@ impl Drop for Secret {
     }
 }
 
+/// A shared secret of any length, wiped when dropped.
+struct SecretBuf(Vec<u8>);
+
+impl Drop for SecretBuf {
+    fn drop(&mut self) {
+        unsafe { OPENSSL_cleanse(self.0.as_mut_ptr().cast(), self.0.len()) };
+    }
+}
+
+impl From<Secret> for SecretBuf {
+    fn from(s: Secret) -> Self {
+        SecretBuf(s.0.to_vec())
+    }
+}
+
 impl Secret {
     fn from_slice(bytes: &[u8]) -> Result<Self> {
         let mut s = Secret([0u8; 32]);
@@ -132,11 +161,34 @@ impl Secret {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Scheme {
     X25519,
+    /// v1: the IETF composite KEM `id-MLKEM768-X25519-SHA3-256`.
     MlKem768X25519,
+    /// v2: OpenSSL's `X25519MLKEM768` with the D3 KDF binding.
+    X25519MlKem768,
 }
 
 impl Scheme {
-    pub(crate) const ALL: [Scheme; 2] = [Scheme::X25519, Scheme::MlKem768X25519];
+    /// Every scheme the reader opens.
+    pub(crate) const ALL: [Scheme; 3] = [
+        Scheme::X25519,
+        Scheme::MlKem768X25519,
+        Scheme::X25519MlKem768,
+    ];
+
+    /// The schemes the writer uses, one per key type.
+    pub(crate) const WRITTEN: [Scheme; 2] = [
+        Scheme::X25519,
+        if crate::HYBRID_KEM_V2_WRITER {
+            Scheme::X25519MlKem768
+        } else {
+            Scheme::MlKem768X25519
+        },
+    ];
+
+    /// ML-KEM-768 + X25519, in either version.
+    pub(crate) fn is_hybrid(self) -> bool {
+        self != Scheme::X25519
+    }
 
     /// The scheme a `kekid.other` OID names; unknown OIDs are not ours.
     fn from_oid_text(text: &str) -> Option<Scheme> {
@@ -149,14 +201,14 @@ impl Scheme {
     fn matches_entry(self, alg: &str) -> bool {
         match self {
             Scheme::X25519 => alg == ALG_X25519,
-            Scheme::MlKem768X25519 => is_pqc_catalog(alg),
+            Scheme::MlKem768X25519 | Scheme::X25519MlKem768 => is_pqc_catalog(alg),
         }
     }
 
     fn algorithm(self) -> &'static str {
         match self {
             Scheme::X25519 => ALG_X25519,
-            Scheme::MlKem768X25519 => ALG_MLKEM_HYBRID,
+            Scheme::MlKem768X25519 | Scheme::X25519MlKem768 => ALG_MLKEM_HYBRID,
         }
     }
 
@@ -165,13 +217,22 @@ impl Scheme {
         match self {
             Scheme::X25519 => c"2.25.39655194209308751609602662857696538149",
             Scheme::MlKem768X25519 => c"2.25.90424534707360863475365937468274977390",
+            Scheme::X25519MlKem768 => c"2.25.268246561840884281288224843051573119668",
         }
     }
 
     fn ciphertext_len(self) -> usize {
         match self {
             Scheme::X25519 => X25519_LEN,
-            Scheme::MlKem768X25519 => pqc::MLKEM_CT_LEN + X25519_LEN,
+            Scheme::MlKem768X25519 | Scheme::X25519MlKem768 => pqc::MLKEM_CT_LEN + X25519_LEN,
+        }
+    }
+
+    /// Length of the KEM shared secret, the HKDF input keying material.
+    fn secret_len(self) -> usize {
+        match self {
+            Scheme::X25519 | Scheme::MlKem768X25519 => 32,
+            Scheme::X25519MlKem768 => MLX_SS_LEN,
         }
     }
 
@@ -209,18 +270,36 @@ fn sha256(data: &[u8]) -> Result<[u8; KEY_ID_LEN]> {
 
 /// `DER(CMSORIforKEMOtherInfo)` with `ukm = DER(ScommKekUkm)` (RFC 9629 §5).
 /// `kekId` is SIZE(16) and `recipientKeyId` SIZE(32); anything else is refused.
-fn kdf_info(scheme: Scheme, kek_id: &[u8], recipient_key_id: &[u8]) -> Result<Vec<u8>> {
+/// Under v2 the UKM is version 2 and ends with `tradCT`, the X25519 half of
+/// `kem_ciphertext` (D4); the other schemes ignore `kem_ciphertext`.
+fn kdf_info(
+    scheme: Scheme,
+    kek_id: &[u8],
+    recipient_key_id: &[u8],
+    kem_ciphertext: &[u8],
+) -> Result<Vec<u8>> {
     if kek_id.len() != KEK_ID_LEN || recipient_key_id.len() != KEY_ID_LEN {
         return Err(SmimeError::MalformedMessage);
     }
+    let trad_ct = match scheme {
+        Scheme::X25519MlKem768 if kem_ciphertext.len() == scheme.ciphertext_len() => {
+            Some(&kem_ciphertext[pqc::MLKEM_CT_LEN..])
+        }
+        Scheme::X25519MlKem768 => return Err(SmimeError::MalformedMessage),
+        _ => None,
+    };
     let scheme_der = scheme.der()?;
     let ukm = yasna::construct_der(|w| {
         w.write_sequence(|w| {
             w.next().write_utf8_string(KDF_LABEL);
             w.next().write_der(&scheme_der);
-            w.next().write_u64(VERSION);
+            w.next()
+                .write_u64(if trad_ct.is_some() { UKM_VERSION_V2 } else { VERSION });
             w.next().write_bytes(kek_id);
             w.next().write_bytes(recipient_key_id);
+            if let Some(trad_ct) = trad_ct {
+                w.next().write_bytes(trad_ct);
+            }
         })
     });
     Ok(yasna::construct_der(|w| {
@@ -250,15 +329,19 @@ fn hkdf_sha256(ikm: &[u8], info: &[u8], out: &mut [u8]) -> Result<()> {
 
 /// `KEK = HKDF-SHA256(IKM = ss, salt = empty, info = DER(CMSORIforKEMOtherInfo), L = 32)`.
 fn derive_kek(
-    ss: &Secret,
+    ss: &[u8],
     scheme: Scheme,
     kek_id: &[u8],
     recipient_key_id: &[u8],
+    kem_ciphertext: &[u8],
 ) -> Result<Secret> {
+    if ss.len() != scheme.secret_len() {
+        return Err(SmimeError::Internal("KEM shared secret length".into()));
+    }
     let mut kek = Secret([0u8; 32]);
     hkdf_sha256(
-        &ss.0,
-        &kdf_info(scheme, kek_id, recipient_key_id)?,
+        ss,
+        &kdf_info(scheme, kek_id, recipient_key_id, kem_ciphertext)?,
         &mut kek.0,
     )?;
     Ok(kek)
@@ -403,6 +486,159 @@ fn hybrid_decaps(secret: &[u8], public: &[u8], ct: &[u8]) -> Result<Secret> {
     )
 }
 
+/// An `EVP_PKEY` this module owns.
+struct RawPkey(*mut ffi::EVP_PKEY);
+
+impl Drop for RawPkey {
+    fn drop(&mut self) {
+        unsafe { ffi::EVP_PKEY_free(self.0) };
+    }
+}
+
+/// An `EVP_PKEY_CTX` this module owns; null is allowed and frees nothing.
+struct RawCtx(*mut ffi::EVP_PKEY_CTX);
+
+impl Drop for RawCtx {
+    fn drop(&mut self) {
+        unsafe { ffi::EVP_PKEY_CTX_free(self.0) };
+    }
+}
+
+/// An `X25519MLKEM768` key from its OpenSSL encoding: `pub` is
+/// `ek (1184) ‖ X25519 public (32)`, `priv` is `dk (2400) ‖ X25519 private
+/// (32)`, ML-KEM first (`ml_kem_slot` 0 in `mlx_kmgmt.c`).
+fn mlx_import(param: &CStr, data: &[u8], selection: c_int) -> Result<RawPkey> {
+    unsafe {
+        let ctx = RawCtx(ffi::EVP_PKEY_CTX_new_from_name(
+            ptr::null_mut(),
+            MLX_NAME.as_ptr(),
+            ptr::null(),
+        ));
+        if ctx.0.is_null() || ffi::EVP_PKEY_fromdata_init(ctx.0) <= 0 {
+            return Err(ossl_failed(SmimeError::Internal("X25519MLKEM768".into())));
+        }
+        let mut params = [
+            ffi::OSSL_PARAM_construct_octet_string(
+                param.as_ptr(),
+                data.as_ptr() as *mut c_void,
+                data.len(),
+            ),
+            ffi::OSSL_PARAM_construct_end(),
+        ];
+        let mut key = ptr::null_mut();
+        if ffi::EVP_PKEY_fromdata(ctx.0, &mut key, selection, params.as_mut_ptr()) <= 0
+            || key.is_null()
+        {
+            return Err(ossl_failed(SmimeError::InvalidKey(
+                "X25519MLKEM768 key".into(),
+            )));
+        }
+        Ok(RawPkey(key))
+    }
+}
+
+/// v2 Encaps with OpenSSL's `X25519MLKEM768`: `(mlkemSS ‖ x25519SS,
+/// mlkemCT ‖ x25519 ephemeral)`. `public` is the stored hybrid key, which is
+/// already the `X25519MLKEM768` public encoding.
+fn mlx_encaps(public: &[u8]) -> Result<(SecretBuf, Vec<u8>)> {
+    if public.len() != pqc::MLKEM_EK_LEN + X25519_LEN {
+        return Err(SmimeError::InvalidKey("hybrid public key".into()));
+    }
+    let key = mlx_import(c"pub", public, ffi::EVP_PKEY_PUBLIC_KEY)?;
+    let failed = || ossl_failed(SmimeError::Internal("X25519MLKEM768 encapsulate".into()));
+    unsafe {
+        let ctx = RawCtx(ffi::EVP_PKEY_CTX_new_from_pkey(
+            ptr::null_mut(),
+            key.0,
+            ptr::null(),
+        ));
+        if ctx.0.is_null() || ffi::EVP_PKEY_encapsulate_init(ctx.0, ptr::null()) <= 0 {
+            return Err(failed());
+        }
+        let mut ct = vec![0u8; Scheme::X25519MlKem768.ciphertext_len()];
+        let mut ss = SecretBuf(vec![0u8; MLX_SS_LEN]);
+        let (mut ct_len, mut ss_len) = (ct.len(), ss.0.len());
+        if ffi::EVP_PKEY_encapsulate(
+            ctx.0,
+            ct.as_mut_ptr(),
+            &mut ct_len,
+            ss.0.as_mut_ptr(),
+            &mut ss_len,
+        ) <= 0
+            || ct_len != ct.len()
+            || ss_len != MLX_SS_LEN
+        {
+            return Err(failed());
+        }
+        Ok((ss, ct))
+    }
+}
+
+/// v2 Decaps. `secret` is the stored `ML-KEM seed (64) ‖ X25519 private
+/// (32)`; OpenSSL expands the seed to `dk` for the import.
+fn mlx_decaps(secret: &[u8], ct: &[u8]) -> Result<SecretBuf> {
+    if secret.len() != pqc::MLKEM_SEED_LEN + X25519_LEN {
+        return Err(SmimeError::InvalidKey("hybrid key".into()));
+    }
+    if ct.len() != Scheme::X25519MlKem768.ciphertext_len() {
+        return Err(SmimeError::MalformedMessage);
+    }
+    let mut private = SecretBuf(Vec::with_capacity(MLKEM_DK_LEN + X25519_LEN));
+    private
+        .0
+        .extend_from_slice(&pqc::mlkem_dk(&secret[..pqc::MLKEM_SEED_LEN])?);
+    private.0.extend_from_slice(&secret[pqc::MLKEM_SEED_LEN..]);
+    if private.0.len() != MLKEM_DK_LEN + X25519_LEN {
+        return Err(SmimeError::InvalidKey("ML-KEM-768 dk".into()));
+    }
+    let key = mlx_import(c"priv", &private.0, ffi::EVP_PKEY_KEYPAIR)?;
+    unsafe {
+        let ctx = RawCtx(ffi::EVP_PKEY_CTX_new_from_pkey(
+            ptr::null_mut(),
+            key.0,
+            ptr::null(),
+        ));
+        if ctx.0.is_null() || ffi::EVP_PKEY_decapsulate_init(ctx.0, ptr::null()) <= 0 {
+            return Err(ossl_failed(SmimeError::Internal(
+                "X25519MLKEM768 decapsulate".into(),
+            )));
+        }
+        let mut ss = SecretBuf(vec![0u8; MLX_SS_LEN]);
+        let mut ss_len = ss.0.len();
+        if ffi::EVP_PKEY_decapsulate(ctx.0, ss.0.as_mut_ptr(), &mut ss_len, ct.as_ptr(), ct.len())
+            <= 0
+            || ss_len != MLX_SS_LEN
+        {
+            // A low-order X25519 ciphertext gives an all-zero DH result,
+            // which OpenSSL refuses.
+            return Err(ossl_failed(SmimeError::DecryptionFailed));
+        }
+        Ok(ss)
+    }
+}
+
+fn kem_encaps(scheme: Scheme, public: &[u8]) -> Result<(SecretBuf, Vec<u8>)> {
+    Ok(match scheme {
+        Scheme::X25519 => {
+            let (ss, ct) = x25519_encaps(public)?;
+            (ss.into(), ct)
+        }
+        Scheme::MlKem768X25519 => {
+            let (ss, ct) = hybrid_encaps(public)?;
+            (ss.into(), ct)
+        }
+        Scheme::X25519MlKem768 => mlx_encaps(public)?,
+    })
+}
+
+fn kem_decaps(scheme: Scheme, secret: &[u8], public: &[u8], ct: &[u8]) -> Result<SecretBuf> {
+    Ok(match scheme {
+        Scheme::X25519 => x25519_decaps(secret, ct)?.into(),
+        Scheme::MlKem768X25519 => hybrid_decaps(secret, public, ct)?.into(),
+        Scheme::X25519MlKem768 => mlx_decaps(secret, ct)?,
+    })
+}
+
 /// `ScommKemRecipient ::= SEQUENCE { version INTEGER (1), recipientKeyId OCTET STRING (SIZE(32)), kemCiphertext OCTET STRING }`
 fn recipient_attr(recipient_key_id: &[u8], kem_ciphertext: &[u8]) -> Vec<u8> {
     yasna::construct_der(|w| {
@@ -500,14 +736,11 @@ pub(crate) struct Written {
 }
 
 fn add_recipient(cms: &CmsContentInfo, r: &Recipient) -> Result<Written> {
-    let (ss, kem_ciphertext) = match r.scheme {
-        Scheme::X25519 => x25519_encaps(r.public)?,
-        Scheme::MlKem768X25519 => hybrid_encaps(r.public)?,
-    };
+    let (ss, kem_ciphertext) = kem_encaps(r.scheme, r.public)?;
     let mut kek_id = [0u8; KEK_ID_LEN];
     rand_bytes(&mut kek_id).map_err(|e| SmimeError::Internal(e.to_string()))?;
     let recipient_key_id = sha256(r.public)?;
-    let kek = derive_kek(&ss, r.scheme, &kek_id, &recipient_key_id)?;
+    let kek = derive_kek(&ss.0, r.scheme, &kek_id, &recipient_key_id, &kem_ciphertext)?;
     let attr = recipient_attr(&recipient_key_id, &kem_ciphertext);
     unsafe {
         let key = openssl_copy(&kek.0)?;
@@ -678,11 +911,8 @@ unsafe fn open_recipient(
     if ct.len() != scheme.ciphertext_len() {
         return Err(SmimeError::MalformedMessage);
     }
-    let ss = match scheme {
-        Scheme::X25519 => x25519_decaps(secret, &ct)?,
-        Scheme::MlKem768X25519 => hybrid_decaps(secret, public, &ct)?,
-    };
-    let kek = derive_kek(&ss, scheme, &kek_id, my_key_id)?;
+    let ss = kem_decaps(scheme, secret, public, &ct)?;
+    let kek = derive_kek(&ss.0, scheme, &kek_id, my_key_id, &ct)?;
     let key = openssl_copy(&kek.0)?;
     if CMS_RecipientInfo_set0_key(ri, key, 32) != 1 {
         openssl_clear_free(key, 32);
@@ -731,7 +961,7 @@ pub(crate) fn encrypt_entries(plaintext: &[u8], entries: &[&KeyEntry]) -> Result
     let mut publics = Vec::new();
     let mut rsa = Vec::new();
     for e in entries {
-        if let Some(scheme) = Scheme::ALL.into_iter().find(|s| s.matches_entry(&e.alg)) {
+        if let Some(scheme) = Scheme::WRITTEN.into_iter().find(|s| s.matches_entry(&e.alg)) {
             publics.push((scheme, b64_decode(&e.spki_b64)?));
         } else if (e.alg.contains("rsa") || crate::ec::Curve::from_encryption(&e.alg).is_some())
             && !e.cert_pem.is_empty()

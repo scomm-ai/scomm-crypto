@@ -96,6 +96,29 @@ pub(crate) fn mlkem_decaps(seed: &[u8], ciphertext: &[u8]) -> Result<[u8; 32]> {
     bytes.try_into().map_err(|_| SmimeError::DecryptionFailed)
 }
 
+/// The ML-KEM-768 expanded decapsulation key (2400 bytes) for a 64-byte
+/// seed, as OpenSSL derives it.
+pub(crate) fn mlkem_dk(seed: &[u8]) -> Result<OsslSecret> {
+    let c = ctx();
+    let key = EvpPkey::import(
+        &c,
+        EvpPkeyType::MlKem768,
+        PkeyData::Mlkey(MlkeyData {
+            pubkey: None,
+            prikey: None,
+            seed: Some(OsslSecret::from_slice(seed)),
+        }),
+    )
+    .map_err(|_| SmimeError::InvalidKey("ML-KEM-768 seed".into()))?;
+    match key.export().map_err(|e| SmimeError::Internal(e.to_string()))? {
+        PkeyData::Mlkey(MlkeyData {
+            prikey: Some(ref dk),
+            ..
+        }) => Ok(OsslSecret::from_slice(dk)),
+        _ => Err(SmimeError::InvalidKey("ML-KEM-768 dk".into())),
+    }
+}
+
 pub(crate) fn mlkem_encaps(ek: &[u8]) -> Result<(Vec<u8>, [u8; 32])> {
     let c = ctx();
     let mut key = EvpPkey::import(
