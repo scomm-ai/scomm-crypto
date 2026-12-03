@@ -65,8 +65,8 @@ fn pqc_key_for(userid: &[u8]) -> (Vec<u8>, Vec<u8>) {
 const DATA: &[u8] = b"abi 3 data";
 
 #[test]
-fn abi_is_10_and_every_symbol_is_linked() {
-    assert_eq!(scomm_smime_abi_version(), 10);
+fn abi_is_11_and_every_symbol_is_linked() {
+    assert_eq!(scomm_smime_abi_version(), 11);
     assert_ne!(link_anchor(), 0);
 }
 
@@ -320,7 +320,7 @@ fn cert_info_roots_check_and_migration() {
     assert_eq!(code, 0);
     assert_eq!(
         json(&check),
-        serde_json::json!({"chain": "untrusted-root", "email_match": true})
+        serde_json::json!({"chain": "untrusted-root", "org_anchor_id": null, "email_match": true})
     );
     let (code, _) = take(|o, l| unsafe {
         scomm_smime_check_certificate(cert.as_ptr(), cert.len(), ptr::null(), 0, 7, o, l)

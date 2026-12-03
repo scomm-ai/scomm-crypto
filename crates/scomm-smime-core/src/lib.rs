@@ -23,4 +23,6 @@ pub use types::*;
 /// directory proofs of possession for ECDSA, RSA PKCS#1 and NIST ECDH keys.
 /// 10: `scomm_smime_reissue_self_signed_v1` (D1 certificates for the user's
 /// own keys) and `encryption_cert_pem` in the signature verdict.
-pub const ABI_VERSION: u32 = 10;
+/// 11: `scomm_smime_set_org_anchors_v1`, chain `trusted-org-anchor` and
+/// `org_anchor_id` in the verdict and certificate check.
+pub const ABI_VERSION: u32 = 11;

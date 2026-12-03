@@ -581,6 +581,7 @@ pub(crate) fn verify_with_algorithms(
         .public_key()
         .map_err(|_| ossl_failed(SmimeError::InvalidKey("signer public key".into())))?;
     let weak_key = key.id() == Id::RSA && key.bits() < 2048;
+    let (chain, org_anchor_id) = chain_status(&cert, &untrusted, CertPurpose::SmimeSign);
     Ok(SignatureVerdict {
         validity: if math {
             SignatureValidity::CryptographicallyValid
@@ -593,7 +594,8 @@ pub(crate) fn verify_with_algorithms(
         encryption_cert_pem: preferred_encryption_cert(&cms, &untrusted)
             .and_then(|c| c.to_pem().ok())
             .and_then(|p| String::from_utf8(p).ok()),
-        chain: chain_status(&cert, &untrusted, CertPurpose::SmimeSign),
+        chain,
+        org_anchor_id,
         email_match: sender.map(|e| email_match(&cert, e)),
         weak_algorithm: weak_digest || weak_key,
         revocation_checked: false,

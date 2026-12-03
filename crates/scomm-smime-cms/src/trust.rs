@@ -1,6 +1,11 @@
 //! Path B (`design.md` "Trust model", R4): offline chain checks against the
 //! bundled Mozilla e-mail roots, the S/MIME purposes, and the e-mail match.
 //! Revocation is never checked (no server contact).
+//!
+//! Phase B adds organization anchors: CA certificates the user added, each
+//! limited to the mail domains it may vouch for. They live in their own
+//! stores, apart from the bundled roots, so an anchor never widens what the
+//! public roots are trusted for.
 
 use std::sync::RwLock;
 
@@ -10,6 +15,7 @@ use openssl::hash::MessageDigest;
 use openssl::pkey::{HasPublic, PKeyRef};
 use openssl::stack::{Stack, StackRef};
 use openssl::x509::store::{X509Store, X509StoreBuilder};
+use openssl::x509::verify::X509VerifyFlags;
 use openssl::x509::{X509PurposeId, X509Ref, X509StoreContext, X509VerifyResult, X509};
 use openssl_sys as ffi;
 use scomm_smime_core::*;
@@ -28,6 +34,150 @@ struct Roots {
 
 /// Set once at startup by the app; replaced whole on every call.
 static ROOTS: RwLock<Option<Roots>> = RwLock::new(None);
+
+struct OrgAnchor {
+    id: String,
+    /// Lowercase mail domains; a subdomain is covered by its parent.
+    scopes: Vec<String>,
+    roots: Roots,
+}
+
+/// The user's organization anchors; replaced whole on every call.
+static ANCHORS: RwLock<Vec<OrgAnchor>> = RwLock::new(Vec::new());
+
+extern "C" {
+    fn X509_check_ca(x: *mut ffi::X509) -> std::os::raw::c_int;
+}
+
+#[derive(serde::Deserialize)]
+struct AnchorInput {
+    id: String,
+    cert_pem: String,
+    scopes: Vec<String>,
+}
+
+/// Loads the organization anchors, a JSON array of
+/// `{id, cert_pem, scopes: [domain]}`, and returns how many were read.
+/// Refuses the whole list when one is not a CA certificate (CA:TRUE, and
+/// keyCertSign when it has a key usage) or has no scope, so a bad entry
+/// never leaves the old list half replaced. An empty array clears them.
+pub fn set_org_anchors(json: &[u8]) -> Result<usize> {
+    let inputs: Vec<AnchorInput> = serde_json::from_slice(json)
+        .map_err(|_| SmimeError::InvalidArgument("org anchors JSON".into()))?;
+    let mut anchors = Vec::with_capacity(inputs.len());
+    for a in inputs {
+        let bad = |why: &str| SmimeError::InvalidArgument(format!("anchor {}: {why}", a.id));
+        let cert = X509::from_pem(a.cert_pem.as_bytes())
+            .map_err(|_| ossl_failed(bad("not a certificate")))?;
+        if unsafe { X509_check_ca(cert.as_ptr()) } != 1 {
+            return Err(bad("not a CA certificate"));
+        }
+        let scopes: Vec<String> = a
+            .scopes
+            .iter()
+            .map(|s| s.trim().trim_start_matches('@').trim_end_matches('.').to_ascii_lowercase())
+            .filter(|s| s.contains('.'))
+            .collect();
+        if scopes.is_empty() {
+            return Err(bad("no mail domain"));
+        }
+        let roots = Roots {
+            sign: anchor_store(&cert, X509PurposeId::SMIME_SIGN)?,
+            encrypt: anchor_store(&cert, X509PurposeId::SMIME_ENCRYPT)?,
+        };
+        anchors.push(OrgAnchor {
+            id: a.id,
+            scopes,
+            roots,
+        });
+    }
+    let n = anchors.len();
+    *ANCHORS.write().unwrap_or_else(|e| e.into_inner()) = anchors;
+    Ok(n)
+}
+
+/// One anchor's store. PARTIAL_CHAIN lets an organization hand out an
+/// intermediate rather than its root.
+fn anchor_store(cert: &X509, purpose: X509PurposeId) -> Result<X509Store> {
+    let failed = |_| ossl_failed(SmimeError::Internal("X509_STORE".into()));
+    let mut b = X509StoreBuilder::new().map_err(failed)?;
+    b.add_cert(cert.clone()).map_err(failed)?;
+    b.set_purpose(purpose).map_err(failed)?;
+    b.set_flags(X509VerifyFlags::PARTIAL_CHAIN).map_err(failed)?;
+    Ok(b.build())
+}
+
+/// Every address the certificate names (SAN rfc822Name, else the subject's
+/// emailAddress), lowercase.
+fn cert_emails(cert: &X509Ref) -> Vec<String> {
+    let mut out: Vec<String> = cert
+        .subject_alt_names()
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(|n| n.email().map(str::to_ascii_lowercase))
+                .collect()
+        })
+        .unwrap_or_default();
+    if out.is_empty() {
+        out = cert
+            .subject_name()
+            .entries_by_nid(openssl::nid::Nid::PKCS9_EMAILADDRESS)
+            .filter_map(|e| e.data().to_string().ok().map(|s| s.to_ascii_lowercase()))
+            .collect();
+    }
+    out
+}
+
+fn in_scope(email: &str, scopes: &[String]) -> bool {
+    let Some((_, domain)) = email.rsplit_once('@') else {
+        return false;
+    };
+    scopes
+        .iter()
+        .any(|s| domain == s || domain.ends_with(&format!(".{s}")))
+}
+
+/// The id of the first organization anchor whose scope covers every address
+/// in `cert` and to which it chains for `purpose`.
+fn org_anchor_for(
+    cert: &X509Ref,
+    untrusted: &StackRef<X509>,
+    purpose: CertPurpose,
+) -> Option<String> {
+    let emails = cert_emails(cert);
+    if emails.is_empty() {
+        return None;
+    }
+    let anchors = ANCHORS.read().unwrap_or_else(|e| e.into_inner());
+    let found = anchors.iter().find(|a| {
+        emails.iter().all(|e| in_scope(e, &a.scopes))
+            && verify(
+                match purpose {
+                    CertPurpose::SmimeSign => &a.roots.sign,
+                    CertPurpose::SmimeEncrypt => &a.roots.encrypt,
+                },
+                cert,
+                untrusted,
+            ) == Ok(X509VerifyResult::OK)
+    });
+    found.map(|a| a.id.clone())
+}
+
+fn verify(
+    store: &X509Store,
+    cert: &X509Ref,
+    untrusted: &StackRef<X509>,
+) -> std::result::Result<X509VerifyResult, ()> {
+    let result = X509StoreContext::new().and_then(|mut ctx| {
+        ctx.init(store, cert, untrusted, |c| {
+            c.verify_cert()?;
+            Ok(c.error())
+        })
+    });
+    let _ = openssl::error::ErrorStack::get();
+    result.map_err(|_| ())
+}
 
 fn store(roots: &[X509], purpose: X509PurposeId) -> Result<X509Store> {
     let failed = |_| ossl_failed(SmimeError::Internal("X509_STORE".into()));
@@ -72,12 +222,25 @@ pub(crate) fn email_match(cert: &X509Ref, email: &str) -> bool {
 }
 
 /// Validity window first, so a self-signed (path A) certificate still
-/// reports expiry; then the chain to the bundled roots for `purpose`.
+/// reports expiry; then the chain to the bundled roots for `purpose`; then,
+/// when no bundled root takes it, the organization anchors. The second value
+/// is the anchor's id for `TrustedOrgAnchor`.
 pub(crate) fn chain_status(
     cert: &X509Ref,
     untrusted: &StackRef<X509>,
     purpose: CertPurpose,
-) -> ChainStatus {
+) -> (ChainStatus, Option<String>) {
+    let status = root_status(cert, untrusted, purpose);
+    if status != ChainStatus::UntrustedRoot {
+        return (status, None);
+    }
+    match org_anchor_for(cert, untrusted, purpose) {
+        Some(id) => (ChainStatus::TrustedOrgAnchor, Some(id)),
+        None => (status, None),
+    }
+}
+
+fn root_status(cert: &X509Ref, untrusted: &StackRef<X509>, purpose: CertPurpose) -> ChainStatus {
     let Ok(now) = Asn1Time::days_from_now(0) else {
         return ChainStatus::UntrustedRoot;
     };
@@ -95,14 +258,7 @@ pub(crate) fn chain_status(
         CertPurpose::SmimeSign => &roots.sign,
         CertPurpose::SmimeEncrypt => &roots.encrypt,
     };
-    let result = X509StoreContext::new().and_then(|mut ctx| {
-        ctx.init(store, cert, untrusted, |c| {
-            c.verify_cert()?;
-            Ok(c.error())
-        })
-    });
-    let _ = openssl::error::ErrorStack::get();
-    match result {
+    match verify(store, cert, untrusted) {
         Ok(e) if e == X509VerifyResult::OK => ChainStatus::TrustedRoot,
         Ok(e) => match e.as_raw() {
             ERR_INVALID_PURPOSE => ChainStatus::WrongPurpose,
@@ -134,8 +290,10 @@ pub fn check_certificate(
             .push(c)
             .map_err(|_| ossl_failed(SmimeError::Internal("stack".into())))?;
     }
+    let (chain, org_anchor_id) = chain_status(&leaf, &untrusted, purpose);
     Ok(CertCheck {
-        chain: chain_status(&leaf, &untrusted, purpose),
+        chain,
+        org_anchor_id,
         email_match: email.map(|e| email_match(&leaf, e)),
     })
 }
@@ -143,6 +301,7 @@ pub fn check_certificate(
 #[cfg(test)]
 pub(crate) fn clear_trust_roots() {
     *ROOTS.write().unwrap_or_else(|e| e.into_inner()) = None;
+    ANCHORS.write().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 #[cfg(test)]

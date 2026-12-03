@@ -245,6 +245,7 @@ fn path_b_judges_chain_purpose_validity_and_e_mail() {
         ),
         CertCheck {
             chain: ChainStatus::TrustedRoot,
+            org_anchor_id: None,
             email_match: Some(true)
         }
     );
@@ -261,6 +262,7 @@ fn path_b_judges_chain_purpose_validity_and_e_mail() {
         check(&[&good.cert], None, CertPurpose::SmimeEncrypt),
         CertCheck {
             chain: ChainStatus::WrongPurpose,
+            org_anchor_id: None,
             email_match: None
         }
     );
@@ -284,5 +286,101 @@ fn path_b_judges_chain_purpose_validity_and_e_mail() {
         chain_of(&good, "bob@example.com").0,
         ChainStatus::UntrustedRoot
     );
+
+    org_anchors();
     clear_trust_roots();
+}
+
+/// Phase B (3.8), run inside the one test above: the anchors are
+/// process-wide too. No bundled roots are loaded here.
+fn org_anchors() {
+    let org = issue("Corp Root", None, true, None, (-10, 3650));
+    let in_scope = issue(
+        "alice@corp.example",
+        Some(&org),
+        false,
+        Some(Leaf::Sign),
+        (-1, 365),
+    );
+    let subdomain = issue(
+        "bob@mail.corp.example",
+        Some(&org),
+        false,
+        Some(Leaf::Sign),
+        (-1, 365),
+    );
+    let out_of_scope = issue(
+        "eve@other.example",
+        Some(&org),
+        false,
+        Some(Leaf::Sign),
+        (-1, 365),
+    );
+    let anchors = |list: &[(&str, &X509)]| {
+        let json: Vec<_> = list
+            .iter()
+            .map(|(id, cert)| {
+                serde_json::json!({
+                    "id": id,
+                    "cert_pem": String::from_utf8(cert.to_pem().unwrap()).unwrap(),
+                    "scopes": ["corp.example"],
+                })
+            })
+            .collect();
+        set_org_anchors(serde_json::to_string(&json).unwrap().as_bytes())
+    };
+    let status = |leaf: &Issued| {
+        let sig = sign(DATA, &entry(leaf), SignAlg::RsaPkcs1).unwrap();
+        let v = verify_detached(DATA, &sig, None, None).unwrap();
+        (v.chain, v.org_anchor_id)
+    };
+
+    assert_eq!(anchors(&[("corp", &org.cert)]).unwrap(), 1);
+    let trusted = (ChainStatus::TrustedOrgAnchor, Some("corp".to_string()));
+    assert_eq!(status(&in_scope), trusted);
+    assert_eq!(status(&subdomain), trusted);
+    assert_eq!(status(&out_of_scope), (ChainStatus::UntrustedRoot, None));
+    assert_eq!(
+        check_certificate(&pem(&[&in_scope.cert]), None, CertPurpose::SmimeSign)
+            .unwrap()
+            .org_anchor_id
+            .as_deref(),
+        Some("corp")
+    );
+
+    // A certificate that is not a CA is refused, and the list stays.
+    assert!(matches!(
+        anchors(&[("leaf", &in_scope.cert)]),
+        Err(SmimeError::InvalidArgument(_))
+    ));
+    assert_eq!(status(&in_scope), trusted);
+    // No scope at all is refused.
+    assert!(matches!(
+        set_org_anchors(
+            serde_json::json!([{
+                "id": "x",
+                "cert_pem": String::from_utf8(org.cert.to_pem().unwrap()).unwrap(),
+                "scopes": [],
+            }])
+            .to_string()
+            .as_bytes()
+        ),
+        Err(SmimeError::InvalidArgument(_))
+    ));
+
+    // Removed: untrusted.
+    assert_eq!(set_org_anchors(b"[]").unwrap(), 0);
+    assert_eq!(status(&in_scope), (ChainStatus::UntrustedRoot, None));
+
+    // Expired anchor: untrusted.
+    let old = issue("Old Corp Root", None, true, None, (-400, -1));
+    let under_old = issue(
+        "carol@corp.example",
+        Some(&old),
+        false,
+        Some(Leaf::Sign),
+        (-1, 365),
+    );
+    assert_eq!(anchors(&[("old", &old.cert)]).unwrap(), 1);
+    assert_eq!(status(&under_old), (ChainStatus::UntrustedRoot, None));
 }

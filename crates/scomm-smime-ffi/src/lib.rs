@@ -6,7 +6,7 @@ use std::ptr;
 use std::slice;
 
 use scomm_smime_cms::{
-    add_mldsa_certificates, cert_info, reissue_self_signed, check_certificate, create_csr, import, remove_entries,
+    add_mldsa_certificates, cert_info, reissue_self_signed, check_certificate, create_csr, import, remove_entries, set_org_anchors,
     set_trust_roots, CmsSmime, DecryptEnvelope, MAX_PLAINTEXT_LEN,
 };
 use scomm_smime_core::*;
@@ -151,6 +151,7 @@ fn validity_name(v: SignatureValidity) -> &'static str {
 fn chain_name(c: ChainStatus) -> &'static str {
     match c {
         ChainStatus::TrustedRoot => "trusted-root",
+        ChainStatus::TrustedOrgAnchor => "trusted-org-anchor",
         ChainStatus::UntrustedRoot => "untrusted-root",
         ChainStatus::NoChain => "no-chain",
         ChainStatus::Expired => "expired",
@@ -171,6 +172,7 @@ fn verdict_json(v: &SignatureVerdict) -> String {
         "signer_cert_pem": v.signer_cert_pem,
         "encryption_cert_pem": v.encryption_cert_pem,
         "chain": chain_name(v.chain),
+        "org_anchor_id": v.org_anchor_id,
         "email_match": v.email_match,
         "weak_algorithm": v.weak_algorithm,
         "revocation": "not-checked",
@@ -738,6 +740,24 @@ pub unsafe extern "C" fn scomm_smime_set_trust_roots(
     })
 }
 
+/// ABI 11. Loads the organization anchors (JSON array of `{id, cert_pem,
+/// scopes}`); writes how many were read. An empty array clears them; a
+/// non-CA certificate or an anchor without a mail domain refuses the list.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_set_org_anchors_v1(
+    json: *const u8,
+    json_len: usize,
+    count_out: *mut usize,
+) -> i32 {
+    let json = read_slice(json, json_len).to_vec();
+    run(|| {
+        clear_error();
+        let n = set_org_anchors(&json)?;
+        unsafe { *count_out = n };
+        Ok(0)
+    })
+}
+
 /// Path B check of a certificate (with its chain, PEM) for signing
 /// (`purpose` 0) or encryption (1); JSON `{chain, email_match}`.
 #[no_mangle]
@@ -762,7 +782,11 @@ pub unsafe extern "C" fn scomm_smime_check_certificate(
             other => return Err(SmimeError::InvalidArgument(format!("purpose {other}"))),
         };
         let c = check_certificate(&cert_pem, email.as_deref(), purpose)?;
-        let text = json!({"chain": chain_name(c.chain), "email_match": c.email_match}).to_string();
+        let text = json!({
+            "chain": chain_name(c.chain),
+            "org_anchor_id": c.org_anchor_id,
+            "email_match": c.email_match,
+        }).to_string();
         unsafe { write_buf(text.as_bytes(), json_out, json_len) };
         Ok(0)
     })
@@ -1159,7 +1183,7 @@ pub extern "C" fn scomm_smime_max_plaintext_len() -> usize {
 /// Referenced by `libscomm_openpgp` so the linker keeps these CMS exports
 /// in the one client library.
 pub fn link_anchor() -> usize {
-    let exports: [*const (); 34] = [
+    let exports: [*const (); 35] = [
         scomm_smime_buffer_free as *const (),
         scomm_smime_last_error as *const (),
         scomm_smime_inspect as *const (),
@@ -1194,6 +1218,7 @@ pub fn link_anchor() -> usize {
         scomm_smime_pop_sign_raw as *const (),
         scomm_smime_pop_ecdh_shared as *const (),
         scomm_smime_reissue_self_signed_v1 as *const (),
+        scomm_smime_set_org_anchors_v1 as *const (),
     ];
     exports
         .iter()

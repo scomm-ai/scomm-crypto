@@ -153,6 +153,10 @@ enum SmimeValidity { valid, invalid, unknownSigner, malformed, unsupported }
 /// Path B result for the signer certificate.
 enum SmimeChain {
   trustedRoot,
+
+  /// Chains to an organization anchor the app loaded with
+  /// [ScommSmime.setOrgAnchors]; its id is the verdict's `orgAnchorId`.
+  trustedOrgAnchor,
   untrustedRoot,
   noChain,
   expired,
@@ -170,6 +174,7 @@ SmimeValidity _validity(Object? v) => switch (v) {
 
 SmimeChain _chain(Object? v) => switch (v) {
       'trusted-root' => SmimeChain.trustedRoot,
+      'trusted-org-anchor' => SmimeChain.trustedOrgAnchor,
       'untrusted-root' => SmimeChain.untrustedRoot,
       'expired' => SmimeChain.expired,
       'not-yet-valid' => SmimeChain.notYetValid,
@@ -188,6 +193,7 @@ class SmimeSignatureVerdict {
     this.signerFingerprint,
     this.signerCertPem,
     this.encryptionCertPem,
+    this.orgAnchorId,
     this.emailMatch,
   });
 
@@ -207,6 +213,9 @@ class SmimeSignatureVerdict {
   final String? encryptionCertPem;
   final SmimeChain chain;
 
+  /// The organization anchor behind [SmimeChain.trustedOrgAnchor].
+  final String? orgAnchorId;
+
   /// Null when no sender was given or there is no certificate.
   final bool? emailMatch;
   final bool weakAlgorithm;
@@ -224,6 +233,7 @@ class SmimeSignatureVerdict {
       signerFingerprint: json['signer_fingerprint'] as String?,
       signerCertPem: json['signer_cert_pem'] as String?,
       encryptionCertPem: json['encryption_cert_pem'] as String?,
+      orgAnchorId: json['org_anchor_id'] as String?,
       chain: _chain(json['chain']),
       emailMatch: json['email_match'] as bool?,
       weakAlgorithm: json['weak_algorithm'] as bool? ?? false,
@@ -241,14 +251,22 @@ enum SmimeCertPurpose {
 }
 
 class SmimeCertCheck {
-  const SmimeCertCheck({required this.chain, this.emailMatch});
+  const SmimeCertCheck({
+    required this.chain,
+    this.emailMatch,
+    this.orgAnchorId,
+  });
 
   final SmimeChain chain;
   final bool? emailMatch;
 
+  /// The organization anchor behind [SmimeChain.trustedOrgAnchor].
+  final String? orgAnchorId;
+
   factory SmimeCertCheck.fromJson(Map<String, dynamic> json) {
     return SmimeCertCheck(
       chain: _chain(json['chain']),
+      orgAnchorId: json['org_anchor_id'] as String?,
       emailMatch: json['email_match'] as bool?,
     );
   }

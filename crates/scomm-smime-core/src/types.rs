@@ -181,6 +181,10 @@ pub enum SignatureFormat {
 pub enum ChainStatus {
     /// Chains to a bundled root with the S/MIME purpose, inside validity.
     TrustedRoot,
+    /// Chains to an organization anchor the user added (Phase B), whose
+    /// scope covers every address in the certificate. The anchor's id is in
+    /// the verdict's `org_anchor_id`.
+    TrustedOrgAnchor,
     /// Self-signed, unknown CA, no roots loaded, or any other chain error.
     UntrustedRoot,
     /// No signer certificate (S0, or the signer could not be found).
@@ -207,6 +211,9 @@ pub struct SignatureVerdict {
     /// names none or does not carry it.
     pub encryption_cert_pem: Option<String>,
     pub chain: ChainStatus,
+    /// The organization anchor that made the chain trusted, when `chain` is
+    /// `TrustedOrgAnchor`.
+    pub org_anchor_id: Option<String>,
     /// `X509_check_email` against the sender; `None` when no sender was
     /// given or there is no certificate.
     pub email_match: Option<bool>,
@@ -225,6 +232,7 @@ impl SignatureVerdict {
             signer_cert_pem: None,
             encryption_cert_pem: None,
             chain: ChainStatus::NoChain,
+            org_anchor_id: None,
             email_match: None,
             weak_algorithm: false,
             revocation_checked: false,
@@ -242,6 +250,8 @@ pub enum CertPurpose {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CertCheck {
     pub chain: ChainStatus,
+    /// As in [`SignatureVerdict::org_anchor_id`].
+    pub org_anchor_id: Option<String>,
     pub email_match: Option<bool>,
 }
 

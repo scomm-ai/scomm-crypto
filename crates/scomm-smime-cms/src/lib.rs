@@ -21,7 +21,7 @@ pub use import::{import, ImportResult, ImportedCertificate, MAX_IMPORT_FILE_LEN}
 pub use classify::{inspect_public_envelope, MAX_MESSAGE_LEN, MAX_PLAINTEXT_LEN};
 pub use ee_cert::reissue_self_signed;
 pub use pqc::add_mldsa_certificates;
-pub use trust::{check_certificate, set_trust_roots};
+pub use trust::{check_certificate, set_org_anchors, set_trust_roots};
 pub use signed::SignatureAlgorithms;
 
 use scomm_smime_core::*;

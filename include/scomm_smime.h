@@ -206,6 +206,16 @@ int32_t scomm_smime_reissue_self_signed_v1(
     const uint8_t *userid, size_t userid_len,
     uint8_t **out, size_t *out_len);
 
+/* ABI 11: organization trust anchors, a JSON array of {id, cert_pem,
+   scopes: [mail domain]}. Each must be a CA certificate (CA:TRUE, and
+   keyCertSign when it has a key usage). A certificate whose addresses all
+   fall in an anchor's scopes and that chains to it reports chain
+   "trusted-org-anchor" with org_anchor_id in the verdict and in
+   check_certificate's JSON. Bundled roots are tried first. Empty array
+   clears. */
+int32_t scomm_smime_set_org_anchors_v1(const uint8_t *json, size_t json_len,
+    size_t *count_out);
+
 #ifdef __cplusplus
 }
 #endif

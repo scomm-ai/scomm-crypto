@@ -29,6 +29,9 @@ const int scommSmimeAbiPop = 9;
 /// `encryption_cert_pem`.
 const int scommSmimeAbiD1 = 10;
 
+/// ABI 11: [ScommSmime.setOrgAnchors] and [SmimeChain.trustedOrgAnchor].
+const int scommSmimeAbiOrgAnchors = 11;
+
 /// RSA sizes [ScommSmime.createCsr] accepts.
 const List<int> scommSmimeCsrKeyBits = [2048, 3072];
 
@@ -656,6 +659,32 @@ class ScommSmime {
       final p = _copy(arena, pem);
       final count = arena<ffi.Size>();
       final code = _setTrustRoots(p.ptr, p.len, count);
+      if (code != 0) {
+        throw ScommSmimeException(code, _readLastError());
+      }
+      return count.value;
+    });
+  }
+
+  late final _SetRootsD _setOrgAnchors = _lib
+      .lookupFunction<_SetRootsN, _SetRootsD>('scomm_smime_set_org_anchors_v1');
+
+  /// Loads the organization anchors the user added: each a CA certificate
+  /// (PEM) with the mail domains it may vouch for. Replaces the list whole;
+  /// throws, keeping the old list, when one is not a CA certificate or has
+  /// no domain. Returns how many were loaded.
+  int setOrgAnchors(
+    List<({String id, String certPem, List<String> scopes})> anchors,
+  ) {
+    _requireAbi(scommSmimeAbiOrgAnchors);
+    final json = jsonEncode([
+      for (final a in anchors)
+        {'id': a.id, 'cert_pem': a.certPem, 'scopes': a.scopes},
+    ]);
+    return using((arena) {
+      final p = _copy(arena, utf8.encode(json));
+      final count = arena<ffi.Size>();
+      final code = _setOrgAnchors(p.ptr, p.len, count);
       if (code != 0) {
         throw ScommSmimeException(code, _readLastError());
       }

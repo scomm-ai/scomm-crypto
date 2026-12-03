@@ -40,13 +40,13 @@ pub(crate) fn new_validity(years: Option<u32>) -> Result<(Asn1Time, Asn1Time)> {
 /// The validity of [cert], for a reissue that keeps it.
 fn validity_of(cert: &X509Ref) -> Result<(Asn1Time, Asn1Time)> {
     let copy = |t: &Asn1TimeRef| {
-        // Asn1Time has no clone; go through its Unix time.
-        let epoch = Asn1Time::from_unix(0).map_err(|_| SmimeError::Internal("time".into()))?;
-        let diff = epoch
-            .diff(t)
+        // Asn1Time has no clone. Copy its UTCTime/GeneralizedTime text, not
+        // a Unix time: time_t is 32 bits on some targets and the validity can
+        // reach past 2038.
+        let text = unsafe { openssl::asn1::Asn1StringRef::from_ptr(t.as_ptr().cast()) };
+        let text = std::str::from_utf8(text.as_slice())
             .map_err(|_| SmimeError::Internal("time".into()))?;
-        Asn1Time::from_unix(i64::from(diff.days) * 86_400 + i64::from(diff.secs))
-            .map_err(|_| SmimeError::Internal("time".into()))
+        Asn1Time::from_str(text).map_err(|_| ossl_failed(SmimeError::Internal("time".into())))
     };
     Ok((copy(cert.not_before())?, copy(cert.not_after())?))
 }
