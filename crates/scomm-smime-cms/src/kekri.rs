@@ -504,13 +504,21 @@ impl Drop for RawCtx {
     }
 }
 
+/// A fresh OpenSSL library context with only the default provider, so v2
+/// does not depend on `openssl.cnf` (as the ML-KEM and X25519 primitives
+/// behind v1). Every key and context made in it must be dropped first.
+fn mlx_lib_ctx() -> Result<OsslContext> {
+    OsslContext::new_lib_ctx_checked()
+        .map_err(|_| ossl_failed(SmimeError::Internal("OpenSSL library context".into())))
+}
+
 /// An `X25519MLKEM768` key from its OpenSSL encoding: `pub` is
 /// `ek (1184) ‖ X25519 public (32)`, `priv` is `dk (2400) ‖ X25519 private
 /// (32)`, ML-KEM first (`ml_kem_slot` 0 in `mlx_kmgmt.c`).
-fn mlx_import(param: &CStr, data: &[u8], selection: c_int) -> Result<RawPkey> {
+fn mlx_import(lib: &OsslContext, param: &CStr, data: &[u8], selection: c_int) -> Result<RawPkey> {
     unsafe {
         let ctx = RawCtx(ffi::EVP_PKEY_CTX_new_from_name(
-            ptr::null_mut(),
+            lib.ptr(),
             MLX_NAME.as_ptr(),
             ptr::null(),
         ));
@@ -544,11 +552,12 @@ fn mlx_encaps(public: &[u8]) -> Result<(SecretBuf, Vec<u8>)> {
     if public.len() != pqc::MLKEM_EK_LEN + X25519_LEN {
         return Err(SmimeError::InvalidKey("hybrid public key".into()));
     }
-    let key = mlx_import(c"pub", public, ffi::EVP_PKEY_PUBLIC_KEY)?;
+    let lib = mlx_lib_ctx()?;
+    let key = mlx_import(&lib, c"pub", public, ffi::EVP_PKEY_PUBLIC_KEY)?;
     let failed = || ossl_failed(SmimeError::Internal("X25519MLKEM768 encapsulate".into()));
     unsafe {
         let ctx = RawCtx(ffi::EVP_PKEY_CTX_new_from_pkey(
-            ptr::null_mut(),
+            lib.ptr(),
             key.0,
             ptr::null(),
         ));
@@ -591,10 +600,11 @@ fn mlx_decaps(secret: &[u8], ct: &[u8]) -> Result<SecretBuf> {
     if private.0.len() != MLKEM_DK_LEN + X25519_LEN {
         return Err(SmimeError::InvalidKey("ML-KEM-768 dk".into()));
     }
-    let key = mlx_import(c"priv", &private.0, ffi::EVP_PKEY_KEYPAIR)?;
+    let lib = mlx_lib_ctx()?;
+    let key = mlx_import(&lib, c"priv", &private.0, ffi::EVP_PKEY_KEYPAIR)?;
     unsafe {
         let ctx = RawCtx(ffi::EVP_PKEY_CTX_new_from_pkey(
-            ptr::null_mut(),
+            lib.ptr(),
             key.0,
             ptr::null(),
         ));
@@ -733,6 +743,12 @@ pub(crate) struct Written {
     pub kek: [u8; 32],
     pub kek_id: [u8; KEK_ID_LEN],
     pub kem_ciphertext: Vec<u8>,
+}
+
+impl Drop for Written {
+    fn drop(&mut self) {
+        unsafe { OPENSSL_cleanse(self.kek.as_mut_ptr().cast(), self.kek.len()) };
+    }
 }
 
 fn add_recipient(cms: &CmsContentInfo, r: &Recipient) -> Result<Written> {
@@ -1000,8 +1016,10 @@ pub(crate) fn decrypt_with_bundle(
             let Some(secret) = e.pkcs8_b64.as_ref() else {
                 continue;
             };
-            let opened = b64_decode(&e.spki_b64)
-                .and_then(|public| decrypt(der, scheme, &public, &b64_decode(secret)?));
+            let opened = b64_decode(&e.spki_b64).and_then(|public| {
+                let secret = SecretBuf(b64_decode(secret)?);
+                decrypt(der, scheme, &public, &secret.0)
+            });
             match opened {
                 Ok(plaintext) => {
                     return Ok(DecryptResult {

@@ -398,6 +398,26 @@ fn x25519mlkem768_halves_match_the_component_primitives() {
     assert_eq!(mlx_decaps(&k.secret, &ct).unwrap().0, ss.0);
 }
 
+/// X25519 ignores the top bit of the u-coordinate (RFC 7748 §5), so this
+/// tamper leaves both KEM halves unchanged: only the KDF binding of `tradCT`
+/// makes the recipient refuse it.
+#[test]
+fn v2_kdf_binding_catches_the_x25519_top_bit() {
+    let k = key(Scheme::X25519MlKem768);
+    let (der, written) = seal(&plaintext(), &[&k]);
+    let ct = written[0].kem_ciphertext.clone();
+    let last = ct.len() - 1;
+    let mut flipped = ct.clone();
+    flipped[last] ^= 0x80;
+    assert_eq!(
+        mlx_decaps(&k.secret, &flipped).unwrap().0,
+        mlx_decaps(&k.secret, &ct).unwrap().0
+    );
+    let at = find_once(&der, &ct) + last;
+    let tampered = with_byte(&der, at, der[at] ^ 0x80);
+    assert_eq!(open(&tampered, &k), Err(SmimeError::WrongPrivateKey));
+}
+
 /// As for v1: an error in either half is returned, never a secret.
 #[test]
 fn x25519mlkem768_forwards_component_errors() {
