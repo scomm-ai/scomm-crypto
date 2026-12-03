@@ -1073,7 +1073,7 @@ dependencies = [
 [[package]]
 name = "scomm-smime-cms"
 version = "0.1.0"
-source = "git+https://github.com/scomm-ai/scomm-smime?rev=9092b900b2d6ec43bda911c027fb15b2fa64b2f9#9092b900b2d6ec43bda911c027fb15b2fa64b2f9"
+source = "git+https://github.com/scomm-ai/scomm-smime?rev=6410b82023865927e2a3e271ee2d616bf6c7b7d2#6410b82023865927e2a3e271ee2d616bf6c7b7d2"
 dependencies = [
  "base64",
  "foreign-types",
@@ -1090,12 +1090,12 @@ dependencies = [
 [[package]]
 name = "scomm-smime-core"
 version = "0.1.0"
-source = "git+https://github.com/scomm-ai/scomm-smime?rev=9092b900b2d6ec43bda911c027fb15b2fa64b2f9#9092b900b2d6ec43bda911c027fb15b2fa64b2f9"
+source = "git+https://github.com/scomm-ai/scomm-smime?rev=6410b82023865927e2a3e271ee2d616bf6c7b7d2#6410b82023865927e2a3e271ee2d616bf6c7b7d2"
 
 [[package]]
 name = "scomm-smime-ffi"
 version = "0.1.0"
-source = "git+https://github.com/scomm-ai/scomm-smime?rev=9092b900b2d6ec43bda911c027fb15b2fa64b2f9#9092b900b2d6ec43bda911c027fb15b2fa64b2f9"
+source = "git+https://github.com/scomm-ai/scomm-smime?rev=6410b82023865927e2a3e271ee2d616bf6c7b7d2#6410b82023865927e2a3e271ee2d616bf6c7b7d2"
 dependencies = [
  "scomm-smime-cms",
  "scomm-smime-core",
