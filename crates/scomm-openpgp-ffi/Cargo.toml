@@ -17,4 +17,4 @@ serde_json = "1"
 openssl.workspace = true
 openssl-sys = { version = "0.9.118", features = ["vendored"] }
 ossl = { version = "1.5.5", default-features = false, features = ["openssl-sys", "rfc9580"] }
-scomm-smime-ffi = { git = "https://github.com/scomm-ai/scomm-smime", rev = "357a26b20a8470dc67b216bb2a4a916711b581d5" }
+scomm-smime-ffi = { git = "https://github.com/scomm-ai/scomm-smime", rev = "e39322e69cd1a61bb1b58e64410a0c5f1c49453b" }
