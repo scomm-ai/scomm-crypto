@@ -1,0 +1,36 @@
+//! Scomm S/MIME types and provider contract.
+//!
+//! This crate must not depend on OpenSSL (or any other CMS engine).
+
+mod error;
+mod provider;
+mod types;
+
+pub use error::{Result, SmimeError};
+pub use provider::SmimeProvider;
+pub use types::*;
+
+/// FFI / Dart ABI version. Bump when the C ABI breaks.
+/// 3: verdict, detached signing, certificate info, trust roots, ML-DSA
+/// certificate migration and decrypt with format (task 3.6).
+/// 4: post-quantum-only key profiles (2, 3) and bundle entry removal.
+/// 5: `scomm_smime_generate_with_validity` (certificate lifetime in years).
+/// 6: `scomm_smime_import` (PKCS#12, PKCS#7, PEM/DER certificates and keys)
+/// and error codes 12 (password required) and 13 (wrong password).
+/// 7: `scomm_smime_create_csr` (PKCS#10 request for a CA certificate).
+/// 8: NIST EC profiles 4/5/6, ECDSA and CMS ECDH support.
+/// 9: `scomm_smime_pop_sign_raw` and `scomm_smime_pop_ecdh_shared`, the
+/// directory proofs of possession for ECDSA, RSA PKCS#1 and NIST ECDH keys.
+/// 10: `scomm_smime_reissue_self_signed_v1` (D1 certificates for the user's
+/// own keys) and `encryption_cert_pem` in the signature verdict.
+/// 11: `scomm_smime_set_org_anchors_v1`, chain `trusted-org-anchor` and
+/// `org_anchor_id` in the verdict and certificate check.
+/// 12: `scomm_smime_verify_detached_with_details_v2` (chains judged at a
+/// given time), `scomm_smime_add_intermediates_v1`, the verdict's
+/// `certificate_expired_now` and `ca_certs_pem`, `key_type` (P-256, P-384)
+/// in certificate requests and `policy_oids` in certificate details.
+/// 13: revocation from CRLs and OCSP responses (`revocation` and its
+/// details, `issuer_cert_pem` in the verdict and certificate check),
+/// `scomm_smime_add_revocation_v1`, `scomm_smime_ocsp_request_v1`, and
+/// `ocsp_urls`/`crl_urls` in certificate details.
+pub const ABI_VERSION: u32 = 13;
