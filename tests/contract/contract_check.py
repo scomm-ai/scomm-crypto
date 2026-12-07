@@ -151,7 +151,7 @@ def primitives(r, base, new):
         both(r, base, new, name, k32, OUT)
     both(r, base, new, "scomm_prims_hmac_sha256", k32, msg, OUT)
     both(r, base, new, "scomm_prims_pbkdf2_hmac_sha256", b"pw", b"saltsalt", 1000, 32, OUT)
-    both(r, base, new, "scomm_prims_argon2id", b"pw", b"saltsaltsaltsalt", 2, 1024, 1, 32, OUT)
+    both(r, base, new, "scomm_prims_argon2id", b"pw", b"saltsaltsaltsalt", 2, 1, 1024, 32, OUT)  # iterations, lanes, KiB
     both(r, base, new, "scomm_prims_argon2id", b"pw", b"short", 0, 0, 0, 32, OUT, label="argon2id bad params")
     both(r, base, new, "scomm_prims_ed25519_sign", k32, msg, OUT)
     _, (sig,) = base.call("scomm_prims_ed25519_sign", k32, msg, OUT)

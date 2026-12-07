@@ -1,2 +1,2 @@
 prebuilt/** -text linguist-generated
-dart/scomm_openpgp/ios/scomm_openpgp/Frameworks/** -text linguist-generated
+dart/scomm_crypto/ios/scomm_crypto/Frameworks/** -text linguist-generated
