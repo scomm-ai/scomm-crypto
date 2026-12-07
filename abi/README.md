@@ -5,12 +5,15 @@ The native library's contract, captured from the two source repositories at
 merge. The only addition is `include/scomm_crypto.h`, which includes the two
 existing headers.
 
+Since then: OpenPGP ABI 8 adds `scomm_openpgp_pop_sign_raw` and
+`scomm_openpgp_pop_ecdh_shared` (directory proofs for NIST P-curve keys).
+
 | File | Source | Content |
 |---|---|---|
-| `exports.txt` | `dumpbin /exports`, `nm -D` | The 95 `scomm_*` symbols of the built library |
+| `exports.txt` | `dumpbin /exports`, `nm -D` | The 97 `scomm_*` symbols of the built library |
 | `signatures.txt` | `crates/*-ffi/src` | Every `extern "C"` export, normalised |
-| `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (70) |
-| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (92) |
+| `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (72) |
+| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (94) |
 | `crosscheck.txt` | all three | Exports not in a header (25) or not bound in Dart (3) |
 | `error-codes.tsv` | `crates/*-core/src/error.rs` | Every error code per family. Codes 12 and 13 mean different things in the two families. |
 | `headers/`, `headers.sha256` | `include/*.h` | The headers, byte for byte (LF) |
