@@ -11,6 +11,6 @@ scomm-openpgp-core.workspace = true
 sequoia-openpgp = { workspace = true, default-features = false, features = ["crypto-openssl", "compression"] }
 anyhow = "1"
 openssl-sys = { version = "0.9.118", features = ["vendored"] }
+openssl.workspace = true
 
 [dev-dependencies]
-openssl.workspace = true

@@ -88,6 +88,19 @@ int32_t scomm_openpgp_sign_pop(
     const uint8_t *notation, size_t notation_len,
     uint8_t **out, size_t *out_len);
 
+/* ABI 8: directory proofs for NIST P-curve keys. pop_sign_raw signs with the
+   ECDSA key named by `algorithm` (openpgp-ecdsa-p256|p384|p521, SHA-256/384/512,
+   DER); pop_ecdh_shared returns the raw ECDH secret between the ECDH subkey
+   named by `algorithm` (openpgp-ecdh-p256|p384|p521) and a peer SPKI (DER). */
+int32_t scomm_openpgp_pop_sign_raw(const uint8_t *data, size_t data_len,
+    const uint8_t *private_key, size_t private_key_len,
+    const uint8_t *passphrase, size_t passphrase_len,
+    const uint8_t *algorithm, size_t algorithm_len, uint8_t **out, size_t *out_len);
+int32_t scomm_openpgp_pop_ecdh_shared(const uint8_t *private_key, size_t private_key_len,
+    const uint8_t *passphrase, size_t passphrase_len,
+    const uint8_t *algorithm, size_t algorithm_len,
+    const uint8_t *peer_spki, size_t peer_spki_len, uint8_t **out, size_t *out_len);
+
 /* Primitives. alg: 1 MD5, 2 SHA-1, 3 SHA-256, 4 SHA-384, 5 SHA-512.
  * Outputs are freed with scomm_openpgp_buffer_free. Verify calls return
  * 1 valid, 0 invalid signature, -1 error. */

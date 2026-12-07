@@ -307,6 +307,33 @@ typedef _Sha256D = int Function(
   ffi.Pointer<ffi.Size>,
 );
 
+typedef _PopSignRawN = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _PopSignRawD = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _PopEcdhSharedN = _PopSignRawN;
+typedef _PopEcdhSharedD = _PopSignRawD;
+
 /// Bytes-in / bytes-out OpenPGP. Sequoia does not appear in this API.
 class ScommOpenPgp {
   ScommOpenPgp._(this._lib)
@@ -463,6 +490,9 @@ class ScommOpenPgp {
 
   /// NIST P-256/P-384/P-521 generation in both v4 and v6.
   bool get supportsNistCurves => abiVersion >= 7;
+
+  /// Directory proofs for NIST keys: [popSignRaw] and [popEcdhShared].
+  bool get supportsNistPop => abiVersion >= 8;
 
   bool get rfc9980Ready => _rfc9980Ready() != 0;
 
@@ -848,6 +878,67 @@ class ScommOpenPgp {
       }
       return Uint8List.fromList(_take(outPtr.value, outLen.value));
     });
+  }
+
+  /// Raw ECDSA proof (DER) with the NIST key named by [algorithm]
+  /// (`openpgp-ecdsa-p256|p384|p521`), for the directory's signing check.
+  /// Needs ABI 8 ([supportsNistPop]).
+  Uint8List popSignRaw({
+    required List<int> data,
+    required List<int> privateKey,
+    String passphrase = '',
+    required String algorithm,
+  }) {
+    _requireNistPop('scomm_openpgp_pop_sign_raw');
+    final fn = _lib.lookupFunction<_PopSignRawN, _PopSignRawD>(
+      'scomm_openpgp_pop_sign_raw',
+    );
+    return using((arena) {
+      final d = _copy(arena, data);
+      final sk = _copy(arena, privateKey);
+      final pass = _copy(arena, utf8.encode(passphrase));
+      final alg = _copy(arena, utf8.encode(algorithm));
+      final out = arena<ffi.Pointer<ffi.Uint8>>();
+      final outLen = arena<ffi.Size>();
+      final code = fn(d.ptr, d.len, sk.ptr, sk.len, pass.ptr, pass.len, alg.ptr,
+          alg.len, out, outLen);
+      if (code != 0) throw ScommOpenPgpException(code, _readLastError());
+      return Uint8List.fromList(_take(out.value, outLen.value));
+    });
+  }
+
+  /// Raw ECDH secret between the NIST subkey named by [algorithm]
+  /// (`openpgp-ecdh-p256|p384|p521`) and [peerSpki] (DER), for the
+  /// directory's decrypt challenge. Needs ABI 8 ([supportsNistPop]).
+  Uint8List popEcdhShared({
+    required List<int> privateKey,
+    String passphrase = '',
+    required String algorithm,
+    required List<int> peerSpki,
+  }) {
+    _requireNistPop('scomm_openpgp_pop_ecdh_shared');
+    final fn = _lib.lookupFunction<_PopEcdhSharedN, _PopEcdhSharedD>(
+      'scomm_openpgp_pop_ecdh_shared',
+    );
+    return using((arena) {
+      final sk = _copy(arena, privateKey);
+      final pass = _copy(arena, utf8.encode(passphrase));
+      final alg = _copy(arena, utf8.encode(algorithm));
+      final peer = _copy(arena, peerSpki);
+      final out = arena<ffi.Pointer<ffi.Uint8>>();
+      final outLen = arena<ffi.Size>();
+      final code = fn(sk.ptr, sk.len, pass.ptr, pass.len, alg.ptr, alg.len,
+          peer.ptr, peer.len, out, outLen);
+      if (code != 0) throw ScommOpenPgpException(code, _readLastError());
+      return Uint8List.fromList(_take(out.value, outLen.value));
+    });
+  }
+
+  /// Throws unless this library has the NIST proofs (ABI 8).
+  void _requireNistPop(String symbol) {
+    if (!supportsNistPop || !_lib.providesSymbol(symbol)) {
+      throw ScommOpenPgpException(0, '$symbol is not in the loaded library');
+    }
   }
 
   List<int> _call1(

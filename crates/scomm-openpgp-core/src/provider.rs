@@ -98,4 +98,31 @@ pub trait OpenPgpProvider: Send + Sync {
         ))
     }
 
+    /// Raw ECDSA signature (DER) over [data] with the NIST key named by
+    /// [algorithm] (`openpgp-ecdsa-p256|p384|p521`). Directory signing proof.
+    fn pop_sign_raw(
+        &self,
+        data: &[u8],
+        private_key: &[u8],
+        passphrase: Option<&str>,
+        algorithm: &str,
+    ) -> Result<Vec<u8>> {
+        let _ = (data, private_key, passphrase);
+        Err(OpenPgpError::UnsupportedAlgorithm(algorithm.into()))
+    }
+
+    /// Raw ECDH secret between the NIST subkey named by [algorithm]
+    /// (`openpgp-ecdh-p256|p384|p521`) and [peer_spki] (DER). Directory
+    /// decrypt challenge.
+    fn pop_ecdh_shared(
+        &self,
+        private_key: &[u8],
+        passphrase: Option<&str>,
+        algorithm: &str,
+        peer_spki: &[u8],
+    ) -> Result<Vec<u8>> {
+        let _ = (private_key, passphrase, peer_spki);
+        Err(OpenPgpError::UnsupportedAlgorithm(algorithm.into()))
+    }
+
 }

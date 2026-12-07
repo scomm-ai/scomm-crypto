@@ -378,6 +378,26 @@ impl OpenPgpProvider for SequoiaOpenPgp {
         pop::export_curve_secret(private_key, passphrase, signing)
     }
 
+    fn pop_sign_raw(
+        &self,
+        data: &[u8],
+        private_key: &[u8],
+        passphrase: Option<&str>,
+        algorithm: &str,
+    ) -> Result<Vec<u8>> {
+        pop::pop_sign_raw(data, private_key, passphrase, algorithm)
+    }
+
+    fn pop_ecdh_shared(
+        &self,
+        private_key: &[u8],
+        passphrase: Option<&str>,
+        algorithm: &str,
+        peer_spki: &[u8],
+    ) -> Result<Vec<u8>> {
+        pop::pop_ecdh_shared(private_key, passphrase, algorithm, peer_spki)
+    }
+
 }
 
 fn maybe_armor<'a>(

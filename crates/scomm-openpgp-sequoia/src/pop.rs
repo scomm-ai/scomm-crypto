@@ -1,4 +1,5 @@
-//! Curve25519 secret export for classical artifact proof of possession.
+//! Classical artifact proof of possession: Curve25519 secret export, and
+//! NIST P-curve ECDSA signatures and ECDH secrets computed in place.
 
 use sequoia_openpgp::crypto::mpi::{PublicKey as MpiPublic, SecretKeyMaterial as MpiSecret};
 use sequoia_openpgp::types::Curve;
@@ -96,4 +97,109 @@ fn curve_scalar(public: &MpiPublic, mpis: &MpiSecret, signing: bool) -> Option<V
         }
         _ => None,
     }
+}
+
+/// NIST curve named by a directory algorithm (`openpgp-ecdsa-p384`,
+/// `openpgp-ecdh-p256`, ...): the OpenPGP curve, its OpenSSL group and the
+/// hash the directory verifies ECDSA proofs with.
+fn nist_curve(
+    algorithm: &str,
+    prefix: &str,
+) -> Result<(Curve, openssl::nid::Nid, openssl::hash::MessageDigest)> {
+    use openssl::{hash::MessageDigest, nid::Nid};
+    match algorithm.strip_prefix(prefix) {
+        Some("p256") => Ok((Curve::NistP256, Nid::X9_62_PRIME256V1, MessageDigest::sha256())),
+        Some("p384") => Ok((Curve::NistP384, Nid::SECP384R1, MessageDigest::sha384())),
+        Some("p521") => Ok((Curve::NistP521, Nid::SECP521R1, MessageDigest::sha512())),
+        _ => Err(OpenPgpError::UnsupportedAlgorithm(algorithm.into())),
+    }
+}
+
+fn ssl_err(e: openssl::error::ErrorStack) -> OpenPgpError {
+    OpenPgpError::Internal(format!("openssl: {e}"))
+}
+
+/// The unlocked NIST key (`signing`: ECDSA, else ECDH) on `curve`, as an
+/// OpenSSL key. The scalar is copied into a BIGNUM, which OpenSSL clears on drop.
+fn nist_pkey(
+    private_key: &[u8],
+    passphrase: Option<&str>,
+    curve: &Curve,
+    nid: openssl::nid::Nid,
+    signing: bool,
+) -> Result<openssl::pkey::PKey<openssl::pkey::Private>> {
+    use openssl::{bn::{BigNum, BigNumContext}, ec::{EcGroup, EcKey, EcPoint}, pkey::PKey};
+    let cert = unlock_cert(private_key, passphrase)?;
+    let pw = password(passphrase);
+    for ka in cert.keys().secret() {
+        let q = match (ka.key().mpis(), signing) {
+            (MpiPublic::ECDSA { curve: c, q }, true) if c == curve => q,
+            (MpiPublic::ECDH { curve: c, q, .. }, false) if c == curve => q,
+            _ => continue,
+        };
+        let unlocked = unlock_key(ka.key().clone(), &pw)?;
+        let SecretKeyMaterial::Unencrypted(unenc) = unlocked.secret() else {
+            return Err(OpenPgpError::DecryptionFailed);
+        };
+        let scalar = unenc
+            .map(|mpis| match mpis {
+                MpiSecret::ECDSA { scalar } | MpiSecret::ECDH { scalar } => {
+                    BigNum::from_slice(scalar.value()).ok()
+                }
+                _ => None,
+            })
+            .ok_or_else(|| OpenPgpError::InvalidKey("nist secret".into()))?;
+        let group = EcGroup::from_curve_name(nid).map_err(ssl_err)?;
+        let mut ctx = BigNumContext::new().map_err(ssl_err)?;
+        let point = EcPoint::from_bytes(&group, q.value(), &mut ctx)
+            .map_err(|_| OpenPgpError::InvalidKey("nist public point".into()))?;
+        let ec = EcKey::from_private_components(&group, &scalar, &point).map_err(ssl_err)?;
+        ec.check_key()
+            .map_err(|_| OpenPgpError::InvalidKey("secret does not match public key".into()))?;
+        return PKey::from_ec_key(ec).map_err(ssl_err);
+    }
+    Err(if signing {
+        OpenPgpError::NoSuitableSigningKey
+    } else {
+        OpenPgpError::NoSuitableEncryptionKey
+    })
+}
+
+/// Raw ECDSA proof (DER) over `data` with the key's NIST ECDSA key named by
+/// `algorithm` (`openpgp-ecdsa-p256|p384|p521`, hashed SHA-256/384/512).
+pub fn pop_sign_raw(
+    data: &[u8],
+    private_key: &[u8],
+    passphrase: Option<&str>,
+    algorithm: &str,
+) -> Result<Vec<u8>> {
+    let (curve, nid, md) = nist_curve(algorithm, "openpgp-ecdsa-")?;
+    let pkey = nist_pkey(private_key, passphrase, &curve, nid, true)?;
+    let mut signer = openssl::sign::Signer::new(md, &pkey).map_err(ssl_err)?;
+    signer.update(data).map_err(ssl_err)?;
+    signer.sign_to_vec().map_err(ssl_err)
+}
+
+/// Raw ECDH shared secret (the X coordinate) between the key's NIST ECDH
+/// subkey named by `algorithm` (`openpgp-ecdh-p256|p384|p521`) and a peer
+/// SPKI (DER) on the same curve.
+pub fn pop_ecdh_shared(
+    private_key: &[u8],
+    passphrase: Option<&str>,
+    algorithm: &str,
+    peer_spki: &[u8],
+) -> Result<Vec<u8>> {
+    let (curve, nid, _) = nist_curve(algorithm, "openpgp-ecdh-")?;
+    let peer = openssl::pkey::PKey::public_key_from_der(peer_spki)
+        .map_err(|_| OpenPgpError::InvalidArgument("peer key is not an SPKI".into()))?;
+    let peer_nid = peer.ec_key().ok().and_then(|k| k.group().curve_name());
+    if peer_nid != Some(nid) {
+        return Err(OpenPgpError::InvalidArgument(format!(
+            "peer key is not on the {algorithm} curve"
+        )));
+    }
+    let pkey = nist_pkey(private_key, passphrase, &curve, nid, false)?;
+    let mut deriver = openssl::derive::Deriver::new(&pkey).map_err(ssl_err)?;
+    deriver.set_peer(&peer).map_err(ssl_err)?;
+    deriver.derive_to_vec().map_err(ssl_err)
 }
