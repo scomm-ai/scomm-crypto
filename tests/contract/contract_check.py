@@ -102,7 +102,9 @@ class Lib:
 
     def err(self, fam):
         rc, (msg,) = self.call(f"scomm_{fam}_last_error", OUT)
-        return msg
+        # OpenSSL reports a failed openssl.cnf open with the build-time
+        # OPENSSLDIR, which differs per build folder: compare without it.
+        return re.sub(rb"fopen\([^)]*\)", b"fopen(<build path>)", msg) if msg else msg
 
 
 class Report:
