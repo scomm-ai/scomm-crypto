@@ -4,10 +4,12 @@ version.workspace = true
 edition.workspace = true
 license = "LGPL-2.0-or-later"
 publish.workspace = true
-description = "C ABI for scomm-openpgp (Dart / Flutter FFI)."
+description = "Builds the one scomm_crypto native library: the OpenPGP and prims C ABI, linking the S/MIME C ABI (scomm-smime-ffi)."
 
+# The library file is scomm_crypto (scomm_crypto.dll, libscomm_crypto.so/.dylib).
+# Its exported symbols are unchanged: scomm_openpgp_*, scomm_prims_*, scomm_smime_*.
 [lib]
-name = "scomm_openpgp"
+name = "scomm_crypto"
 crate-type = ["cdylib", "staticlib"]
 
 [dependencies]

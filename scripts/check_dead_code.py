@@ -1,4 +1,4 @@
-"""Dead-code gates for libscomm_openpgp.
+"""Dead-code gates for libscomm_crypto (OpenPGP, S/MIME and prims).
 
 Fails if cargo tree pulls a banned RustCrypto crate other than the
 sequoia-openpgp 2.5.1 S2K dependency on the rust `argon2` crate.
