@@ -65,6 +65,7 @@ jobs:
           cargo build --locked --release -p scomm-openpgp-ffi
           python3 scripts/abi_check.py exports target/release/libscomm_crypto.so --out "$RUNNER_TEMP/abi/exports.txt"
           python3 scripts/abi_check.py diff abi "$RUNNER_TEMP/abi"
+          python3 tests/contract/header_types.py
 
   dart:
     runs-on: ubuntu-latest
