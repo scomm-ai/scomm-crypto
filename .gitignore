@@ -10,9 +10,9 @@ target
 *.pdb
 
 # Dart
-dart/scomm_openpgp/.dart_tool/
-dart/scomm_openpgp/.packages
-dart/scomm_openpgp/pubspec.lock
+dart/scomm_crypto/.dart_tool/
+dart/scomm_crypto/.packages
+dart/scomm_crypto/pubspec.lock
 
 # Contains mutation testing data
 **/mutants.out*/
