@@ -2,7 +2,7 @@
 name = "scomm-openpgp-ffi"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "LGPL-2.0-or-later"
 publish.workspace = true
 description = "C ABI for scomm-openpgp (Dart / Flutter FFI)."
 
@@ -17,4 +17,4 @@ serde_json = "1"
 openssl.workspace = true
 openssl-sys = { version = "0.9.118", features = ["vendored"] }
 ossl = { version = "1.5.5", default-features = false, features = ["openssl-sys", "rfc9580"] }
-scomm-smime-ffi = { git = "https://github.com/scomm-ai/scomm-smime", rev = "b3a538069a4564a37643c07ec035c98299d8eddf" }
+scomm-smime-ffi = { path = "../scomm-smime-ffi" }

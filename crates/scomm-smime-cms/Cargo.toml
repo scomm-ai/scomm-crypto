@@ -2,7 +2,7 @@
 name = "scomm-smime-cms"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "Apache-2.0"
 publish.workspace = true
 description = "CMS/X.509 backend for scomm-smime-core. Classical RSA/X25519 plus PQC hybrid."
 

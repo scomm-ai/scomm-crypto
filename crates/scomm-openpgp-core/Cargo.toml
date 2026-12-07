@@ -2,7 +2,7 @@
 name = "scomm-openpgp-core"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "LGPL-2.0-or-later"
 publish.workspace = true
 description = "Scomm-owned OpenPGP types and provider contract. No Sequoia dependency."
 

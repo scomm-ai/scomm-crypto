@@ -4,17 +4,21 @@ members = [
     "crates/scomm-openpgp-core",
     "crates/scomm-openpgp-sequoia",
     "crates/scomm-openpgp-ffi",
+    "crates/scomm-smime-core",
+    "crates/scomm-smime-cms",
+    "crates/scomm-smime-ffi",
 ]
 
+# No workspace-wide licence: each crate states its own, unchanged from its
+# source repository (OpenPGP crates LGPL-2.0-or-later, S/MIME crates Apache-2.0).
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "LGPL-2.0-or-later"
-repository = "https://github.com/scomm-ai/scomm-openpgp"
 publish = false
 
 [workspace.dependencies]
 scomm-openpgp-core = { path = "crates/scomm-openpgp-core" }
+scomm-smime-core = { path = "crates/scomm-smime-core" }
 sequoia-openpgp = { version = "=2.5.1", default-features = false }
 openssl = { version = "0.10.82", features = ["vendored"] }
 

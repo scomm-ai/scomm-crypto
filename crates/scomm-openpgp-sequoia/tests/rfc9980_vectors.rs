@@ -25,8 +25,25 @@ fn decrypt_expect(secret: &str, message: &str) {
     assert_eq!(pt.plaintext, b"Testing\n", "{message}");
 }
 
+/// The key directory (pubkey) checkout for the two live opt-in tests below.
+/// It is never looked up relative to this repository.
 fn pubkey_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../pubkey")
+    std::env::var_os("SCOMM_PUBKEY_DIR")
+        .map(PathBuf::from)
+        .expect("set SCOMM_PUBKEY_DIR to a pubkey checkout to run this live test")
+}
+
+/// The key directory's challenge encoder output, frozen in
+/// tests/fixtures/rfc9980/PROVENANCE.md, so it runs without a pubkey checkout.
+#[test]
+fn frozen_server_encoder_messages_decrypt_in_sequoia() {
+    let nonce = b"0123456789abcdef0123456789abcdef";
+    for (message, secret) in [("server-encoder-v6.bin", "A-1-1.asc"), ("server-encoder-v4.bin", "A-2-1.asc")] {
+        let pt = pgp()
+            .decrypt(&fixture(message), &fixture(secret), None)
+            .unwrap_or_else(|e| panic!("decrypt {message}: {e:?}"));
+        assert_eq!(pt.plaintext, nonce, "{message}");
+    }
 }
 
 fn node_encrypt(public_name: &str, nonce: &[u8]) -> Vec<u8> {
@@ -53,7 +70,7 @@ fn node_encrypt(public_name: &str, nonce: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-#[ignore = "needs a ../pubkey checkout and node"]
+#[ignore = "needs node and SCOMM_PUBKEY_DIR (a pubkey checkout)"]
 fn server_encoder_messages_decrypt_in_sequoia() {
     let nonce = b"0123456789abcdef0123456789abcdef";
     let v6 = node_encrypt("A-1-2.asc", nonce);
@@ -69,7 +86,7 @@ fn server_encoder_messages_decrypt_in_sequoia() {
 }
 
 #[test]
-#[ignore = "needs a ../pubkey checkout and node"]
+#[ignore = "needs node and SCOMM_PUBKEY_DIR (a pubkey checkout)"]
 fn server_verifier_accepts_sign_pop() {
     let p = pgp();
     if !p.rfc9980_ready() {
