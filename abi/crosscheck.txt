@@ -1,0 +1,29 @@
+rust exports: 95; in headers: 70; bound in Dart: 92
+NOT IN HEADER: scomm_openpgp_export_curve_secret
+NOT IN HEADER: scomm_openpgp_verify_detached
+NOT IN HEADER: scomm_prims_aes256gcm_decrypt
+NOT IN HEADER: scomm_prims_aes256gcm_encrypt
+NOT IN HEADER: scomm_prims_argon2id
+NOT IN HEADER: scomm_prims_ed25519_public
+NOT IN HEADER: scomm_prims_ed25519_sign
+NOT IN HEADER: scomm_prims_ed25519_verify
+NOT IN HEADER: scomm_prims_hmac_sha256
+NOT IN HEADER: scomm_prims_mldsa65_sign
+NOT IN HEADER: scomm_prims_msk_sign
+NOT IN HEADER: scomm_prims_pbkdf2_hmac_sha256
+NOT IN HEADER: scomm_prims_random
+NOT IN HEADER: scomm_prims_sha256
+NOT IN HEADER: scomm_prims_sha256_final
+NOT IN HEADER: scomm_prims_sha256_free
+NOT IN HEADER: scomm_prims_sha256_new
+NOT IN HEADER: scomm_prims_sha256_update
+NOT IN HEADER: scomm_prims_sha512
+NOT IN HEADER: scomm_prims_x25519_dh
+NOT IN HEADER: scomm_prims_x25519_public
+NOT IN HEADER: scomm_smime_add_revocation_v1
+NOT IN HEADER: scomm_smime_ocsp_request_v1
+NOT IN HEADER: scomm_smime_pop_rsa_decrypt
+NOT IN HEADER: scomm_smime_pop_sign_classical
+not bound in Dart: scomm_prims_mldsa65_sign
+not bound in Dart: scomm_prims_msk_sign
+not bound in Dart: scomm_prims_pbkdf2_hmac_sha256

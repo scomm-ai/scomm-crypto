@@ -59,3 +59,23 @@ jobs:
           gpg --version | head -1
           "$SCOMM_OPENSSL_CLI" version
       - run: cargo test --locked --workspace -- --nocapture
+      - name: ABI contract (sources, headers, Dart bindings, error codes)
+        run: |
+          python3 scripts/abi_check.py snapshot . --out "$RUNNER_TEMP/abi"
+          cargo build --locked --release -p scomm-openpgp-ffi
+          python3 scripts/abi_check.py exports target/release/libscomm_crypto.so --out "$RUNNER_TEMP/abi/exports.txt"
+          python3 scripts/abi_check.py diff abi "$RUNNER_TEMP/abi"
+
+  dart:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dart/scomm_crypto
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test

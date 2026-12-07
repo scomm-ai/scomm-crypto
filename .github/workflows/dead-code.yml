@@ -13,3 +13,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Ban duplicate crypto crates
         run: python3 scripts/check_dead_code.py --tree-only
+      - name: One OpenSSL in the library
+        run: |
+          dups=$(cargo tree --locked -d --depth 0 -p scomm-openpgp-ffi --prefix none -e normal,build \
+            | grep -E '^(openssl|openssl-sys|openssl-src|ossl) ' || true)
+          if [ -n "$dups" ]; then echo "duplicate OpenSSL crates:"; echo "$dups"; exit 1; fi

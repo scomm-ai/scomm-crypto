@@ -1,0 +1,30 @@
+# Frozen ABI contract
+
+The native library's contract, captured from the two source repositories at
+`scomm-openpgp@6947553` and `scomm-smime@b3a5380` and kept unchanged by the
+merge. The only addition is `include/scomm_crypto.h`, which includes the two
+existing headers.
+
+| File | Source | Content |
+|---|---|---|
+| `exports.txt` | `dumpbin /exports`, `nm -D` | The 95 `scomm_*` symbols of the built library |
+| `signatures.txt` | `crates/*-ffi/src` | Every `extern "C"` export, normalised |
+| `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (70) |
+| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (92) |
+| `crosscheck.txt` | all three | Exports not in a header (25) or not bound in Dart (3) |
+| `error-codes.tsv` | `crates/*-core/src/error.rs` | Every error code per family. Codes 12 and 13 mean different things in the two families. |
+| `headers/`, `headers.sha256` | `include/*.h` | The headers, byte for byte (LF) |
+
+Check a checkout, and a built library, against it:
+
+```
+python3 scripts/abi_check.py snapshot . --out /tmp/abi
+python3 scripts/abi_check.py exports target/release/libscomm_crypto.so --out /tmp/abi/exports.txt
+python3 scripts/abi_check.py diff abi /tmp/abi
+```
+
+`tests/contract/contract_check.py OLD_LIB NEW_LIB` compares behaviour: return
+codes, last-error text, deterministic outputs, JSON, and encryption and
+signatures across the two libraries for every key profile.
+
+A change to any file here is an ABI change and needs its own reviewed commit.
