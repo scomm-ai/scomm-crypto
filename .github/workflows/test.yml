@@ -1,5 +1,9 @@
 name: Tests
 
+# One job for the whole workspace: the OpenPGP interop tests need gpg, the
+# S/MIME interop tests need an OpenSSL 4.1 CLI. Both fail instead of skipping
+# when their tool is missing.
+
 on:
   push:
     branches: [main]
@@ -8,18 +12,22 @@ on:
   pull_request:
   workflow_dispatch:
 
+env:
+  OPENSSL_VERSION: "4.1.1"
+  OPENSSL_SHA256: cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62
+
 jobs:
   test:
     runs-on: ubuntu-latest
     env:
-      # Interop tests fail instead of skipping when gpg is missing.
       SCOMM_INTEROP_REQUIRE_TOOLS: "1"
+      SCOMM_OPENSSL_CLI: ${{ github.workspace }}/.openssl-cli/bin/openssl
     steps:
       - uses: actions/checkout@v4
       - name: Require the bundled OpenSSL release
         run: |
-          grep -A1 '^name = "openssl-src"' Cargo.lock | grep -q '+4.1.1"' \
-            || { echo "Cargo.lock does not bundle OpenSSL 4.1.1"; exit 1; }
+          grep -A1 '^name = "openssl-src"' Cargo.lock | grep -q "+$OPENSSL_VERSION\"" \
+            || { echo "Cargo.lock does not bundle OpenSSL $OPENSSL_VERSION"; exit 1; }
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/cache@v4
         with:
@@ -28,6 +36,26 @@ jobs:
             ~/.cargo/git
             target
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - name: Show GnuPG version
-        run: gpg --version | head -1
+      - uses: actions/cache@v4
+        id: openssl-cli
+        with:
+          path: .openssl-cli
+          key: openssl-cli-${{ runner.os }}-${{ env.OPENSSL_SHA256 }}
+      - name: Build the OpenSSL CLI
+        if: steps.openssl-cli.outputs.cache-hit != 'true'
+        run: |
+          name="openssl-$OPENSSL_VERSION"
+          curl -fsSL -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/openssl/openssl/releases/download/$name/$name.tar.gz"
+          echo "$OPENSSL_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/$name"
+          prefix="$GITHUB_WORKSPACE/.openssl-cli"
+          ./Configure no-shared no-tests no-docs --prefix="$prefix" --openssldir="$prefix/ssl" --libdir=lib
+          make -j"$(nproc)"
+          make install_sw install_ssldirs
+      - name: Show tool versions
+        run: |
+          gpg --version | head -1
+          "$SCOMM_OPENSSL_CLI" version
       - run: cargo test --locked --workspace -- --nocapture

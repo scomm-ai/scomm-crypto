@@ -64,14 +64,14 @@ jobs:
               "i686-linux-android",
           ]
           desktop_all = [
-              {"os": "windows-latest", "target": "x86_64-pc-windows-msvc", "lib": "scomm_openpgp.dll"},
-              {"os": "windows-latest", "target": "i686-pc-windows-msvc", "lib": "scomm_openpgp.dll"},
-              {"os": "windows-latest", "target": "aarch64-pc-windows-msvc", "lib": "scomm_openpgp.dll"},
-              {"os": "ubuntu-latest", "target": "x86_64-unknown-linux-gnu", "lib": "libscomm_openpgp.so"},
-              {"os": "ubuntu-latest", "target": "i686-unknown-linux-gnu", "lib": "libscomm_openpgp.so"},
-              {"os": "ubuntu-latest", "target": "aarch64-unknown-linux-gnu", "lib": "libscomm_openpgp.so"},
-              {"os": "macos-latest", "target": "aarch64-apple-darwin", "lib": "libscomm_openpgp.dylib"},
-              {"os": "macos-latest", "target": "x86_64-apple-darwin", "lib": "libscomm_openpgp.dylib"},
+              {"os": "windows-latest", "target": "x86_64-pc-windows-msvc", "lib": "scomm_crypto.dll"},
+              {"os": "windows-latest", "target": "i686-pc-windows-msvc", "lib": "scomm_crypto.dll"},
+              {"os": "windows-latest", "target": "aarch64-pc-windows-msvc", "lib": "scomm_crypto.dll"},
+              {"os": "ubuntu-latest", "target": "x86_64-unknown-linux-gnu", "lib": "libscomm_crypto.so"},
+              {"os": "ubuntu-latest", "target": "i686-unknown-linux-gnu", "lib": "libscomm_crypto.so"},
+              {"os": "ubuntu-latest", "target": "aarch64-unknown-linux-gnu", "lib": "libscomm_crypto.so"},
+              {"os": "macos-latest", "target": "aarch64-apple-darwin", "lib": "libscomm_crypto.dylib"},
+              {"os": "macos-latest", "target": "x86_64-apple-darwin", "lib": "libscomm_crypto.dylib"},
           ]
           ios_all = [
               {"target": "aarch64-apple-ios", "sdk": "iphoneos"},
@@ -200,7 +200,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/libscomm_openpgp.so
+          path: target/${{ matrix.target }}/release/libscomm_crypto.so
           if-no-files-found: error
 
   ios:
@@ -225,7 +225,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/libscomm_openpgp.dylib
+          path: target/${{ matrix.target }}/release/libscomm_crypto.dylib
           if-no-files-found: error
 
   package-ios-xcframework:
@@ -242,7 +242,7 @@ jobs:
       - name: Wrap device and simulator slices
         run: |
           set -euo pipefail
-          work="$RUNNER_TEMP/openpgp-xcframework"
+          work="$RUNNER_TEMP/crypto-xcframework"
           rm -rf "$work"
           mkdir -p "$work/ios-arm64" "$work/ios-arm64_x86_64-simulator" "$work/sim"
 
@@ -250,12 +250,12 @@ jobs:
             local src="$1"
             local dest_parent="$2"
             local platform="$3"
-            local fw="$dest_parent/libscomm_openpgp.framework"
+            local fw="$dest_parent/libscomm_crypto.framework"
             rm -rf "$fw"
             mkdir -p "$fw"
-            cp "$src" "$fw/libscomm_openpgp"
-            chmod +x "$fw/libscomm_openpgp"
-            install_name_tool -id "@rpath/libscomm_openpgp.framework/libscomm_openpgp" "$fw/libscomm_openpgp"
+            cp "$src" "$fw/libscomm_crypto"
+            chmod +x "$fw/libscomm_crypto"
+            install_name_tool -id "@rpath/libscomm_crypto.framework/libscomm_crypto" "$fw/libscomm_crypto"
             python3 -c 'import pathlib,sys; p,plat=sys.argv[1],sys.argv[2]; pathlib.Path(p).write_text("""<?xml version="1.0" encoding="UTF-8"?>
             <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
             <plist version="1.0">
@@ -263,13 +263,13 @@ jobs:
               <key>CFBundleDevelopmentRegion</key>
               <string>en</string>
               <key>CFBundleExecutable</key>
-              <string>libscomm_openpgp</string>
+              <string>libscomm_crypto</string>
               <key>CFBundleIdentifier</key>
-              <string>ai.scomm.openpgp</string>
+              <string>ai.scomm.crypto</string>
               <key>CFBundleInfoDictionaryVersion</key>
               <string>6.0</string>
               <key>CFBundleName</key>
-              <string>libscomm_openpgp</string>
+              <string>libscomm_crypto</string>
               <key>CFBundlePackageType</key>
               <string>FMWK</string>
               <key>CFBundleShortVersionString</key>
@@ -288,28 +288,28 @@ jobs:
             codesign --force --sign - --timestamp=none "$fw"
           }
 
-          device="ios-dylibs/aarch64-apple-ios/libscomm_openpgp.dylib"
-          sim_arm="ios-dylibs/aarch64-apple-ios-sim/libscomm_openpgp.dylib"
-          sim_x64="ios-dylibs/x86_64-apple-ios/libscomm_openpgp.dylib"
+          device="ios-dylibs/aarch64-apple-ios/libscomm_crypto.dylib"
+          sim_arm="ios-dylibs/aarch64-apple-ios-sim/libscomm_crypto.dylib"
+          sim_x64="ios-dylibs/x86_64-apple-ios/libscomm_crypto.dylib"
           test -f "$device"
           test -f "$sim_arm"
           test -f "$sim_x64"
-          lipo -create "$sim_arm" "$sim_x64" -output "$work/sim/libscomm_openpgp.dylib"
+          lipo -create "$sim_arm" "$sim_x64" -output "$work/sim/libscomm_crypto.dylib"
           make_framework "$device" "$work/ios-arm64" "iPhoneOS"
-          make_framework "$work/sim/libscomm_openpgp.dylib" "$work/ios-arm64_x86_64-simulator" "iPhoneSimulator"
+          make_framework "$work/sim/libscomm_crypto.dylib" "$work/ios-arm64_x86_64-simulator" "iPhoneSimulator"
           xcodebuild -create-xcframework \
-            -framework "$work/ios-arm64/libscomm_openpgp.framework" \
-            -framework "$work/ios-arm64_x86_64-simulator/libscomm_openpgp.framework" \
-            -output "$work/libscomm_openpgp.xcframework"
-          cp -R "$work/libscomm_openpgp.xcframework" "$RUNNER_TEMP/libscomm_openpgp.xcframework"
+            -framework "$work/ios-arm64/libscomm_crypto.framework" \
+            -framework "$work/ios-arm64_x86_64-simulator/libscomm_crypto.framework" \
+            -output "$work/libscomm_crypto.xcframework"
+          cp -R "$work/libscomm_crypto.xcframework" "$RUNNER_TEMP/libscomm_crypto.xcframework"
       - uses: actions/upload-artifact@v4
         with:
           name: ios-xcframework
-          path: ${{ runner.temp }}/libscomm_openpgp.xcframework
+          path: ${{ runner.temp }}/libscomm_crypto.xcframework
           if-no-files-found: error
 
   publish:
-    needs: [desktop, android, ios, package-ios-xcframework]
+    needs: [select, desktop, android, ios, package-ios-xcframework]
     if: >-
       always() && !cancelled() &&
       !contains(needs.*.result, 'failure') &&
@@ -344,32 +344,49 @@ jobs:
               fi
             done
           done
+      - name: Refuse to publish an incomplete set
+        env:
+          ANDROID: ${{ needs.select.outputs.android }}
+          DESKTOP: ${{ needs.select.outputs.desktop }}
+          IOS: ${{ needs.select.outputs.ios }}
+        run: |
+          python3 << 'PY'
+          import json, os, pathlib, sys
+          want = [(t, "libscomm_crypto.so") for t in json.loads(os.environ["ANDROID"])]
+          want += [(r["target"], r["lib"]) for r in json.loads(os.environ["DESKTOP"])]
+          if json.loads(os.environ["IOS"]):
+              want.append(("ios-xcframework", "Info.plist"))
+          missing = [f"{t}/{lib}" for t, lib in want
+                     if not any(pathlib.Path("prebuilt", t).rglob(lib))]
+          if missing:
+              sys.exit("missing selected libraries: " + ", ".join(missing))
+          PY
       - name: Commit libraries
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          framework_dest="dart/scomm_openpgp/ios/scomm_openpgp/Frameworks/libscomm_openpgp.xcframework"
-          if [ -d prebuilt/ios-xcframework/libscomm_openpgp.xcframework ]; then
+          framework_dest="dart/scomm_crypto/ios/scomm_crypto/Frameworks/libscomm_crypto.xcframework"
+          if [ -d prebuilt/ios-xcframework/libscomm_crypto.xcframework ]; then
             rm -rf "$framework_dest"
-            mkdir -p dart/scomm_openpgp/ios/scomm_openpgp/Frameworks
-            mv prebuilt/ios-xcframework/libscomm_openpgp.xcframework "$framework_dest"
+            mkdir -p dart/scomm_crypto/ios/scomm_crypto/Frameworks
+            mv prebuilt/ios-xcframework/libscomm_crypto.xcframework "$framework_dest"
             rm -rf prebuilt/ios-xcframework
           elif [ -d prebuilt/ios-xcframework/ios-arm64 ] || [ -f prebuilt/ios-xcframework/Info.plist ]; then
             rm -rf "$framework_dest"
-            mkdir -p dart/scomm_openpgp/ios/scomm_openpgp/Frameworks
+            mkdir -p dart/scomm_crypto/ios/scomm_crypto/Frameworks
             mv prebuilt/ios-xcframework "$framework_dest"
           fi
           if [ -d "$framework_dest" ]; then
             rm -rf prebuilt/aarch64-apple-ios prebuilt/aarch64-apple-ios-sim prebuilt/x86_64-apple-ios
           fi
           git add prebuilt
-          if [ -d dart/scomm_openpgp/ios/scomm_openpgp/Frameworks ]; then
-            git add dart/scomm_openpgp/ios/scomm_openpgp/Frameworks
+          if [ -d dart/scomm_crypto/ios/scomm_crypto/Frameworks ]; then
+            git add dart/scomm_crypto/ios/scomm_crypto/Frameworks
           fi
           if git diff --cached --quiet; then
             echo "Prebuilt libraries are unchanged."
             exit 0
           fi
-          git commit -m "Publish prebuilt OpenPGP libraries for desktop, Android, and iOS. [skip ci]"
+          git commit -m "Publish prebuilt scomm_crypto libraries for desktop, Android, and iOS. [skip ci]"
           git push origin HEAD:main
