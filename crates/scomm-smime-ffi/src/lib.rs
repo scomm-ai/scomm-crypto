@@ -106,13 +106,20 @@ fn sign_algorithm(name: &[u8]) -> Result<&'static str> {
     .ok_or_else(|| SmimeError::UnsupportedAlgorithm(String::from_utf8_lossy(name).into_owned()))
 }
 
+/// Most recipients one encrypt call accepts.
+const MAX_RECIPIENTS: usize = 1000;
+
 fn parse_recipients(buf: &[u8]) -> Result<Vec<Vec<u8>>> {
     if buf.len() < 4 {
         return Err(SmimeError::InvalidArgument("recipients buffer".into()));
     }
     let n = u32::from_be_bytes(buf[0..4].try_into().unwrap()) as usize;
+    if n > MAX_RECIPIENTS {
+        return Err(SmimeError::InvalidArgument("too many recipients".into()));
+    }
     let mut i = 4;
-    let mut out = Vec::with_capacity(n);
+    // Each recipient needs at least its 4-byte length (migration report F2).
+    let mut out = Vec::with_capacity(n.min(buf.len() / 4));
     for _ in 0..n {
         if i + 4 > buf.len() {
             return Err(SmimeError::InvalidArgument("truncated recipient".into()));
@@ -595,8 +602,11 @@ pub unsafe extern "C" fn scomm_smime_pop_sign_classical(
     })
 }
 
+/// Decrypts a key directory RSA proof challenge under the fixed OAEP label
+/// `SComm/Pubkey/1/decrypt_pop` (ABI 14; replaces the unlabelled
+/// `scomm_smime_pop_rsa_decrypt`).
 #[no_mangle]
-pub unsafe extern "C" fn scomm_smime_pop_rsa_decrypt(
+pub unsafe extern "C" fn scomm_smime_pop_rsa_decrypt_v2(
     ciphertext: *const u8,
     ciphertext_len: usize,
     private_key: *const u8,
@@ -1374,7 +1384,7 @@ pub fn link_anchor() -> usize {
         scomm_smime_pop_sign_mldsa as *const (),
         scomm_smime_pop_hybrid_shared as *const (),
         scomm_smime_pop_sign_classical as *const (),
-        scomm_smime_pop_rsa_decrypt as *const (),
+        scomm_smime_pop_rsa_decrypt_v2 as *const (),
         scomm_smime_abi_version as *const (),
         scomm_smime_verify_detached as *const (),
         scomm_smime_sign_detached as *const (),

@@ -553,7 +553,7 @@ class ScommSmime {
         'scomm_smime_pop_sign_classical',
       ),
       _popRsaDecrypt = _lib.lookupFunction<_SignN, _SignD>(
-        'scomm_smime_pop_rsa_decrypt',
+        'scomm_smime_pop_rsa_decrypt_v2',
       );
 
   static ScommSmime? _instance;
@@ -1429,7 +1429,9 @@ class ScommSmime {
   /// parsing, unlike [decrypt]. For solving a pubkey-server
   /// `smime-rsa-oaep-sha256` decrypt proof-of-possession challenge (a small
   /// wrapped nonce, not a full CMS message).
-  Uint8List popRsaDecrypt({
+  /// Answers a key directory RSA decrypt challenge. Decrypts only under the
+  /// proof OAEP label, so it cannot open a mail content key (ABI 14).
+  Uint8List popRsaDecryptV2({
     required List<int> ciphertext,
     required List<int> privateKey,
     String passphrase = '',

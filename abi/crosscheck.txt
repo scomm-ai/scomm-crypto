@@ -22,7 +22,7 @@ NOT IN HEADER: scomm_prims_x25519_dh
 NOT IN HEADER: scomm_prims_x25519_public
 NOT IN HEADER: scomm_smime_add_revocation_v1
 NOT IN HEADER: scomm_smime_ocsp_request_v1
-NOT IN HEADER: scomm_smime_pop_rsa_decrypt
+NOT IN HEADER: scomm_smime_pop_rsa_decrypt_v2
 NOT IN HEADER: scomm_smime_pop_sign_classical
 not bound in Dart: scomm_prims_mldsa65_sign
 not bound in Dart: scomm_prims_msk_sign

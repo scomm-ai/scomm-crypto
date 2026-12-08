@@ -28,6 +28,12 @@ fn clear_error() {
 }
 
 unsafe fn write_buf(bytes: &[u8], out: *mut *mut u8, out_len: *mut usize) {
+    // Every caller runs inside `run` or `guarded`, so this becomes an error
+    // code instead of a write through a null pointer.
+    assert!(
+        !out.is_null() && !out_len.is_null(),
+        "null output pointer"
+    );
     if bytes.is_empty() {
         *out = ptr::null_mut();
         *out_len = 0;
@@ -108,12 +114,15 @@ fn run(f: impl FnOnce() -> Result<i32>) -> i32 {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(code)) => code,
         Ok(Err(e)) => map_err(e),
-        Err(_) => {
-            set_error("panic in scomm-openpgp".into());
+        Err(payload) => {
+            set_error(format!("panic in scomm-openpgp: {}", panic_message(&payload)));
             OpenPgpError::Internal("panic".into()).code()
         }
     }
 }
+
+/// Most recipients one encrypt call accepts.
+const MAX_RECIPIENTS: usize = 1000;
 
 /// Recipients: u32be count, then repeating (u32be len + bytes).
 fn parse_recipients(buf: &[u8]) -> Result<Vec<Vec<u8>>> {
@@ -121,8 +130,13 @@ fn parse_recipients(buf: &[u8]) -> Result<Vec<Vec<u8>>> {
         return Err(OpenPgpError::InvalidArgument("recipients buffer".into()));
     }
     let n = u32::from_be_bytes(buf[0..4].try_into().unwrap()) as usize;
+    if n > MAX_RECIPIENTS {
+        return Err(OpenPgpError::InvalidArgument("too many recipients".into()));
+    }
     let mut i = 4;
-    let mut out = Vec::with_capacity(n);
+    // Each recipient needs at least its 4-byte length, so the count can
+    // never ask for more than the buffer holds (migration report F2).
+    let mut out = Vec::with_capacity(n.min(buf.len() / 4));
     for _ in 0..n {
         if i + 4 > buf.len() {
             return Err(OpenPgpError::InvalidArgument("truncated recipient".into()));
@@ -841,6 +855,27 @@ pub unsafe extern "C" fn scomm_openpgp_pop_ecdh_shared(
     })
 }
 
+/// Runs a `scomm_prims_*` body so that a panic returns [on_panic] with the
+/// panic message as the last error instead of aborting the host process
+/// (audit 2026-12-08 O8, migration report F1).
+fn guarded<T>(on_panic: T, f: impl FnOnce() -> T) -> T {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(value) => value,
+        Err(payload) => {
+            set_error(format!("panic in scomm-prims: {}", panic_message(&payload)));
+            on_panic
+        }
+    }
+}
+
+fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("unknown")
+}
+
 fn prim_out(
     result: std::result::Result<Vec<u8>, String>,
     out: *mut *mut u8,
@@ -863,13 +898,15 @@ fn prim_out(
 /// [scomm_prims_sha256_free].
 #[no_mangle]
 pub extern "C" fn scomm_prims_sha256_new() -> *mut prims::Sha256Stream {
-    match prims::Sha256Stream::new() {
-        Ok(s) => Box::into_raw(Box::new(s)),
-        Err(e) => {
-            set_error(e);
-            ptr::null_mut()
+    guarded(ptr::null_mut(), || {
+        match prims::Sha256Stream::new() {
+            Ok(s) => Box::into_raw(Box::new(s)),
+            Err(e) => {
+                set_error(e);
+                ptr::null_mut()
+            }
         }
-    }
+    })
 }
 
 #[no_mangle]
@@ -878,17 +915,19 @@ pub unsafe extern "C" fn scomm_prims_sha256_update(
     data: *const u8,
     data_len: usize,
 ) -> i32 {
-    let Some(ctx) = ctx.as_mut() else {
-        set_error("sha256 context".into());
-        return -1;
-    };
-    match ctx.update(read_slice(data, data_len)) {
-        Ok(()) => 0,
-        Err(e) => {
-            set_error(e);
-            -1
+    guarded(-1, || {
+        let Some(ctx) = ctx.as_mut() else {
+            set_error("sha256 context".into());
+            return -1;
+        };
+        match ctx.update(read_slice(data, data_len)) {
+            Ok(()) => 0,
+            Err(e) => {
+                set_error(e);
+                -1
+            }
         }
-    }
+    })
 }
 
 /// Writes the 32-byte digest to `out` and resets the context.
@@ -897,32 +936,36 @@ pub unsafe extern "C" fn scomm_prims_sha256_final(
     ctx: *mut prims::Sha256Stream,
     out: *mut u8,
 ) -> i32 {
-    let Some(ctx) = ctx.as_mut() else {
-        set_error("sha256 context".into());
-        return -1;
-    };
-    if out.is_null() {
-        set_error("sha256 output".into());
-        return -1;
-    }
-    match ctx.finish() {
-        Ok(d) => {
-            ptr::copy_nonoverlapping(d.as_ptr(), out, d.len());
-            0
+    guarded(-1, || {
+        let Some(ctx) = ctx.as_mut() else {
+            set_error("sha256 context".into());
+            return -1;
+        };
+        if out.is_null() {
+            set_error("sha256 output".into());
+            return -1;
         }
-        Err(e) => {
-            set_error(e);
-            -1
+        match ctx.finish() {
+            Ok(d) => {
+                ptr::copy_nonoverlapping(d.as_ptr(), out, d.len());
+                0
+            }
+            Err(e) => {
+                set_error(e);
+                -1
+            }
         }
-    }
+    })
 }
 
 /// Frees a context from [scomm_prims_sha256_new]; null is ignored.
 #[no_mangle]
 pub unsafe extern "C" fn scomm_prims_sha256_free(ctx: *mut prims::Sha256Stream) {
-    if !ctx.is_null() {
-        drop(Box::from_raw(ctx));
-    }
+    guarded((), || {
+        if !ctx.is_null() {
+            drop(Box::from_raw(ctx));
+        }
+    })
 }
 
 #[no_mangle]
@@ -932,8 +975,10 @@ pub unsafe extern "C" fn scomm_prims_sha256(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let data = read_slice(data, data_len);
-    prim_out(prims::sha256(data), out, out_len)
+    guarded(-1, || {
+        let data = read_slice(data, data_len);
+        prim_out(prims::sha256(data), out, out_len)
+    })
 }
 
 #[no_mangle]
@@ -943,7 +988,9 @@ pub unsafe extern "C" fn scomm_prims_sha512(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    prim_out(prims::sha512(read_slice(data, data_len)), out, out_len)
+    guarded(-1, || {
+        prim_out(prims::sha512(read_slice(data, data_len)), out, out_len)
+    })
 }
 
 #[no_mangle]
@@ -955,11 +1002,13 @@ pub unsafe extern "C" fn scomm_prims_hmac_sha256(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    prim_out(
-        prims::hmac_sha256(read_slice(key, key_len), read_slice(data, data_len)),
-        out,
-        out_len,
-    )
+    guarded(-1, || {
+        prim_out(
+            prims::hmac_sha256(read_slice(key, key_len), read_slice(data, data_len)),
+            out,
+            out_len,
+        )
+    })
 }
 
 #[no_mangle]
@@ -977,23 +1026,25 @@ pub unsafe extern "C" fn scomm_prims_aes256gcm_encrypt(
     tag_out: *mut *mut u8,
     tag_len: *mut usize,
 ) -> i32 {
-    match prims::aes256gcm_encrypt(
-        read_slice(key, key_len),
-        read_slice(nonce, nonce_len),
-        read_slice(aad, aad_len),
-        read_slice(plaintext, plaintext_len),
-    ) {
-        Ok((ct, tag)) => {
-            clear_error();
-            write_buf(&ct, ct_out, ct_len);
-            write_buf(&tag, tag_out, tag_len);
-            0
+    guarded(-1, || {
+        match prims::aes256gcm_encrypt(
+            read_slice(key, key_len),
+            read_slice(nonce, nonce_len),
+            read_slice(aad, aad_len),
+            read_slice(plaintext, plaintext_len),
+        ) {
+            Ok((ct, tag)) => {
+                clear_error();
+                write_buf(&ct, ct_out, ct_len);
+                write_buf(&tag, tag_out, tag_len);
+                0
+            }
+            Err(err) => {
+                set_error(err);
+                -1
+            }
         }
-        Err(err) => {
-            set_error(err);
-            -1
-        }
-    }
+    })
 }
 
 #[no_mangle]
@@ -1011,17 +1062,19 @@ pub unsafe extern "C" fn scomm_prims_aes256gcm_decrypt(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    prim_out(
-        prims::aes256gcm_decrypt(
-            read_slice(key, key_len),
-            read_slice(nonce, nonce_len),
-            read_slice(aad, aad_len),
-            read_slice(ciphertext, ciphertext_len),
-            read_slice(tag, tag_len),
-        ),
-        out,
-        out_len,
-    )
+    guarded(-1, || {
+        prim_out(
+            prims::aes256gcm_decrypt(
+                read_slice(key, key_len),
+                read_slice(nonce, nonce_len),
+                read_slice(aad, aad_len),
+                read_slice(ciphertext, ciphertext_len),
+                read_slice(tag, tag_len),
+            ),
+            out,
+            out_len,
+        )
+    })
 }
 
 #[no_mangle]
@@ -1035,16 +1088,18 @@ pub unsafe extern "C" fn scomm_prims_pbkdf2_hmac_sha256(
     out: *mut *mut u8,
     out_out_len: *mut usize,
 ) -> i32 {
-    prim_out(
-        prims::pbkdf2_hmac_sha256(
-            read_slice(password, password_len),
-            read_slice(salt, salt_len),
-            iterations,
-            out_len,
-        ),
-        out,
-        out_out_len,
-    )
+    guarded(-1, || {
+        prim_out(
+            prims::pbkdf2_hmac_sha256(
+                read_slice(password, password_len),
+                read_slice(salt, salt_len),
+                iterations,
+                out_len,
+            ),
+            out,
+            out_out_len,
+        )
+    })
 }
 
 #[no_mangle]
@@ -1060,18 +1115,20 @@ pub unsafe extern "C" fn scomm_prims_argon2id(
     out: *mut *mut u8,
     out_out_len: *mut usize,
 ) -> i32 {
-    prim_out(
-        prims::argon2id_derive(
-            read_slice(password, password_len),
-            read_slice(salt, salt_len),
-            iterations,
-            lanes,
-            mem_kib,
-            out_len,
-        ),
-        out,
-        out_out_len,
-    )
+    guarded(-1, || {
+        prim_out(
+            prims::argon2id_derive(
+                read_slice(password, password_len),
+                read_slice(salt, salt_len),
+                iterations,
+                lanes,
+                mem_kib,
+                out_len,
+            ),
+            out,
+            out_out_len,
+        )
+    })
 }
 
 #[no_mangle]
@@ -1080,7 +1137,9 @@ pub unsafe extern "C" fn scomm_prims_random(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    prim_out(prims::random(n), out, out_len)
+    guarded(-1, || {
+        prim_out(prims::random(n), out, out_len)
+    })
 }
 
 #[no_mangle]
@@ -1092,11 +1151,13 @@ pub unsafe extern "C" fn scomm_prims_ed25519_sign(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    prim_out(
-        prims::ed25519_sign(read_slice(seed, seed_len), read_slice(message, message_len)),
-        out,
-        out_len,
-    )
+    guarded(-1, || {
+        prim_out(
+            prims::ed25519_sign(read_slice(seed, seed_len), read_slice(message, message_len)),
+            out,
+            out_len,
+        )
+    })
 }
 
 #[no_mangle]
@@ -1106,11 +1167,13 @@ pub unsafe extern "C" fn scomm_prims_ed25519_public(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    prim_out(
-        prims::ed25519_from_seed(read_slice(seed, seed_len)).map(|(public, _)| public),
-        out,
-        out_len,
-    )
+    guarded(-1, || {
+        prim_out(
+            prims::ed25519_from_seed(read_slice(seed, seed_len)).map(|(public, _)| public),
+            out,
+            out_len,
+        )
+    })
 }
 
 #[no_mangle]
@@ -1122,24 +1185,26 @@ pub unsafe extern "C" fn scomm_prims_ed25519_verify(
     signature: *const u8,
     signature_len: usize,
 ) -> i32 {
-    match prims::ed25519_verify(
-        read_slice(public_key, public_key_len),
-        read_slice(message, message_len),
-        read_slice(signature, signature_len),
-    ) {
-        Ok(true) => {
-            clear_error();
-            1
+    guarded(-1, || {
+        match prims::ed25519_verify(
+            read_slice(public_key, public_key_len),
+            read_slice(message, message_len),
+            read_slice(signature, signature_len),
+        ) {
+            Ok(true) => {
+                clear_error();
+                1
+            }
+            Ok(false) => {
+                clear_error();
+                0
+            }
+            Err(err) => {
+                set_error(err);
+                -1
+            }
         }
-        Ok(false) => {
-            clear_error();
-            0
-        }
-        Err(err) => {
-            set_error(err);
-            -1
-        }
-    }
+    })
 }
 
 #[no_mangle]
@@ -1149,11 +1214,13 @@ pub unsafe extern "C" fn scomm_prims_x25519_public(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    prim_out(
-        prims::x25519_public(read_slice(seed, seed_len)),
-        out,
-        out_len,
-    )
+    guarded(-1, || {
+        prim_out(
+            prims::x25519_public(read_slice(seed, seed_len)),
+            out,
+            out_len,
+        )
+    })
 }
 
 #[no_mangle]
@@ -1165,11 +1232,13 @@ pub unsafe extern "C" fn scomm_prims_x25519_dh(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    prim_out(
-        prims::x25519_dh(read_slice(seed, seed_len), read_slice(peer, peer_len)),
-        out,
-        out_len,
-    )
+    guarded(-1, || {
+        prim_out(
+            prims::x25519_dh(read_slice(seed, seed_len), read_slice(peer, peer_len)),
+            out,
+            out_len,
+        )
+    })
 }
 
 #[no_mangle]
@@ -1181,11 +1250,13 @@ pub unsafe extern "C" fn scomm_prims_mldsa65_sign(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    prim_out(
-        prims::mldsa65_sign(read_slice(seed, seed_len), read_slice(message, message_len)),
-        out,
-        out_len,
-    )
+    guarded(-1, || {
+        prim_out(
+            prims::mldsa65_sign(read_slice(seed, seed_len), read_slice(message, message_len)),
+            out,
+            out_len,
+        )
+    })
 }
 
 #[no_mangle]
@@ -1197,11 +1268,13 @@ pub unsafe extern "C" fn scomm_prims_msk_sign(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    prim_out(
-        prims::msk_sign(read_slice(seed, seed_len), read_slice(message, message_len)),
-        out,
-        out_len,
-    )
+    guarded(-1, || {
+        prim_out(
+            prims::msk_sign(read_slice(seed, seed_len), read_slice(message, message_len)),
+            out,
+            out_len,
+        )
+    })
 }
 
 fn prim_bool(result: std::result::Result<bool, String>) -> i32 {
@@ -1226,7 +1299,9 @@ pub unsafe extern "C" fn scomm_prims_digest(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    prim_out(prims::digest(alg, read_slice(data, data_len)), out, out_len)
+    guarded(-1, || {
+        prim_out(prims::digest(alg, read_slice(data, data_len)), out, out_len)
+    })
 }
 
 #[no_mangle]
@@ -1239,11 +1314,13 @@ pub unsafe extern "C" fn scomm_prims_hmac(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    prim_out(
-        prims::hmac(alg, read_slice(key, key_len), read_slice(data, data_len)),
-        out,
-        out_len,
-    )
+    guarded(-1, || {
+        prim_out(
+            prims::hmac(alg, read_slice(key, key_len), read_slice(data, data_len)),
+            out,
+            out_len,
+        )
+    })
 }
 
 #[no_mangle]
@@ -1258,17 +1335,19 @@ pub unsafe extern "C" fn scomm_prims_pbkdf2(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    prim_out(
-        prims::pbkdf2(
-            alg,
-            read_slice(password, password_len),
-            read_slice(salt, salt_len),
-            iterations,
-            key_len,
-        ),
-        out,
-        out_len,
-    )
+    guarded(-1, || {
+        prim_out(
+            prims::pbkdf2(
+                alg,
+                read_slice(password, password_len),
+                read_slice(salt, salt_len),
+                iterations,
+                key_len,
+            ),
+            out,
+            out_len,
+        )
+    })
 }
 
 /// RSASSA-PKCS1-v1_5 over a PKCS#8 (or PKCS#1) DER private key.
@@ -1282,15 +1361,17 @@ pub unsafe extern "C" fn scomm_prims_rsa_pkcs1_sign(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    prim_out(
-        prims::rsa_pkcs1_sign(
-            alg,
-            read_slice(private_key_der, private_key_len),
-            read_slice(message, message_len),
-        ),
-        out,
-        out_len,
-    )
+    guarded(-1, || {
+        prim_out(
+            prims::rsa_pkcs1_sign(
+                alg,
+                read_slice(private_key_der, private_key_len),
+                read_slice(message, message_len),
+            ),
+            out,
+            out_len,
+        )
+    })
 }
 
 /// Returns 1 valid, 0 invalid signature, -1 error (bad key or algorithm).
@@ -1304,12 +1385,14 @@ pub unsafe extern "C" fn scomm_prims_rsa_pkcs1_verify(
     signature: *const u8,
     signature_len: usize,
 ) -> i32 {
-    prim_bool(prims::rsa_pkcs1_verify(
-        alg,
-        read_slice(spki_der, spki_len),
-        read_slice(message, message_len),
-        read_slice(signature, signature_len),
-    ))
+    guarded(-1, || {
+        prim_bool(prims::rsa_pkcs1_verify(
+            alg,
+            read_slice(spki_der, spki_len),
+            read_slice(message, message_len),
+            read_slice(signature, signature_len),
+        ))
+    })
 }
 
 /// ECDSA verify. `raw` != 0 means a JWS `r || s` signature, else ASN.1 DER.
@@ -1325,13 +1408,15 @@ pub unsafe extern "C" fn scomm_prims_ecdsa_verify(
     signature_len: usize,
     raw: i32,
 ) -> i32 {
-    prim_bool(prims::ecdsa_verify(
-        alg,
-        read_slice(spki_der, spki_len),
-        read_slice(message, message_len),
-        read_slice(signature, signature_len),
-        raw != 0,
-    ))
+    guarded(-1, || {
+        prim_bool(prims::ecdsa_verify(
+            alg,
+            read_slice(spki_der, spki_len),
+            read_slice(message, message_len),
+            read_slice(signature, signature_len),
+            raw != 0,
+        ))
+    })
 }
 
 /// AES-CBC with PKCS#7 padding; the key length (16, 24, 32) selects the cipher.
@@ -1346,15 +1431,17 @@ pub unsafe extern "C" fn scomm_prims_aes_cbc_encrypt(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    prim_out(
-        prims::aes_cbc_encrypt(
-            read_slice(key, key_len),
-            read_slice(iv, iv_len),
-            read_slice(plaintext, plaintext_len),
-        ),
-        out,
-        out_len,
-    )
+    guarded(-1, || {
+        prim_out(
+            prims::aes_cbc_encrypt(
+                read_slice(key, key_len),
+                read_slice(iv, iv_len),
+                read_slice(plaintext, plaintext_len),
+            ),
+            out,
+            out_len,
+        )
+    })
 }
 
 #[no_mangle]
@@ -1368,15 +1455,17 @@ pub unsafe extern "C" fn scomm_prims_aes_cbc_decrypt(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    prim_out(
-        prims::aes_cbc_decrypt(
-            read_slice(key, key_len),
-            read_slice(iv, iv_len),
-            read_slice(ciphertext, ciphertext_len),
-        ),
-        out,
-        out_len,
-    )
+    guarded(-1, || {
+        prim_out(
+            prims::aes_cbc_decrypt(
+                read_slice(key, key_len),
+                read_slice(iv, iv_len),
+                read_slice(ciphertext, ciphertext_len),
+            ),
+            out,
+            out_len,
+        )
+    })
 }
 
 unsafe fn write_pair(
@@ -1410,13 +1499,15 @@ pub unsafe extern "C" fn scomm_prims_pkey_generate(
     spki_out: *mut *mut u8,
     spki_len: *mut usize,
 ) -> i32 {
-    write_pair(
-        prims::pkey_generate(kind),
-        pkcs8_out,
-        pkcs8_len,
-        spki_out,
-        spki_len,
-    )
+    guarded(-1, || {
+        write_pair(
+            prims::pkey_generate(kind),
+            pkcs8_out,
+            pkcs8_len,
+            spki_out,
+            spki_len,
+        )
+    })
 }
 
 #[no_mangle]
@@ -1428,13 +1519,15 @@ pub unsafe extern "C" fn scomm_prims_ec_p256_from_scalar(
     spki_out: *mut *mut u8,
     spki_len: *mut usize,
 ) -> i32 {
-    write_pair(
-        prims::ec_p256_from_scalar(read_slice(scalar, scalar_len)),
-        pkcs8_out,
-        pkcs8_len,
-        spki_out,
-        spki_len,
-    )
+    guarded(-1, || {
+        write_pair(
+            prims::ec_p256_from_scalar(read_slice(scalar, scalar_len)),
+            pkcs8_out,
+            pkcs8_len,
+            spki_out,
+            spki_len,
+        )
+    })
 }
 
 /// `scheme`: 1 ECDSA-SHA256 (DER), 2 RSASSA-PKCS1-v1_5-SHA256, 3 Ed25519.
@@ -1448,15 +1541,17 @@ pub unsafe extern "C" fn scomm_prims_pkey_sign(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    prim_out(
-        prims::pkey_sign(
-            scheme,
-            read_slice(pkcs8, pkcs8_len),
-            read_slice(message, message_len),
-        ),
-        out,
-        out_len,
-    )
+    guarded(-1, || {
+        prim_out(
+            prims::pkey_sign(
+                scheme,
+                read_slice(pkcs8, pkcs8_len),
+                read_slice(message, message_len),
+            ),
+            out,
+            out_len,
+        )
+    })
 }
 
 #[no_mangle]
@@ -1469,15 +1564,17 @@ pub unsafe extern "C" fn scomm_prims_pkcs8_encrypt(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    prim_out(
-        prims::pkcs8_encrypt(
-            read_slice(pkcs8, pkcs8_len),
-            read_slice(passphrase, passphrase_len),
-            iterations,
-        ),
-        out,
-        out_len,
-    )
+    guarded(-1, || {
+        prim_out(
+            prims::pkcs8_encrypt(
+                read_slice(pkcs8, pkcs8_len),
+                read_slice(passphrase, passphrase_len),
+                iterations,
+            ),
+            out,
+            out_len,
+        )
+    })
 }
 
 /// `pem`: unencrypted PKCS#8 `PRIVATE KEY` and `CERTIFICATE` blocks.
@@ -1491,15 +1588,17 @@ pub unsafe extern "C" fn scomm_prims_pkcs12_create(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    prim_out(
-        prims::pkcs12_create(
-            read_slice(pem, pem_len),
-            read_slice(passphrase, passphrase_len),
-            iterations,
-        ),
-        out,
-        out_len,
-    )
+    guarded(-1, || {
+        prim_out(
+            prims::pkcs12_create(
+                read_slice(pem, pem_len),
+                read_slice(passphrase, passphrase_len),
+                iterations,
+            ),
+            out,
+            out_len,
+        )
+    })
 }
 
 #[no_mangle]
@@ -1511,14 +1610,16 @@ pub unsafe extern "C" fn scomm_prims_pkcs8_decrypt(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    prim_out(
-        prims::pkcs8_decrypt(
-            read_slice(encrypted, encrypted_len),
-            read_slice(passphrase, passphrase_len),
-        ),
-        out,
-        out_len,
-    )
+    guarded(-1, || {
+        prim_out(
+            prims::pkcs8_decrypt(
+                read_slice(encrypted, encrypted_len),
+                read_slice(passphrase, passphrase_len),
+            ),
+            out,
+            out_len,
+        )
+    })
 }
 
 #[no_mangle]
@@ -1530,12 +1631,14 @@ pub unsafe extern "C" fn scomm_prims_csr_create(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let subject = String::from_utf8_lossy(read_slice(subject, subject_len)).into_owned();
-    prim_out(
-        prims::csr_create(read_slice(pkcs8, pkcs8_len), &subject),
-        out,
-        out_len,
-    )
+    guarded(-1, || {
+        let subject = String::from_utf8_lossy(read_slice(subject, subject_len)).into_owned();
+        prim_out(
+            prims::csr_create(read_slice(pkcs8, pkcs8_len), &subject),
+            out,
+            out_len,
+        )
+    })
 }
 
 #[no_mangle]
@@ -1545,15 +1648,62 @@ pub unsafe extern "C" fn scomm_prims_pkcs8_public_spki(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    prim_out(
-        prims::pkcs8_public_spki(read_slice(pkcs8, pkcs8_len)),
-        out,
-        out_len,
-    )
+    guarded(-1, || {
+        prim_out(
+            prims::pkcs8_public_spki(read_slice(pkcs8, pkcs8_len)),
+            out,
+            out_len,
+        )
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    /// Audit 2026-12-08 O8: prims exports return an error instead of
+    /// aborting the process on a panic, an oversized request or a null
+    /// output pointer.
+    #[test]
+    fn prims_exports_fail_without_aborting() {
+        use super::*;
+        let mut out: *mut u8 = ptr::null_mut();
+        let mut out_len: usize = 0;
+        let random = unsafe {
+            scomm_prims_random(prims::MAX_RANDOM_LEN + 1, &mut out, &mut out_len)
+        };
+        assert_eq!(random, -1);
+
+        let data = b"abc";
+        let null_out = unsafe {
+            scomm_prims_sha256(data.as_ptr(), data.len(), ptr::null_mut(), ptr::null_mut())
+        };
+        assert_eq!(null_out, -1);
+
+        let encrypted = b"not a pkcs8 structure";
+        let passphrase = b"pass\0word";
+        let nul = unsafe {
+            scomm_prims_pkcs8_decrypt(
+                encrypted.as_ptr(),
+                encrypted.len(),
+                passphrase.as_ptr(),
+                passphrase.len(),
+                &mut out,
+                &mut out_len,
+            )
+        };
+        assert_eq!(nul, -1);
+    }
+
+    #[test]
+    fn recipient_count_is_capped() {
+        use super::*;
+        let mut huge = u32::MAX.to_be_bytes().to_vec();
+        huge.extend_from_slice(&[0, 0, 0, 0]);
+        assert!(parse_recipients(&huge).is_err());
+        let mut over = ((MAX_RECIPIENTS + 1) as u32).to_be_bytes().to_vec();
+        over.extend_from_slice(&[0, 0, 0, 0]);
+        assert!(parse_recipients(&over).is_err());
+    }
+
     #[test]
     fn nist_profiles_cross_the_c_abi_and_reject_unknown_profiles() {
         use super::*;

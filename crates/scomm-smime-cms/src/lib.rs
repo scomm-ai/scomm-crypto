@@ -33,7 +33,7 @@ use scomm_smime_core::*;
 use bundle::KeyBundle;
 use cert::{ed25519_sign_entry, fingerprint_of, parse_email, x25519_encrypt_entry_for};
 use cms_envelop::{
-    decrypt_with_bundle, inspect_cms, pem_pkcs7, rsa_oaep_decrypt_raw, sign_pss_raw,
+    decrypt_with_bundle, inspect_cms, pem_pkcs7, rsa_oaep_decrypt_pop, sign_pss_raw,
     verify_detached, verify_signature,
 };
 use legacy_writer::{encrypt_to_entries, sign_ed25519, sign_mldsa, sign_pss};
@@ -425,6 +425,6 @@ impl SmimeProvider for CmsSmime {
             .encryption_entries()
             .find(|e| e.alg.contains("rsa"))
             .ok_or(SmimeError::NoSuitableEncryptionKey)?;
-        rsa_oaep_decrypt_raw(ciphertext, entry)
+        rsa_oaep_decrypt_pop(ciphertext, entry)
     }
 }

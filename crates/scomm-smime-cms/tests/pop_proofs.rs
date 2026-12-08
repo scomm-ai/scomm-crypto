@@ -142,6 +142,49 @@ fn rsa_pkcs1_signs_for_an_imported_certificate() {
     assert!(verifier.verify(&sig).unwrap());
 }
 
+/// Audit 2026-12-08 S4: an RSA decrypt challenge opens only under the proof
+/// OAEP label, so a mail content key (empty label) sent as a "challenge"
+/// returns nothing.
+#[test]
+fn rsa_challenge_decrypts_only_under_the_proof_label() {
+    use openssl::encrypt::Encrypter;
+    let rsa = Rsa::generate(2048).unwrap();
+    let pkey = PKey::from_rsa(rsa).unwrap();
+    let b64 = |b: &[u8]| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b);
+    let secret = serde_json::to_vec(&json!({
+        "v": 1,
+        "entries": [{
+            "alg": ALG_RSA_OAEP,
+            "purpose": "encryption",
+            "spki_b64": b64(&pkey.public_key_to_der().unwrap()),
+            "pkcs8_b64": b64(&pkey.private_key_to_pkcs8().unwrap()),
+        }],
+    }))
+    .unwrap();
+    let encrypt = |label: Option<&[u8]>, data: &[u8]| {
+        let mut enc = Encrypter::new(&pkey).unwrap();
+        enc.set_rsa_padding(Padding::PKCS1_OAEP).unwrap();
+        enc.set_rsa_oaep_md(MessageDigest::sha256()).unwrap();
+        enc.set_rsa_mgf1_md(MessageDigest::sha256()).unwrap();
+        if let Some(label) = label {
+            enc.set_rsa_oaep_label(label).unwrap();
+        }
+        let mut out = vec![0u8; enc.encrypt_len(data).unwrap()];
+        let n = enc.encrypt(data, &mut out).unwrap();
+        out.truncate(n);
+        out
+    };
+    let engine = CmsSmime::new();
+    let nonce = [5u8; 32];
+    let challenge = encrypt(Some(b"SComm/Pubkey/1/decrypt_pop"), &nonce);
+    assert_eq!(
+        engine.pop_rsa_decrypt(&challenge, &secret, None).unwrap(),
+        nonce
+    );
+    let content_key = encrypt(None, &[9u8; 32]);
+    assert!(engine.pop_rsa_decrypt(&content_key, &secret, None).is_err());
+}
+
 #[test]
 fn an_unknown_entry_is_refused() {
     let key = generate(KeyProfile::ClassicalP256);

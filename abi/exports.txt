@@ -80,7 +80,7 @@ scomm_smime_max_plaintext_len
 scomm_smime_ocsp_request_v1
 scomm_smime_pop_ecdh_shared
 scomm_smime_pop_hybrid_shared
-scomm_smime_pop_rsa_decrypt
+scomm_smime_pop_rsa_decrypt_v2
 scomm_smime_pop_sign_classical
 scomm_smime_pop_sign_mldsa
 scomm_smime_pop_sign_raw

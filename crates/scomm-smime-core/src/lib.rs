@@ -33,4 +33,4 @@ pub use types::*;
 /// details, `issuer_cert_pem` in the verdict and certificate check),
 /// `scomm_smime_add_revocation_v1`, `scomm_smime_ocsp_request_v1`, and
 /// `ocsp_urls`/`crl_urls` in certificate details.
-pub const ABI_VERSION: u32 = 13;
+pub const ABI_VERSION: u32 = 14;

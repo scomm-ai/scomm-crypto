@@ -397,6 +397,37 @@ fn decrypts_compressed_messages() {
     }
 }
 
+/// Audit 2026-12-08 O3: content that was never encrypted is not returned as
+/// decrypted, whether it is a bare literal packet or compressed data.
+#[test]
+fn refuses_content_that_was_never_encrypted() {
+    let key = gen("Alice <alice@example.com>");
+    let mut literal_only = Vec::new();
+    {
+        let message = Message::new(&mut literal_only);
+        let mut literal = LiteralWriter::new(message).build().unwrap();
+        literal.write_all(b"looks decrypted").unwrap();
+        literal.finalize().unwrap();
+    }
+    let mut compressed_only = Vec::new();
+    {
+        let message = Message::new(&mut compressed_only);
+        let message = Compressor::new(message)
+            .algo(CompressionAlgorithm::Zlib)
+            .build()
+            .unwrap();
+        let mut literal = LiteralWriter::new(message).build().unwrap();
+        literal.write_all(b"looks decrypted").unwrap();
+        literal.finalize().unwrap();
+    }
+    for message in [&literal_only, &compressed_only] {
+        assert!(matches!(
+            pgp().decrypt(message, &key.secret, None),
+            Err(OpenPgpError::DecryptionFailed)
+        ));
+    }
+}
+
 fn names_of(key: &[u8]) -> (String, Vec<String>) {
     let info = pgp().inspect_key(key).expect("inspect");
     let mut subs: Vec<String> = info.subkeys.iter().map(|s| s.algorithm.clone()).collect();

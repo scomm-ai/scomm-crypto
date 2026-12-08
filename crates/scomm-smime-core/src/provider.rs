@@ -132,10 +132,10 @@ pub trait SmimeProvider: Send + Sync {
         Err(SmimeError::UnsupportedAlgorithm("artifact PoP ECDH".into()))
     }
 
-    /// Raw RSA-OAEP-SHA256 decrypt of [ciphertext] — no CMS EnvelopedData
-    /// parsing, unlike [Self::decrypt]. Matches what a pubkey-server
-    /// `smime-rsa-oaep-sha256` decrypt challenge sends (a small wrapped
-    /// nonce, not a full CMS message).
+    /// RSA-OAEP-SHA256 decrypt of a pubkey-server `smime-rsa-oaep-sha256`
+    /// decrypt challenge (a small wrapped nonce, not a CMS message), under
+    /// the fixed OAEP label `SComm/Pubkey/1/decrypt_pop`. Ciphertext made
+    /// for mail (empty label) does not decrypt here (ABI 14).
     fn pop_rsa_decrypt(
         &self,
         ciphertext: &[u8],

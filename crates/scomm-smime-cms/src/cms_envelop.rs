@@ -260,6 +260,14 @@ pub fn verify_signature(
 }
 
 pub(crate) fn oaep_decrypt(sk: &PKey<Private>, ciphertext: &[u8]) -> Result<Vec<u8>> {
+    oaep_decrypt_labelled(sk, ciphertext, None)
+}
+
+fn oaep_decrypt_labelled(
+    sk: &PKey<Private>,
+    ciphertext: &[u8],
+    label: Option<&[u8]>,
+) -> Result<Vec<u8>> {
     let internal = |e: openssl::error::ErrorStack| SmimeError::Internal(e.to_string());
     let mut dec = Decrypter::new(sk).map_err(internal)?;
     dec.set_rsa_padding(Padding::PKCS1_OAEP).map_err(internal)?;
@@ -267,6 +275,9 @@ pub(crate) fn oaep_decrypt(sk: &PKey<Private>, ciphertext: &[u8]) -> Result<Vec<
         .map_err(internal)?;
     dec.set_rsa_mgf1_md(MessageDigest::sha256())
         .map_err(internal)?;
+    if let Some(label) = label {
+        dec.set_rsa_oaep_label(label).map_err(internal)?;
+    }
     let mut out = vec![0u8; dec.decrypt_len(ciphertext).map_err(internal)?];
     let n = dec
         .decrypt(ciphertext, &mut out)
@@ -308,16 +319,21 @@ pub fn sign_pss_raw(data: &[u8], entry: &KeyEntry) -> Result<Vec<u8>> {
         .map_err(|_| SmimeError::Internal("rsa-pss".into()))
 }
 
-/// Raw RSA-OAEP-SHA256 decrypt of [ciphertext], with no CMS parsing. For
-/// artifact proof-of-possession, where the server sends a small
-/// directly-RSA-encrypted nonce, not a full CMS message.
-pub fn rsa_oaep_decrypt_raw(ciphertext: &[u8], entry: &KeyEntry) -> Result<Vec<u8>> {
+/// OAEP label of the key directory's RSA decrypt challenges. S/MIME key
+/// transport uses an empty label, so a mail content key never decrypts
+/// under this one: answering a challenge cannot open mail (audit S4).
+pub const POP_OAEP_LABEL: &[u8] = b"SComm/Pubkey/1/decrypt_pop";
+
+/// RSA-OAEP-SHA256 decrypt of a key directory proof-of-possession
+/// challenge, always under [POP_OAEP_LABEL]. There is deliberately no
+/// unlabelled raw RSA decrypt.
+pub fn rsa_oaep_decrypt_pop(ciphertext: &[u8], entry: &KeyEntry) -> Result<Vec<u8>> {
     let pkcs8 = entry
         .pkcs8_b64
         .as_ref()
         .ok_or(SmimeError::NoSuitableEncryptionKey)?;
     let sk = rsa_from_pkcs8(pkcs8.as_bytes())?;
-    oaep_decrypt(&sk, ciphertext)
+    oaep_decrypt_labelled(&sk, ciphertext, Some(POP_OAEP_LABEL))
 }
 
 /// Raw signature over [data] with [entry], for a directory artifact's

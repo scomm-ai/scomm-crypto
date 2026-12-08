@@ -7,7 +7,10 @@ existing headers.
 
 Since then: OpenPGP ABI 8 adds `scomm_openpgp_pop_sign_raw` and
 `scomm_openpgp_pop_ecdh_shared` (directory proofs for NIST P-curve keys).
-`scomm_prims_pkcs12_create` writes S/MIME keys and certificates as PKCS#12.
+`scomm_prims_pkcs12_create` writes S/MIME keys and certificates as PKCS#12. S/MIME ABI 14 replaces `scomm_smime_pop_rsa_decrypt` with
+`scomm_smime_pop_rsa_decrypt_v2`, which decrypts key directory RSA
+challenges only under the OAEP label `SComm/Pubkey/1/decrypt_pop`, so it
+cannot open a mail content key (audit 2026-12-08 S4).
 
 | File | Source | Content |
 |---|---|---|

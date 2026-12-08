@@ -661,7 +661,13 @@ pub fn pkcs12_create(pem: &[u8], passphrase: &[u8], iterations: u32) -> Result<V
     }
 }
 
+/// Largest buffer [random] fills in one call.
+pub const MAX_RANDOM_LEN: usize = 1 << 20;
+
 pub fn random(n: usize) -> Result<Vec<u8>, String> {
+    if n > MAX_RANDOM_LEN {
+        return Err(format!("random length above {MAX_RANDOM_LEN} bytes"));
+    }
     let mut buf = vec![0u8; n];
     rand_bytes(&mut buf).map_err(|e| e.to_string())?;
     Ok(buf)

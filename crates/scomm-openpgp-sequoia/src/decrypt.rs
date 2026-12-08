@@ -216,7 +216,10 @@ pub fn decrypt(
         })?;
     let plaintext = read_limited(&mut decryptor, MAX_PLAINTEXT_BYTES)?;
     let helper = decryptor.into_helper();
-    if helper.recipient_key_id.is_none() && plaintext.is_empty() {
+    // No session key was decrypted: the message was never encrypted (a bare
+    // literal or compressed packet). Returning it would show unencrypted
+    // content as decrypted mail (audit 2026-12-08 O3).
+    if helper.recipient_key_id.is_none() {
         return Err(OpenPgpError::DecryptionFailed);
     }
     Ok(DecryptOutcome {
