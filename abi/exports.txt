@@ -39,6 +39,7 @@ scomm_prims_mldsa65_sign
 scomm_prims_msk_sign
 scomm_prims_pbkdf2
 scomm_prims_pbkdf2_hmac_sha256
+scomm_prims_pkcs12_create
 scomm_prims_pkcs8_decrypt
 scomm_prims_pkcs8_encrypt
 scomm_prims_pkcs8_public_spki

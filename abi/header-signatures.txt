@@ -27,6 +27,7 @@ i32 scomm_prims_ec_p256_from_scalar(u8 c*, usize, u8 * *, usize *, u8 * *, usize
 i32 scomm_prims_ecdsa_verify(i32, u8 c*, usize, u8 c*, usize, u8 c*, usize, i32)
 i32 scomm_prims_hmac(i32, u8 c*, usize, u8 c*, usize, u8 * *, usize *)
 i32 scomm_prims_pbkdf2(i32, u8 c*, usize, u8 c*, usize, usize, usize, u8 * *, usize *)
+i32 scomm_prims_pkcs12_create(u8 c*, usize, u8 c*, usize, u32, u8 * *, usize *)
 i32 scomm_prims_pkcs8_decrypt(u8 c*, usize, u8 c*, usize, u8 * *, usize *)
 i32 scomm_prims_pkcs8_encrypt(u8 c*, usize, u8 c*, usize, u32, u8 * *, usize *)
 i32 scomm_prims_pkcs8_public_spki(u8 c*, usize, u8 * *, usize *)
