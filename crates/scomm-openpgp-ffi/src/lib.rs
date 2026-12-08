@@ -1480,6 +1480,28 @@ pub unsafe extern "C" fn scomm_prims_pkcs8_encrypt(
     )
 }
 
+/// `pem`: unencrypted PKCS#8 `PRIVATE KEY` and `CERTIFICATE` blocks.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_prims_pkcs12_create(
+    pem: *const u8,
+    pem_len: usize,
+    passphrase: *const u8,
+    passphrase_len: usize,
+    iterations: u32,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    prim_out(
+        prims::pkcs12_create(
+            read_slice(pem, pem_len),
+            read_slice(passphrase, passphrase_len),
+            iterations,
+        ),
+        out,
+        out_len,
+    )
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn scomm_prims_pkcs8_decrypt(
     encrypted: *const u8,

@@ -141,6 +141,10 @@ int32_t scomm_prims_pkey_sign(int32_t scheme,
 int32_t scomm_prims_pkcs8_encrypt(const uint8_t *pkcs8, size_t pkcs8_len,
     const uint8_t *passphrase, size_t passphrase_len, uint32_t iterations,
     uint8_t **out, size_t *out_len);
+/* pem: unencrypted PKCS#8 PRIVATE KEY and CERTIFICATE blocks -> PKCS#12 DER. */
+int32_t scomm_prims_pkcs12_create(const uint8_t *pem, size_t pem_len,
+    const uint8_t *passphrase, size_t passphrase_len, uint32_t iterations,
+    uint8_t **out, size_t *out_len);
 int32_t scomm_prims_pkcs8_decrypt(const uint8_t *encrypted, size_t encrypted_len,
     const uint8_t *passphrase, size_t passphrase_len, uint8_t **out, size_t *out_len);
 int32_t scomm_prims_pkcs8_public_spki(const uint8_t *pkcs8, size_t pkcs8_len,

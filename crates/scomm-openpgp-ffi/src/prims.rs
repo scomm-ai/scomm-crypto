@@ -466,6 +466,201 @@ pub fn csr_create(pkcs8: &[u8], subject: &str) -> Result<Vec<u8>, String> {
     req.build().to_der().map_err(|e| e.to_string())
 }
 
+// PKCS#12 bag builders present in the linked libcrypto but not bound by
+// openssl-sys (it binds only the one-key PKCS12_create).
+extern "C" {
+    fn PKCS12_add_cert(
+        bags: *mut *mut openssl_sys::OPENSSL_STACK,
+        cert: *mut openssl_sys::X509,
+    ) -> *mut std::ffi::c_void;
+    fn PKCS12_add_key_ex(
+        bags: *mut *mut openssl_sys::OPENSSL_STACK,
+        key: *mut openssl_sys::EVP_PKEY,
+        key_usage: std::ffi::c_int,
+        iter: std::ffi::c_int,
+        key_nid: std::ffi::c_int,
+        pass: *const std::ffi::c_char,
+        libctx: *mut std::ffi::c_void,
+        propq: *const std::ffi::c_char,
+    ) -> *mut std::ffi::c_void;
+    fn PKCS12_add_localkeyid(
+        bag: *mut std::ffi::c_void,
+        name: *const u8,
+        namelen: std::ffi::c_int,
+    ) -> std::ffi::c_int;
+    fn PKCS12_add_safe_ex(
+        safes: *mut *mut openssl_sys::OPENSSL_STACK,
+        bags: *mut openssl_sys::OPENSSL_STACK,
+        safe_nid: std::ffi::c_int,
+        iter: std::ffi::c_int,
+        pass: *const std::ffi::c_char,
+        libctx: *mut std::ffi::c_void,
+        propq: *const std::ffi::c_char,
+    ) -> std::ffi::c_int;
+    fn PKCS12_add_safes_ex(
+        safes: *mut openssl_sys::OPENSSL_STACK,
+        p7_nid: std::ffi::c_int,
+        libctx: *mut std::ffi::c_void,
+        propq: *const std::ffi::c_char,
+    ) -> *mut openssl_sys::PKCS12;
+    fn PKCS12_SAFEBAG_free(bag: *mut std::ffi::c_void);
+}
+
+/// A password-protected PKCS#12 file (`.p12`) from PEM holding unencrypted
+/// PKCS#8 `PRIVATE KEY` blocks and `CERTIFICATE` blocks. Each key goes in
+/// with the certificate holding its public key (one localKeyID per pair);
+/// other certificates go in as the chain. Keys and certificates are
+/// encrypted with PBES2 (PBKDF2-HMAC-SHA256, AES-256-CBC) and the file has a
+/// SHA-256 MAC, all with [iterations]: the form Thunderbird, Outlook /
+/// Windows and OpenSSL 3 import. Several keys are allowed (an S/MIME
+/// identity has a signing and an encryption key).
+pub fn pkcs12_create(pem: &[u8], passphrase: &[u8], iterations: u32) -> Result<Vec<u8>, String> {
+    use foreign_types::ForeignTypeRef;
+    use openssl::x509::X509;
+    use openssl_sys as ffi;
+    use std::ffi::{c_int, c_void, CString};
+    init();
+    let iter = c_int::try_from(iterations)
+        .ok()
+        .filter(|i| *i > 0)
+        .ok_or("iterations")?;
+    // PKCS#12 passwords are C strings (BMPString on the wire): no NUL inside.
+    let pass = CString::new(passphrase).map_err(|_| "passphrase")?;
+    let passlen = c_int::try_from(passphrase.len()).map_err(|_| "passphrase")?;
+    let text = std::str::from_utf8(pem).map_err(|_| "not PEM text")?;
+    let mut keys = Vec::new();
+    const BEGIN: &str = "-----BEGIN PRIVATE KEY-----";
+    const END: &str = "-----END PRIVATE KEY-----";
+    let mut rest = text;
+    while let Some(start) = rest.find(BEGIN) {
+        let end = rest[start..].find(END).ok_or("PRIVATE KEY block")? + start + END.len();
+        keys.push(
+            PKey::private_key_from_pem(rest[start..end].as_bytes()).map_err(|e| e.to_string())?,
+        );
+        rest = &rest[end..];
+    }
+    let certs = if text.contains("-----BEGIN CERTIFICATE-----") {
+        X509::stack_from_pem(pem).map_err(|e| e.to_string())?
+    } else {
+        Vec::new()
+    };
+    if keys.is_empty() {
+        return Err("no private key".into());
+    }
+    let mut paired = vec![false; certs.len()];
+    let mut pairs = Vec::new();
+    for key in &keys {
+        let i = certs
+            .iter()
+            .position(|c| c.public_key().map(|p| p.public_eq(key)).unwrap_or(false))
+            .ok_or("a key without its certificate")?;
+        paired[i] = true;
+        let id = certs[i]
+            .digest(MessageDigest::sha1())
+            .map_err(|e| e.to_string())?;
+        pairs.push((key, &certs[i], id));
+    }
+    let failed = |what: &str| {
+        let _ = openssl::error::ErrorStack::get();
+        what.to_string()
+    };
+    unsafe {
+        let free_bag: unsafe extern "C" fn(*mut c_void) = PKCS12_SAFEBAG_free;
+        let free_p7: unsafe extern "C" fn(*mut c_void) =
+            std::mem::transmute(ffi::PKCS7_free as unsafe extern "C" fn(*mut ffi::PKCS7));
+        let mut cert_bags: *mut ffi::OPENSSL_STACK = std::ptr::null_mut();
+        let mut key_bags: *mut ffi::OPENSSL_STACK = std::ptr::null_mut();
+        let mut safes: *mut ffi::OPENSSL_STACK = std::ptr::null_mut();
+        let cleanup =
+            |c: *mut ffi::OPENSSL_STACK, k: *mut ffi::OPENSSL_STACK, s: *mut ffi::OPENSSL_STACK| {
+                ffi::OPENSSL_sk_pop_free(c, Some(free_bag));
+                ffi::OPENSSL_sk_pop_free(k, Some(free_bag));
+                ffi::OPENSSL_sk_pop_free(s, Some(free_p7));
+            };
+        let id_len = |id: &[u8]| id.len() as c_int;
+        for (key, cert, id) in &pairs {
+            let bag = PKCS12_add_cert(&mut cert_bags, cert.as_ptr());
+            if bag.is_null() || PKCS12_add_localkeyid(bag, id.as_ptr(), id_len(id)) != 1 {
+                cleanup(cert_bags, key_bags, safes);
+                return Err(failed("PKCS#12 certificate bag"));
+            }
+            let bag = PKCS12_add_key_ex(
+                &mut key_bags,
+                key.as_ptr(),
+                0,
+                iter,
+                ffi::NID_aes_256_cbc,
+                pass.as_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            if bag.is_null() || PKCS12_add_localkeyid(bag, id.as_ptr(), id_len(id)) != 1 {
+                cleanup(cert_bags, key_bags, safes);
+                return Err(failed("PKCS#12 key bag"));
+            }
+        }
+        for (cert, _) in certs.iter().zip(&paired).filter(|(_, p)| !**p) {
+            if PKCS12_add_cert(&mut cert_bags, cert.as_ptr()).is_null() {
+                cleanup(cert_bags, key_bags, safes);
+                return Err(failed("PKCS#12 chain bag"));
+            }
+        }
+        let ok = PKCS12_add_safe_ex(
+            &mut safes,
+            cert_bags,
+            ffi::NID_aes_256_cbc,
+            iter,
+            pass.as_ptr(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        ) == 1
+            && PKCS12_add_safe_ex(
+                &mut safes,
+                key_bags,
+                -1, // key bags are already shrouded: plain data safe
+                0,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            ) == 1;
+        if !ok {
+            cleanup(cert_bags, key_bags, safes);
+            return Err(failed("PKCS#12 safes"));
+        }
+        let p12 = PKCS12_add_safes_ex(safes, 0, std::ptr::null_mut(), std::ptr::null());
+        cleanup(cert_bags, key_bags, safes);
+        if p12.is_null() {
+            return Err(failed("PKCS#12"));
+        }
+        let mac = ffi::PKCS12_set_mac(
+            p12,
+            pass.as_ptr(),
+            passlen,
+            std::ptr::null_mut(),
+            0,
+            iter,
+            ffi::EVP_sha256(),
+        );
+        let len = if mac == 1 {
+            ffi::i2d_PKCS12(p12, std::ptr::null_mut())
+        } else {
+            0
+        };
+        let mut out = vec![0u8; len.max(0) as usize];
+        let mut w = out.as_mut_ptr();
+        let written = if len > 0 {
+            ffi::i2d_PKCS12(p12, &mut w)
+        } else {
+            0
+        };
+        ffi::PKCS12_free(p12);
+        if len <= 0 || written != len {
+            return Err(failed("PKCS#12 DER"));
+        }
+        Ok(out)
+    }
+}
+
 pub fn random(n: usize) -> Result<Vec<u8>, String> {
     let mut buf = vec![0u8; n];
     rand_bytes(&mut buf).map_err(|e| e.to_string())?;
@@ -1000,6 +1195,73 @@ mod tests {
         let read = PKey::private_key_from_der(&std::fs::read(&out).unwrap()).unwrap();
         assert_eq!(read.private_key_to_pkcs8().unwrap(), pkcs8);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pkcs12_two_keys_with_their_certs_and_a_chain() {
+        use openssl::pkcs12::Pkcs12;
+        use openssl::x509::X509;
+        let leaf = |cn: &str| {
+            let (pkcs8, _) = pkey_generate(1).unwrap();
+            let key = PKey::private_key_from_der(&pkcs8).unwrap();
+            let mut name = X509NameBuilder::new().unwrap();
+            name.append_entry_by_nid(Nid::COMMONNAME, cn).unwrap();
+            let name = name.build();
+            let mut b = X509::builder().unwrap();
+            b.set_version(2).unwrap();
+            b.set_subject_name(&name).unwrap();
+            b.set_issuer_name(&name).unwrap();
+            b.set_pubkey(&key).unwrap();
+            let now = openssl::asn1::Asn1Time::days_from_now(0).unwrap();
+            let later = openssl::asn1::Asn1Time::days_from_now(30).unwrap();
+            b.set_not_before(&now).unwrap();
+            b.set_not_after(&later).unwrap();
+            b.sign(&key, MessageDigest::sha256()).unwrap();
+            (key, b.build())
+        };
+        let (sign_key, sign_cert) = leaf("sign");
+        let (enc_key, enc_cert) = leaf("enc");
+        let (_, chain) = leaf("ca");
+        let mut pem = Vec::new();
+        for k in [&sign_key, &enc_key] {
+            pem.extend(k.private_key_to_pem_pkcs8().unwrap());
+        }
+        for c in [&sign_cert, &enc_cert, &chain] {
+            pem.extend(c.to_pem().unwrap());
+        }
+
+        let der = pkcs12_create(&pem, b"pass word", 2048).unwrap();
+        let parsed = Pkcs12::from_der(&der).unwrap().parse2("pass word").unwrap();
+        let (key, cert) = (parsed.pkey.unwrap(), parsed.cert.unwrap());
+        assert!(cert.public_key().unwrap().public_eq(&key));
+        assert_eq!(parsed.ca.unwrap().len(), 2);
+        assert!(Pkcs12::from_der(&der).unwrap().parse2("wrong").is_err());
+
+        // `openssl pkcs12` sees both keys and all three certificates.
+        let bin = std::env::var("SCOMM_OPENSSL_CLI").unwrap_or_else(|_| "openssl".into());
+        let path = std::env::temp_dir().join(format!("scomm-p12-{}.p12", std::process::id()));
+        std::fs::write(&path, &der).unwrap();
+        match std::process::Command::new(&bin)
+            .args(["pkcs12", "-nodes", "-passin", "pass:pass word", "-in"])
+            .arg(&path)
+            .output()
+        {
+            Ok(r) => {
+                assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+                let text = String::from_utf8_lossy(&r.stdout);
+                assert_eq!(text.matches("BEGIN PRIVATE KEY").count(), 2);
+                assert_eq!(text.matches("BEGIN CERTIFICATE").count(), 3);
+            }
+            Err(_) => println!("skipped CLI check: {bin} not usable here"),
+        }
+        let _ = std::fs::remove_file(&path);
+
+        let (lone, _) = leaf("lone");
+        let mut no_cert = lone.private_key_to_pem_pkcs8().unwrap();
+        no_cert.extend(sign_cert.to_pem().unwrap());
+        assert!(pkcs12_create(&no_cert, b"p", 2048).is_err());
+        assert!(pkcs12_create(&sign_cert.to_pem().unwrap(), b"p", 2048).is_err());
+        assert!(pkcs12_create(&pem, b"p", 0).is_err());
     }
 
     #[test]

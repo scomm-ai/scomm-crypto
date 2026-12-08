@@ -345,6 +345,11 @@ fn read_pkcs12(der: &[u8], password: &str, out: &mut Collected) -> Result<()> {
     if let Some(key) = parsed.pkey {
         out.add_key(key);
     }
+    // PKCS12_parse returns only the first key; an S/MIME identity often has
+    // two (signing and encryption). The password and MAC are checked above.
+    for key in pkcs12_other_keys(&p12, password) {
+        out.add_key(key);
+    }
     if let Some(cert) = parsed.cert {
         out.add_cert(cert)?;
     }
@@ -352,6 +357,78 @@ fn read_pkcs12(der: &[u8], password: &str, out: &mut Collected) -> Result<()> {
         out.add_cert(cert)?;
     }
     Ok(())
+}
+
+// PKCS#12 bag readers present in the linked libcrypto, not bound by openssl-sys.
+extern "C" {
+    fn PKCS12_unpack_authsafes(p12: *const openssl_sys::PKCS12) -> *mut openssl_sys::OPENSSL_STACK;
+    fn PKCS12_unpack_p7data(p7: *mut openssl_sys::PKCS7) -> *mut openssl_sys::OPENSSL_STACK;
+    fn PKCS12_unpack_p7encdata(
+        p7: *mut openssl_sys::PKCS7,
+        pass: *const std::os::raw::c_char,
+        passlen: c_int,
+    ) -> *mut openssl_sys::OPENSSL_STACK;
+    fn PKCS12_SAFEBAG_get_nid(bag: *const std::ffi::c_void) -> c_int;
+    fn PKCS12_SAFEBAG_get0_p8inf(
+        bag: *const std::ffi::c_void,
+    ) -> *const openssl_sys::PKCS8_PRIV_KEY_INFO;
+    fn PKCS12_decrypt_skey_ex(
+        bag: *const std::ffi::c_void,
+        pass: *const std::os::raw::c_char,
+        passlen: c_int,
+        libctx: *mut std::ffi::c_void,
+        propq: *const std::os::raw::c_char,
+    ) -> *mut openssl_sys::PKCS8_PRIV_KEY_INFO;
+    fn PKCS12_SAFEBAG_free(bag: *mut std::ffi::c_void);
+}
+
+/// Every private key in a PKCS#12 whose password was already accepted.
+/// Unreadable bags are skipped: the first key is already in from parse2.
+fn pkcs12_other_keys(p12: &Pkcs12, password: &str) -> Vec<PKey<Private>> {
+    use openssl_sys as ffi;
+    let Ok(pass) = std::ffi::CString::new(password) else {
+        return Vec::new();
+    };
+    let passlen = pass.as_bytes().len() as c_int;
+    let mut keys = Vec::new();
+    unsafe {
+        let free_bag: unsafe extern "C" fn(*mut std::ffi::c_void) = PKCS12_SAFEBAG_free;
+        let free_p7: unsafe extern "C" fn(*mut std::ffi::c_void) =
+            std::mem::transmute(ffi::PKCS7_free as unsafe extern "C" fn(*mut ffi::PKCS7));
+        let safes = PKCS12_unpack_authsafes(p12.as_ptr());
+        for i in 0..ffi::OPENSSL_sk_num(safes).max(0) {
+            let p7 = ffi::OPENSSL_sk_value(safes, i) as *mut ffi::PKCS7;
+            let mut bags = PKCS12_unpack_p7data(p7);
+            if bags.is_null() {
+                bags = PKCS12_unpack_p7encdata(p7, pass.as_ptr(), passlen);
+            }
+            for j in 0..ffi::OPENSSL_sk_num(bags).max(0) {
+                let bag = ffi::OPENSSL_sk_value(bags, j);
+                let p8 = match PKCS12_SAFEBAG_get_nid(bag) {
+                    ffi::NID_pkcs8ShroudedKeyBag => {
+                        PKCS12_decrypt_skey_ex(bag, pass.as_ptr(), passlen, std::ptr::null_mut(), std::ptr::null())
+                    }
+                    ffi::NID_keyBag => PKCS12_SAFEBAG_get0_p8inf(bag) as *mut _,
+                    _ => continue,
+                };
+                if p8.is_null() {
+                    continue;
+                }
+                let pkey = ffi::EVP_PKCS82PKEY(p8);
+                if PKCS12_SAFEBAG_get_nid(bag) == ffi::NID_pkcs8ShroudedKeyBag {
+                    ffi::PKCS8_PRIV_KEY_INFO_free(p8);
+                }
+                if !pkey.is_null() {
+                    keys.push(PKey::from_ptr(pkey));
+                }
+            }
+            ffi::OPENSSL_sk_pop_free(bags, Some(free_bag));
+        }
+        ffi::OPENSSL_sk_pop_free(safes, Some(free_p7));
+    }
+    // Non-data safes leave an error behind from the first unpack attempt.
+    let _ = ErrorStack::get();
+    keys
 }
 
 fn encrypted_pkcs8(der: &[u8], password: &str) -> Result<PKey<Private>> {

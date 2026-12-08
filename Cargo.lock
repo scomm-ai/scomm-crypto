@@ -1050,6 +1050,7 @@ version = "0.1.0"
 name = "scomm-openpgp-ffi"
 version = "0.1.0"
 dependencies = [
+ "foreign-types",
  "openssl",
  "openssl-sys",
  "ossl",

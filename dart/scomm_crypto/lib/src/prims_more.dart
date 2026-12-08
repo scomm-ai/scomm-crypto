@@ -290,6 +290,34 @@ Uint8List nativePkcs8Encrypt(
       );
     });
 
+/// A password-protected PKCS#12 (`.p12`) from [pem]: unencrypted PKCS#8
+/// `PRIVATE KEY` blocks, each with its `CERTIFICATE`, plus any chain.
+/// Throws [StateError] for a key without its certificate, and
+/// [ArgumentError] on an older library without the export.
+Uint8List nativePkcs12Create(
+  String pem,
+  List<int> passphrase, {
+  required int iterations,
+}) =>
+    _out('scomm_prims_pkcs12_create', (arena, out, outLen) {
+      final k = _bytes(arena, utf8.encode(pem));
+      final p = _bytes(arena, passphrase);
+      return _lib.lookupFunction<
+          Int32 Function(Pointer<Uint8>, Size, Pointer<Uint8>, Size, Uint32,
+              Pointer<Pointer<Uint8>>, Pointer<Size>),
+          int Function(Pointer<Uint8>, int, Pointer<Uint8>, int, int,
+              Pointer<Pointer<Uint8>>,
+              Pointer<Size>)>('scomm_prims_pkcs12_create')(
+        k.$1,
+        k.$2,
+        p.$1,
+        p.$2,
+        iterations,
+        out,
+        outLen,
+      );
+    });
+
 /// Throws [StateError] for a wrong passphrase or an unreadable key.
 Uint8List nativePkcs8Decrypt(List<int> encryptedDer, List<int> passphrase) =>
     _out('scomm_prims_pkcs8_decrypt', (arena, out, outLen) {
