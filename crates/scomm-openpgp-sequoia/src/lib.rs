@@ -24,7 +24,7 @@ mod decrypt;
 mod export;
 pub use export::export_secret;
 mod inspect;
-pub use decrypt::{decrypt, verify_detached_with_details};
+pub use decrypt::{decrypt, verify_detached_with_details, DecryptOutcome};
 pub use inspect::{inspect_public_envelope, PublicEnvelope, PublicPacket};
 mod policy;
 mod pop;

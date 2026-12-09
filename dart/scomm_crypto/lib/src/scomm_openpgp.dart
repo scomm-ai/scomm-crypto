@@ -31,6 +31,34 @@ typedef _DetailsDecryptD = int Function(
   ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
   ffi.Pointer<ffi.Size>,
 );
+typedef _DecryptSplitN = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _DecryptSplitD = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
 typedef _ExportSecretN = ffi.Int32 Function(
   ffi.Pointer<ffi.Uint8>,
   ffi.Size,
@@ -1024,9 +1052,9 @@ class ScommOpenPgp {
         )
       : null;
 
-  late final _DetailsDecryptD? _decryptSplit =
+  late final _DecryptSplitD? _decryptSplit =
       _lib.providesSymbol('scomm_openpgp_decrypt_split_v1')
-      ? _lib.lookupFunction<_DetailsDecryptN, _DetailsDecryptD>(
+      ? _lib.lookupFunction<_DecryptSplitN, _DecryptSplitD>(
           'scomm_openpgp_decrypt_split_v1',
         )
       : null;
@@ -1040,8 +1068,14 @@ class ScommOpenPgp {
 
   /// Decrypts [ciphertext] and returns its signature packets as one
   /// detached signature over the plaintext (empty when unsigned), for the
-  /// detached verifier. Throws [StateError] on an engine older than ABI 9.
-  ({Uint8List plaintext, Uint8List signature}) decryptSplit({
+  /// detached verifier, and the same [evidence] as [decryptWithDetails].
+  /// Throws [StateError] on an engine older than ABI 9.
+  ({
+    Uint8List plaintext,
+    Uint8List signature,
+    Map<String, Object?>? evidence,
+  })
+  decryptSplit({
     required List<int> ciphertext,
     required List<int> privateKey,
     String passphrase = '',
@@ -1058,6 +1092,8 @@ class ScommOpenPgp {
       final plaintextLength = arena<ffi.Size>();
       final signature = arena<ffi.Pointer<ffi.Uint8>>();
       final signatureLength = arena<ffi.Size>();
+      final evidence = arena<ffi.Pointer<ffi.Uint8>>();
+      final evidenceLength = arena<ffi.Size>();
       final code = open(
         ct.ptr,
         ct.len,
@@ -1069,6 +1105,12 @@ class ScommOpenPgp {
         plaintextLength,
         signature,
         signatureLength,
+        evidence,
+        evidenceLength,
+      );
+      final details = _takeSecurityEvidence(
+        evidence.value,
+        evidenceLength.value,
       );
       final bytes = _take(plaintext.value, plaintextLength.value);
       final sig = _take(signature.value, signatureLength.value);
@@ -1076,6 +1118,7 @@ class ScommOpenPgp {
       return (
         plaintext: Uint8List.fromList(bytes),
         signature: Uint8List.fromList(sig),
+        evidence: details,
       );
     });
   }

@@ -526,35 +526,40 @@ pub unsafe extern "C" fn scomm_openpgp_decrypt_with_details_v1(
             Some(pass.as_ref()),
             &[],
         )?;
-        let mut evidence = json!({});
-        if let Some(id) = result.cipher {
-            evidence["contentCipher"] = algorithm("observed", "openpgp.symmetric", id);
-        }
-        if let Some(id) = result.aead {
-            evidence["aeadMode"] = algorithm("observed", "openpgp.aead", id);
-            evidence["integrity"] = json!({"state":"verified","value":"aead_passed"});
-        }
-        if let Some(id) = result.recipient_algorithm {
-            evidence["recipientAlgorithm"] = algorithm("observed", "openpgp.public_key", id);
-        }
-        if let Some(id) = result.recipient_key_id {
-            evidence["localRecipientKeyId"] = json!({"state":"observed","value":id.to_hex()});
-        }
-        let details_text = json!({
-            "version":1, "protocol":"openpgp", "source":"native_operation",
-            "operation":"decrypt", "state":"succeeded", "evidence":evidence,
-        })
-        .to_string();
+        let details_text = decrypt_details(&result);
         write_buf(&result.plaintext, out, out_len);
         write_buf(details_text.as_bytes(), details, details_len);
         Ok(0)
     })
 }
 
+/// The security details JSON of a successful decryption.
+fn decrypt_details(result: &scomm_openpgp_sequoia::DecryptOutcome) -> String {
+    let mut evidence = json!({});
+    if let Some(id) = result.cipher {
+        evidence["contentCipher"] = algorithm("observed", "openpgp.symmetric", id);
+    }
+    if let Some(id) = result.aead {
+        evidence["aeadMode"] = algorithm("observed", "openpgp.aead", id);
+        evidence["integrity"] = json!({"state":"verified","value":"aead_passed"});
+    }
+    if let Some(id) = result.recipient_algorithm {
+        evidence["recipientAlgorithm"] = algorithm("observed", "openpgp.public_key", id);
+    }
+    if let Some(id) = &result.recipient_key_id {
+        evidence["localRecipientKeyId"] = json!({"state":"observed","value":id.to_hex()});
+    }
+    json!({
+        "version":1, "protocol":"openpgp", "source":"native_operation",
+        "operation":"decrypt", "state":"succeeded", "evidence":evidence,
+    })
+    .to_string()
+}
+
 /// As `scomm_openpgp_decrypt_with_details_v1`, and also returns the
 /// message's signature packets as one detached signature over the
-/// plaintext (empty when unsigned), for the caller's detached verifier
-/// (audit 2026-12-08 O2). ABI 9.
+/// plaintext (empty when unsigned), for the caller's detached verifier, and
+/// the same security details (audit 2026-12-08 O2). ABI 9.
 #[no_mangle]
 pub unsafe extern "C" fn scomm_openpgp_decrypt_split_v1(
     ciphertext: *const u8,
@@ -567,14 +572,24 @@ pub unsafe extern "C" fn scomm_openpgp_decrypt_split_v1(
     out_len: *mut usize,
     signature: *mut *mut u8,
     signature_len: *mut usize,
+    details: *mut *mut u8,
+    details_len: *mut usize,
 ) -> i32 {
-    if out.is_null() || out_len.is_null() || signature.is_null() || signature_len.is_null() {
+    if out.is_null()
+        || out_len.is_null()
+        || signature.is_null()
+        || signature_len.is_null()
+        || details.is_null()
+        || details_len.is_null()
+    {
         return 1;
     }
     *out = ptr::null_mut();
     *out_len = 0;
     *signature = ptr::null_mut();
     *signature_len = 0;
+    *details = ptr::null_mut();
+    *details_len = 0;
     run(|| {
         clear_error();
         let pass = String::from_utf8_lossy(read_slice(passphrase, passphrase_len));
@@ -586,6 +601,7 @@ pub unsafe extern "C" fn scomm_openpgp_decrypt_split_v1(
         )?;
         write_buf(&result.plaintext, out, out_len);
         write_buf(&result.signature_packets, signature, signature_len);
+        write_buf(decrypt_details(&result).as_bytes(), details, details_len);
         Ok(0)
     })
 }
