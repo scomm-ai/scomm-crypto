@@ -15,10 +15,10 @@ cannot open a mail content key (audit 2026-12-08 S4). S/MIME ABI 15 adds
 
 | File | Source | Content |
 |---|---|---|
-| `exports.txt` | `dumpbin /exports`, `nm -D` | The 99 `scomm_*` symbols of the built library |
+| `exports.txt` | `dumpbin /exports`, `nm -D` | The 101 `scomm_*` symbols of the built library |
 | `signatures.txt` | `crates/*-ffi/src` | Every `extern "C"` export, normalised |
 | `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (73) |
-| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (96) |
+| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (98) |
 | `crosscheck.txt` | all three | Exports not in a header (26) or not bound in Dart (3) |
 | `error-codes.tsv` | `crates/*-core/src/error.rs` | Every error code per family. Codes 12 and 13 mean different things in the two families. |
 | `headers/`, `headers.sha256` | `include/*.h` | The headers, byte for byte (LF) |

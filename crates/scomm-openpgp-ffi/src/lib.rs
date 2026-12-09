@@ -551,6 +551,78 @@ pub unsafe extern "C" fn scomm_openpgp_decrypt_with_details_v1(
     })
 }
 
+/// As `scomm_openpgp_decrypt_with_details_v1`, and also returns the
+/// message's signature packets as one detached signature over the
+/// plaintext (empty when unsigned), for the caller's detached verifier
+/// (audit 2026-12-08 O2). ABI 9.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_openpgp_decrypt_split_v1(
+    ciphertext: *const u8,
+    ciphertext_len: usize,
+    private_key: *const u8,
+    private_key_len: usize,
+    passphrase: *const u8,
+    passphrase_len: usize,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    signature: *mut *mut u8,
+    signature_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() || signature.is_null() || signature_len.is_null() {
+        return 1;
+    }
+    *out = ptr::null_mut();
+    *out_len = 0;
+    *signature = ptr::null_mut();
+    *signature_len = 0;
+    run(|| {
+        clear_error();
+        let pass = String::from_utf8_lossy(read_slice(passphrase, passphrase_len));
+        let result = scomm_openpgp_sequoia::decrypt(
+            read_slice(ciphertext, ciphertext_len),
+            read_slice(private_key, private_key_len),
+            Some(pass.as_ref()),
+            &[],
+        )?;
+        write_buf(&result.plaintext, out, out_len);
+        write_buf(&result.signature_packets, signature, signature_len);
+        Ok(0)
+    })
+}
+
+/// [private_key] as an armored transferable secret key, every secret
+/// protected with [export_password] (audit 2026-12-08 A12). ABI 9.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_openpgp_export_secret_v1(
+    private_key: *const u8,
+    private_key_len: usize,
+    passphrase: *const u8,
+    passphrase_len: usize,
+    export_password: *const u8,
+    export_password_len: usize,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() {
+        return 1;
+    }
+    *out = ptr::null_mut();
+    *out_len = 0;
+    run(|| {
+        clear_error();
+        let pass = String::from_utf8_lossy(read_slice(passphrase, passphrase_len));
+        let export = std::str::from_utf8(read_slice(export_password, export_password_len))
+            .map_err(|_| OpenPgpError::InvalidArgument("export password is not UTF-8".into()))?;
+        let armored = scomm_openpgp_sequoia::export_secret(
+            read_slice(private_key, private_key_len),
+            Some(pass.as_ref()),
+            export,
+        )?;
+        write_buf(&armored, out, out_len);
+        Ok(0)
+    })
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn scomm_openpgp_verify_detached_with_details_v1(
     data: *const u8,

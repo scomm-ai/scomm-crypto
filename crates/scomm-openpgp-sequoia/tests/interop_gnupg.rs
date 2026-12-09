@@ -380,6 +380,50 @@ fn scomm_to_and_from_live_gnupg() {
             }
         })(),
     );
+    // Audit 2026-12-08 O2: what Thunderbird and GpgOL send.
+    m.case(
+        "gpg signs and encrypts, Scomm verifies the split signature",
+        Works,
+        (|| {
+            gpg.run(&[
+                "-u", "nistp256@example.com", "-r", "scomm@example.com",
+                "--output", "se.pgp", "--sign", "--encrypt", "plaintext.bin",
+            ])?;
+            let out = scomm_openpgp_sequoia::decrypt(&gpg.read("se.pgp"), &v4.secret, None, &[])
+                .map_err(|e| format!("{e:?}"))?;
+            let verdict = pgp()
+                .verify(&out.plaintext, &out.signature_packets, &file("nistp256.pub"))
+                .map_err(|e| format!("{e:?}"))?;
+            match verdict.validity {
+                SignatureValidity::CryptographicallyValid => Ok(()),
+                other => Err(format!("{other:?}")),
+            }
+        })(),
+    );
+    // Audit 2026-12-08 A12: the exported key moves to GnuPG with its password.
+    m.case(
+        "Scomm exports a TSK, gpg imports it and signs with the password",
+        Works,
+        (|| {
+            let moved = generate(KeyProfile::ClassicalCv25519);
+            let armored = scomm_openpgp_sequoia::export_secret(&moved.secret, None, "transfer pw 9")
+                .map_err(|e| format!("{e:?}"))?;
+            gpg.write("moved.asc", &armored);
+            gpg.run(&["--import", "moved.asc"])?;
+            let fpr = moved.info.fingerprint.to_hex();
+            gpg.run(&[
+                "--passphrase", "transfer pw 9", "-u", &fpr,
+                "--output", "moved.sig", "--detach-sign", "plaintext.bin",
+            ])?;
+            let verdict = pgp()
+                .verify(&plaintext, &gpg.read("moved.sig"), &moved.public)
+                .map_err(|e| format!("{e:?}"))?;
+            match verdict.validity {
+                SignatureValidity::CryptographicallyValid => Ok(()),
+                other => Err(format!("{other:?}")),
+            }
+        })(),
+    );
     for (name, profile) in [
         ("Scomm v6 Curve25519 key: gpg imports", KeyProfile::Rfc9580Cv25519),
         ("Scomm RFC 9980 key: gpg imports", KeyProfile::Rfc9980MlDsa65),

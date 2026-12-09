@@ -11,7 +11,8 @@ use sequoia_openpgp::types::SymmetricAlgorithm;
 use sequoia_openpgp::Cert;
 
 use crate::{
-    decrypt_policy, fingerprint_of, generate_policy, key_id_of, parse_cert, reject_librepgp,
+    decrypt_policy, fingerprint_of, generate_policy, key_id_from_handle, key_id_of, parse_cert,
+    reject_librepgp,
 };
 
 /// Compression lets a small message expand without bound, so decrypted output
@@ -34,6 +35,10 @@ pub struct DecryptOutcome {
     pub plaintext: Vec<u8>,
     pub recipient_key_id: Option<OpenPgpKeyId>,
     pub signatures: Vec<SignatureInfo>,
+    /// The message's signature packets, serialized back to back: they sign
+    /// the literal data, so they verify as one detached signature over
+    /// `plaintext` (audit 2026-12-08 O2). Empty when unsigned.
+    pub signature_packets: Vec<u8>,
     pub cipher: Option<u8>,
     pub aead: Option<u8>,
     pub recipient_algorithm: Option<u8>,
@@ -45,6 +50,7 @@ struct Helper {
     signers: Vec<Cert>,
     recipient_key_id: Option<OpenPgpKeyId>,
     signatures: Vec<SignatureInfo>,
+    signature_packets: Vec<u8>,
     cipher: Option<u8>,
     aead: Option<u8>,
     recipient_algorithm: Option<u8>,
@@ -58,6 +64,7 @@ impl Helper {
             signers,
             recipient_key_id: None,
             signatures: Vec::new(),
+            signature_packets: Vec::new(),
             cipher: None,
             aead: None,
             recipient_algorithm: None,
@@ -90,6 +97,45 @@ fn is_weak(good: &sequoia_openpgp::parse::stream::GoodChecksum<'_>) -> bool {
         .any(|ka| strict.key(&ka).is_ok())
 }
 
+/// The signature a verification result is about.
+fn signature_of<'a>(
+    r: &'a std::result::Result<
+        sequoia_openpgp::parse::stream::GoodChecksum<'_>,
+        sequoia_openpgp::parse::stream::VerificationError<'_>,
+    >,
+) -> Option<&'a sequoia_openpgp::packet::Signature> {
+    use sequoia_openpgp::parse::stream::VerificationError as E;
+    Some(match r {
+        Ok(good) => good.sig,
+        Err(E::MalformedSignature { sig, .. })
+        | Err(E::MissingKey { sig, .. })
+        | Err(E::UnboundKey { sig, .. })
+        | Err(E::BadKey { sig, .. })
+        | Err(E::BadSignature { sig, .. }) => sig,
+        Err(_) => return None,
+    })
+}
+
+/// Audit 2026-12-08 O5: a signature whose key was not given is an unknown
+/// signer, not a forgery. Only a signature that fails with its key is
+/// invalid.
+fn validity_of(e: &sequoia_openpgp::parse::stream::VerificationError<'_>) -> SignatureValidity {
+    use sequoia_openpgp::parse::stream::VerificationError as E;
+    match e {
+        E::MissingKey { .. } => SignatureValidity::UnknownSigner,
+        E::MalformedSignature { .. } => SignatureValidity::MalformedSignature,
+        _ => SignatureValidity::CryptographicallyInvalid,
+    }
+}
+
+/// The issuer key id a signature names, for a signer we could not check.
+fn issuer_of(e: &sequoia_openpgp::parse::stream::VerificationError<'_>) -> Option<OpenPgpKeyId> {
+    let sequoia_openpgp::parse::stream::VerificationError::MissingKey { sig, .. } = e else {
+        return None;
+    };
+    sig.get_issuers().first().map(key_id_from_handle)
+}
+
 impl VerificationHelper for Helper {
     fn get_certs(
         &mut self,
@@ -112,6 +158,11 @@ impl VerificationHelper for Helper {
             }
             if let MessageLayer::SignatureGroup { results } = layer {
                 for r in results {
+                    if let Some(sig) = signature_of(&r) {
+                        use sequoia_openpgp::serialize::Marshal;
+                        let packet = sequoia_openpgp::Packet::from(sig.clone());
+                        let _ = packet.serialize(&mut self.signature_packets);
+                    }
                     match r {
                         Ok(good) => {
                             self.signatures.push(SignatureInfo {
@@ -122,11 +173,11 @@ impl VerificationHelper for Helper {
                                 weak_algorithm: is_weak(&good),
                             });
                         }
-                        Err(_) => {
+                        Err(e) => {
                             self.signatures.push(SignatureInfo {
                                 fingerprint: None,
-                                key_id: None,
-                                validity: SignatureValidity::CryptographicallyInvalid,
+                                key_id: issuer_of(&e),
+                                validity: validity_of(&e),
                                 created_at: None,
                                 weak_algorithm: false,
                             });
@@ -160,7 +211,11 @@ impl DecryptionHelper for Helper {
             .for_transport_encryption()
         {
             let key = ka.key().clone();
-            let unlocked = if let Some(ref pw) = self.password {
+            // An unprotected secret is used as is, whatever passphrase was
+            // given (audit 2026-12-08 O4).
+            let unlocked = if key.has_unencrypted_secret() {
+                key
+            } else if let Some(ref pw) = self.password {
                 match key.decrypt_secret(pw) {
                     Ok(k) => k,
                     Err(_) => continue,
@@ -226,6 +281,7 @@ pub fn decrypt(
         plaintext,
         recipient_key_id: helper.recipient_key_id,
         signatures: helper.signatures,
+        signature_packets: helper.signature_packets,
         cipher: helper.cipher,
         aead: helper.aead,
         recipient_algorithm: helper.recipient_algorithm,
@@ -271,9 +327,9 @@ impl VerificationHelper for VerifyHelper {
                                 u8::from(good.sig.hash_algo()),
                             ));
                         }
-                        Err(_) => {
+                        Err(e) => {
                             if self.validity != SignatureValidity::CryptographicallyValid {
-                                self.validity = SignatureValidity::CryptographicallyInvalid;
+                                self.validity = validity_of(&e);
                             }
                         }
                     }

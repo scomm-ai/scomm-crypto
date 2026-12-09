@@ -15,4 +15,7 @@ pub use types::*;
 /// 7: additive NIST curve generation profiles 3 through 8.
 /// 8: additive `scomm_openpgp_pop_sign_raw` / `scomm_openpgp_pop_ecdh_shared`
 ///    (directory proofs for NIST P-curve keys).
-pub const ABI_VERSION: u32 = 8;
+/// 9: additive `scomm_openpgp_decrypt_split_v1` (signatures of an encrypted
+///    message as one detached signature) and `scomm_openpgp_export_secret_v1`
+///    (armored TSK export) — audit 2026-12-08 O2, A12.
+pub const ABI_VERSION: u32 = 9;

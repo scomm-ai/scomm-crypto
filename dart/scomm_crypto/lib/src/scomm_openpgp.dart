@@ -31,6 +31,26 @@ typedef _DetailsDecryptD = int Function(
   ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
   ffi.Pointer<ffi.Size>,
 );
+typedef _ExportSecretN = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _ExportSecretD = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
 typedef _DetailsVerifyN = ffi.Int32 Function(
   ffi.Pointer<ffi.Uint8>,
   ffi.Size,
@@ -1003,6 +1023,97 @@ class ScommOpenPgp {
           'scomm_openpgp_decrypt_with_details_v1',
         )
       : null;
+
+  late final _DetailsDecryptD? _decryptSplit =
+      _lib.providesSymbol('scomm_openpgp_decrypt_split_v1')
+      ? _lib.lookupFunction<_DetailsDecryptN, _DetailsDecryptD>(
+          'scomm_openpgp_decrypt_split_v1',
+        )
+      : null;
+
+  late final _ExportSecretD? _exportSecret =
+      _lib.providesSymbol('scomm_openpgp_export_secret_v1')
+      ? _lib.lookupFunction<_ExportSecretN, _ExportSecretD>(
+          'scomm_openpgp_export_secret_v1',
+        )
+      : null;
+
+  /// Decrypts [ciphertext] and returns its signature packets as one
+  /// detached signature over the plaintext (empty when unsigned), for the
+  /// detached verifier. Throws [StateError] on an engine older than ABI 9.
+  ({Uint8List plaintext, Uint8List signature}) decryptSplit({
+    required List<int> ciphertext,
+    required List<int> privateKey,
+    String passphrase = '',
+  }) {
+    final open = _decryptSplit;
+    if (open == null) {
+      throw StateError('scomm_openpgp_decrypt_split_v1 needs OpenPGP ABI 9');
+    }
+    return using((arena) {
+      final ct = _copy(arena, ciphertext);
+      final key = _copy(arena, privateKey);
+      final pass = _copy(arena, utf8.encode(passphrase));
+      final plaintext = arena<ffi.Pointer<ffi.Uint8>>();
+      final plaintextLength = arena<ffi.Size>();
+      final signature = arena<ffi.Pointer<ffi.Uint8>>();
+      final signatureLength = arena<ffi.Size>();
+      final code = open(
+        ct.ptr,
+        ct.len,
+        key.ptr,
+        key.len,
+        pass.ptr,
+        pass.len,
+        plaintext,
+        plaintextLength,
+        signature,
+        signatureLength,
+      );
+      final bytes = _take(plaintext.value, plaintextLength.value);
+      final sig = _take(signature.value, signatureLength.value);
+      if (code != 0) throw ScommOpenPgpException(code, _readLastError());
+      return (
+        plaintext: Uint8List.fromList(bytes),
+        signature: Uint8List.fromList(sig),
+      );
+    });
+  }
+
+  /// [privateKey] as an ASCII-armored transferable secret key, every
+  /// secret protected with [exportPassword] (non-empty). [passphrase]
+  /// unlocks a protected stored key. Throws [StateError] on an engine
+  /// older than ABI 9.
+  Uint8List exportSecret({
+    required List<int> privateKey,
+    required String exportPassword,
+    String passphrase = '',
+  }) {
+    final export = _exportSecret;
+    if (export == null) {
+      throw StateError('scomm_openpgp_export_secret_v1 needs OpenPGP ABI 9');
+    }
+    return using((arena) {
+      final key = _copy(arena, privateKey);
+      final pass = _copy(arena, utf8.encode(passphrase));
+      final password = _copy(arena, utf8.encode(exportPassword));
+      final out = arena<ffi.Pointer<ffi.Uint8>>();
+      final outLength = arena<ffi.Size>();
+      final code = export(
+        key.ptr,
+        key.len,
+        pass.ptr,
+        pass.len,
+        password.ptr,
+        password.len,
+        out,
+        outLength,
+      );
+      final bytes = _take(out.value, outLength.value);
+      if (code != 0) throw ScommOpenPgpException(code, _readLastError());
+      return Uint8List.fromList(bytes);
+    });
+  }
 
   late final _DetailsVerifyD? _detailsVerify =
       _lib.providesSymbol('scomm_openpgp_verify_detached_with_details_v1')

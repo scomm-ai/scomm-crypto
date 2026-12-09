@@ -21,6 +21,8 @@ use sequoia_openpgp::Profile;
 use scomm_openpgp_core::*;
 
 mod decrypt;
+mod export;
+pub use export::export_secret;
 mod inspect;
 pub use decrypt::{decrypt, verify_detached_with_details};
 pub use inspect::{inspect_public_envelope, PublicEnvelope, PublicPacket};
@@ -510,7 +512,9 @@ fn advertise_pq_preferences(cert: Cert, passphrase: Option<&str>) -> Result<Cert
         .ok_or_else(|| OpenPgpError::NoSuitableSigningKey)?
         .key()
         .clone();
-    let unlocked = if let Some(ref pw) = password {
+    let unlocked = if key.has_unencrypted_secret() {
+        key
+    } else if let Some(ref pw) = password {
         key.decrypt_secret(pw)
             .map_err(|_| OpenPgpError::InvalidKey("unlock primary for preferences".into()))?
     } else {
@@ -558,7 +562,10 @@ fn signing_keypair(
         .for_signing()
     {
         let key = ka.key().clone();
-        let unlocked = if let Some(ref pw) = password {
+        // An unprotected secret is used as is (audit 2026-12-08 O4).
+        let unlocked = if key.has_unencrypted_secret() {
+            key
+        } else if let Some(ref pw) = password {
             match key.decrypt_secret(pw) {
                 Ok(k) => k,
                 Err(_) => continue,
