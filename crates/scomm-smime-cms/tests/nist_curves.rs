@@ -121,13 +121,17 @@ fn nist_curves_roundtrip_and_mixed_recipients() {
         let opened = engine.decrypt(&encrypted, &key.secret, None).unwrap();
         assert_eq!(opened.plaintext, DATA);
         assert_eq!(opened.algorithm, encrypt);
-        assert_eq!(opened.format, FORMAT_F1);
+        // A standard recipient gets AES-256-CBC EnvelopedData (audit S1).
+        assert_eq!(opened.format, FORMAT_F0_STD);
         assert_eq!(
             engine.inspect_message(&encrypted).unwrap().algorithm,
             "smime-ecdh"
         );
+        // CBC has no tag: flip the padding byte through the previous block,
+        // which always breaks the PKCS#7 padding.
         let mut tampered = encrypted.clone();
-        *tampered.last_mut().unwrap() ^= 1;
+        let at = tampered.len() - 17;
+        tampered[at] ^= 1;
         assert!(engine.decrypt(&tampered, &key.secret, None).is_err());
         assert!(engine
             .decrypt(&encrypted[..encrypted.len() / 2], &key.secret, None)
@@ -294,7 +298,7 @@ fn nist_curves_openssl_interop() {
         .unwrap();
         assert!(printed.contains("d.kari"));
         assert!(printed.contains("id-aes256-wrap"));
-        assert!(printed.contains("aes-256-gcm"));
+        assert!(printed.contains("aes-256-cbc"));
         assert_eq!(
             run(&[
                 "cms",

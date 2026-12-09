@@ -1233,6 +1233,36 @@ pub unsafe extern "C" fn scomm_smime_verify_detached_with_details_v1(
     })
 }
 
+/// ABI 15. Opaque-signed S/MIME (`smime-type=signed-data`): the content
+/// of an attached SignedData and the same SignedData detached, for
+/// `scomm_smime_verify_detached_with_details_v2`. Anything that is not
+/// SignedData with content fails as a malformed message.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_split_attached_v1(
+    signed: *const u8,
+    signed_len: usize,
+    content: *mut *mut u8,
+    content_len: *mut usize,
+    signature: *mut *mut u8,
+    signature_len: *mut usize,
+) -> i32 {
+    if content.is_null() || content_len.is_null() || signature.is_null() || signature_len.is_null()
+    {
+        return 1;
+    }
+    *content = ptr::null_mut();
+    *content_len = 0;
+    *signature = ptr::null_mut();
+    *signature_len = 0;
+    run(|| {
+        clear_error();
+        let (data, detached) = scomm_smime_cms::split_attached(read_slice(signed, signed_len))?;
+        write_buf(&data, content, content_len);
+        write_buf(&detached, signature, signature_len);
+        Ok(0)
+    })
+}
+
 /// ABI 12. As `_v1`, with the chain judged at `at_unix` (Unix seconds; 0
 /// is now), such as the time the provider received the message.
 #[no_mangle]
@@ -1369,7 +1399,7 @@ pub extern "C" fn scomm_smime_max_plaintext_len() -> usize {
 /// Referenced by `libscomm_openpgp` so the linker keeps these CMS exports
 /// in the one client library.
 pub fn link_anchor() -> usize {
-    let exports: [*const (); 39] = [
+    let exports: [*const (); 40] = [
         scomm_smime_buffer_free as *const (),
         scomm_smime_last_error as *const (),
         scomm_smime_inspect as *const (),
@@ -1409,6 +1439,7 @@ pub fn link_anchor() -> usize {
         scomm_smime_verify_detached_with_details_v2 as *const (),
         scomm_smime_add_revocation_v1 as *const (),
         scomm_smime_ocsp_request_v1 as *const (),
+        scomm_smime_split_attached_v1 as *const (),
     ];
     exports
         .iter()

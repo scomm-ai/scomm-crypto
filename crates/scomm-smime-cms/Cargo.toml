@@ -13,6 +13,9 @@ foreign-types = "0.3"
 libc = "0.2"
 openssl = { version = "0.10.82", features = ["vendored"] }
 openssl-sys = { version = "0.9.118", features = ["vendored"] }
+# Audit S9: build OpenSSL's legacy provider (RC2 only, see the fork) so
+# RC2-40 PKCS#12 files import. Only `import.rs` loads it.
+openssl-src = { version = "300", features = ["legacy"] }
 ossl = { version = "1.5.5", default-features = false, features = ["openssl-sys"] }
 pem = "3"
 serde = { version = "1", features = ["derive"] }

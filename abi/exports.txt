@@ -91,6 +91,7 @@ scomm_smime_set_org_anchors_v1
 scomm_smime_set_trust_roots
 scomm_smime_sign
 scomm_smime_sign_detached
+scomm_smime_split_attached_v1
 scomm_smime_test_passphrase
 scomm_smime_verify
 scomm_smime_verify_detached

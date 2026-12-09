@@ -46,6 +46,7 @@ use crate::pqc;
 use crate::reader::{ossl_failed, release_plaintext};
 
 const OID_AUTH_ENVELOPED: &str = "1.2.840.113549.1.9.16.1.23";
+const OID_ENVELOPED: &str = "1.2.840.113549.1.7.3";
 const OID_AES256_WRAP: &str = "2.16.840.1.101.3.4.1.45";
 const AES256_WRAP_ARCS: &[u64] = &[2, 16, 840, 1, 101, 3, 4, 1, 45];
 const CMS_RECIPINFO_KEK: c_int = 2;
@@ -71,6 +72,11 @@ const COMPOSITE_LABEL: [u8; 6] = [0x5c, 0x2e, 0x2f, 0x2f, 0x5e, 0x5c];
 
 // Present in the linked libcrypto but not bound by openssl-sys.
 extern "C" {
+    fn CMS_EnvelopedData_create_ex(
+        cipher: *const ffi::EVP_CIPHER,
+        libctx: *mut c_void,
+        propq: *const c_char,
+    ) -> *mut ffi::CMS_ContentInfo;
     fn CMS_AuthEnvelopedData_create_ex(
         cipher: *const ffi::EVP_CIPHER,
         libctx: *mut c_void,
@@ -830,22 +836,35 @@ unsafe fn add_certificate_recipient(cms: &CmsContentInfo, cert: &X509) -> Result
     Ok(())
 }
 
-/// AuthEnvelopedData (AES-256-GCM) with one KEKRecipientInfo per Scomm KEM
-/// recipient and OpenSSL KeyTrans/KeyAgreeRecipientInfo per RSA/EC certificate.
+/// One KEKRecipientInfo per Scomm KEM recipient and an OpenSSL
+/// KeyTrans/KeyAgreeRecipientInfo per RSA/EC certificate.
+///
+/// Content cipher (audit S1, `fix-e2ee-audit-phase-1` design 1): any RSA or
+/// EC certificate recipient means a standard client may read the message, so
+/// it is RFC 5652 EnvelopedData with AES-256-CBC, which Outlook, Apple Mail
+/// and Thunderbird read. Only when every recipient is a Scomm KEM recipient
+/// is it RFC 5083 AuthEnvelopedData with AES-256-GCM.
 pub(crate) fn encrypt(
     plaintext: &[u8],
     recipients: &[Recipient],
     rsa: &[X509],
+    cipher: ContentCipher,
 ) -> Result<(Vec<u8>, Vec<Written>)> {
     let len = c_int::try_from(plaintext.len())
         .map_err(|_| SmimeError::InvalidArgument("message too large".into()))?;
     unsafe {
-        let raw =
-            CMS_AuthEnvelopedData_create_ex(ffi::EVP_aes_256_gcm(), ptr::null_mut(), ptr::null());
+        let raw = match cipher {
+            ContentCipher::Gcm => CMS_AuthEnvelopedData_create_ex(
+                ffi::EVP_aes_256_gcm(),
+                ptr::null_mut(),
+                ptr::null(),
+            ),
+            ContentCipher::Cbc => {
+                CMS_EnvelopedData_create_ex(ffi::EVP_aes_256_cbc(), ptr::null_mut(), ptr::null())
+            }
+        };
         if raw.is_null() {
-            return Err(ossl_failed(SmimeError::Internal(
-                "AuthEnvelopedData".into(),
-            )));
+            return Err(ossl_failed(SmimeError::Internal("EnvelopedData".into())));
         }
         let cms = CmsContentInfo::from_ptr(raw);
         // A new AuthEnvelopedData is detached by default; carry the content.
@@ -943,11 +962,13 @@ unsafe fn open_recipient(
 
 /// D5: decrypt into a memory BIO and hand out the bytes only when OpenSSL
 /// reports success (tag verified). The buffer is cleansed either way.
-/// Opens AuthEnvelopedData for one of our Scomm KEM keys.
+/// Opens AuthEnvelopedData, or EnvelopedData written for mixed recipients,
+/// for one of our Scomm KEM keys.
 pub(crate) fn decrypt(der: &[u8], scheme: Scheme, public: &[u8], secret: &[u8]) -> Result<Vec<u8>> {
     let cms = CmsContentInfo::from_der(der).map_err(|_| SmimeError::MalformedMessage)?;
     unsafe {
-        if oid_text(CMS_get0_type(cms.as_ptr())) != OID_AUTH_ENVELOPED {
+        let kind = oid_text(CMS_get0_type(cms.as_ptr()));
+        if kind != OID_AUTH_ENVELOPED && kind != OID_ENVELOPED {
             return Err(SmimeError::MalformedMessage);
         }
         let my_key_id = sha256(public)?;
@@ -972,8 +993,35 @@ pub(crate) fn decrypt(der: &[u8], scheme: Scheme, public: &[u8], secret: &[u8]) 
     }
 }
 
-/// F1 writer over the recipient entries the engine selected.
+/// Content encryption of a written message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ContentCipher {
+    /// RFC 5652 EnvelopedData, AES-256-CBC: what standard clients read.
+    Cbc,
+    /// RFC 5083 AuthEnvelopedData, AES-256-GCM: Scomm-only recipients.
+    Gcm,
+}
+
+/// Writer over the recipient entries the engine selected. Any RSA or EC
+/// certificate recipient makes it CBC (see [`encrypt`]).
 pub(crate) fn encrypt_entries(plaintext: &[u8], entries: &[&KeyEntry]) -> Result<Vec<u8>> {
+    let standard = entries.iter().any(|e| {
+        Scheme::WRITTEN.into_iter().all(|s| !s.matches_entry(&e.alg))
+            && (e.alg.contains("rsa") || crate::ec::Curve::from_encryption(&e.alg).is_some())
+    });
+    let cipher = if standard {
+        ContentCipher::Cbc
+    } else {
+        ContentCipher::Gcm
+    };
+    encrypt_entries_with(plaintext, entries, cipher)
+}
+
+pub(crate) fn encrypt_entries_with(
+    plaintext: &[u8],
+    entries: &[&KeyEntry],
+    cipher: ContentCipher,
+) -> Result<Vec<u8>> {
     let mut publics = Vec::new();
     let mut rsa = Vec::new();
     for e in entries {
@@ -997,7 +1045,7 @@ pub(crate) fn encrypt_entries(plaintext: &[u8], entries: &[&KeyEntry]) -> Result
             public,
         })
         .collect();
-    Ok(encrypt(plaintext, &recipients, &rsa)?.0)
+    Ok(encrypt(plaintext, &recipients, &rsa, cipher)?.0)
 }
 
 /// D3/D4 over a secret bundle: every entry whose scheme appears among the
@@ -1006,6 +1054,7 @@ pub(crate) fn decrypt_with_bundle(
     der: &[u8],
     schemes: &[Scheme],
     bundle: &KeyBundle,
+    format: &str,
 ) -> Result<DecryptResult> {
     let mut failure = SmimeError::WrongPrivateKey;
     for scheme in Scheme::ALL.into_iter().filter(|s| schemes.contains(s)) {
@@ -1025,7 +1074,7 @@ pub(crate) fn decrypt_with_bundle(
                     return Ok(DecryptResult {
                         plaintext,
                         algorithm: scheme.algorithm().to_string(),
-                        format: FORMAT_F1.to_string(),
+                        format: format.to_string(),
                     })
                 }
                 Err(SmimeError::WrongPrivateKey) => {}

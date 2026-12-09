@@ -129,8 +129,9 @@ fn engine_rsa_output_reads_with_its_format() {
         .unwrap();
     let out = decrypt(&cms, &bundle(&a.cert, &a.key)).unwrap();
     assert_eq!(out.plaintext, MSG);
+    // Release 2 writes standard recipients as CBC EnvelopedData (audit S1).
     let want = if scomm_smime_cms::RELEASE_2_WRITERS {
-        FORMAT_F1
+        FORMAT_F0_STD
     } else {
         FORMAT_F0_SCOMM
     };

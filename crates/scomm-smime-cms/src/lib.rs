@@ -1,3 +1,4 @@
+mod attached;
 mod bundle;
 mod cert;
 mod certinfo;
@@ -16,6 +17,7 @@ mod revocation;
 mod signed;
 mod trust;
 
+pub use attached::split_attached;
 pub use certinfo::{cert_info, CertInfo};
 pub use csr::{create_csr, CsrRequest, CsrResult, CSR_KEY_BITS};
 pub use import::{import, ImportResult, ImportedCertificate, MAX_IMPORT_FILE_LEN};
@@ -276,14 +278,16 @@ impl SmimeProvider for CmsSmime {
                 .cloned();
             // A recipient with a post-quantum key never gets a classical copy:
             // one classical wrap of the CEK makes the whole message classical.
+            // Then EC and RSA, which standard clients read, before Scomm's
+            // X25519 KEKRI, which they do not (audit S2).
             if let Some(pqc) = pqc {
                 chosen.push(pqc);
-            } else if let Some(x) = x {
-                chosen.push(x);
             } else if let Some(ec) = ec {
                 chosen.push(ec);
             } else if let Some(rsa) = rsa {
                 chosen.push(rsa);
+            } else if let Some(x) = x {
+                chosen.push(x);
             } else {
                 // Never drop a supplied recipient while still encrypting to the
                 // others (audit CMS-01): they could not read the message.

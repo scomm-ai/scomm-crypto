@@ -42,6 +42,10 @@ const int scommSmimeAbiPhaseC = 12;
 /// certificate's `ocspUrls`/`crlUrls`.
 const int scommSmimeAbiRevocation = 13;
 
+/// ABI 15: [ScommSmime.splitAttached] for opaque-signed mail; standard
+/// recipients get AES-256-CBC EnvelopedData.
+const int scommSmimeAbiOpaqueSigned = 15;
+
 /// RSA sizes [ScommSmime.createCsr] accepts.
 const List<int> scommSmimeCsrKeyBits = [2048, 3072];
 
@@ -276,6 +280,22 @@ typedef _LastErrorN = ffi.Int32 Function(
   ffi.Pointer<ffi.Size>,
 );
 typedef _LastErrorD = int Function(
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _SplitN = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _SplitD = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
   ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
   ffi.Pointer<ffi.Size>,
 );
@@ -1552,6 +1572,49 @@ class ScommSmime {
       final status = inspect(input.ptr, input.len, 1, 1, out, length);
       final details = _takeSecurityEvidence(out.value, length.value);
       return status == 0 ? details : null;
+    });
+  }
+
+  late final _SplitD? _splitAttached =
+      _lib.providesSymbol('scomm_smime_split_attached_v1')
+      ? _lib.lookupFunction<_SplitN, _SplitD>('scomm_smime_split_attached_v1')
+      : null;
+
+  /// Opaque-signed S/MIME (`smime-type=signed-data`, ABI 15): the content of
+  /// an attached SignedData and the same SignedData detached, to pass to
+  /// [verifyWithDetails]. Throws [ScommSmimeException] for anything that is
+  /// not SignedData with content, and [StateError] on an older engine.
+  ({Uint8List content, Uint8List signature}) splitAttached(List<int> signed) {
+    final split = _splitAttached;
+    if (split == null) {
+      throw StateError(
+        'S/MIME engine ABI $abiVersion has no opaque-signed support '
+        '(needs $scommSmimeAbiOpaqueSigned).',
+      );
+    }
+    return using((arena) {
+      final input = _copy(arena, signed);
+      final content = arena<ffi.Pointer<ffi.Uint8>>();
+      final contentLength = arena<ffi.Size>();
+      final signature = arena<ffi.Pointer<ffi.Uint8>>();
+      final signatureLength = arena<ffi.Size>();
+      final code = split(
+        input.ptr,
+        input.len,
+        content,
+        contentLength,
+        signature,
+        signatureLength,
+      );
+      if (code != 0) {
+        throw ScommSmimeException(code, _readLastError());
+      }
+      return (
+        content: Uint8List.fromList(_take(content.value, contentLength.value)),
+        signature: Uint8List.fromList(
+          _take(signature.value, signatureLength.value),
+        ),
+      );
     });
   }
 

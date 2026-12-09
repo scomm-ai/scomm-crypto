@@ -229,6 +229,45 @@ fn openssl_to_scomm() {
     let mldsa = bundle(vec![cli.entry("pqc-mldsa65", "signing", "mldsa.crt", None)]);
     m.case("detached ML-DSA-65 SHA-512 SignedData (RFC 9882)", Works, scomm_verifies(&cli.read("s.p7s"), &mldsa));
 
+    // Opaque-signed mail (`smime-type=signed-data`, audit A2): split into the
+    // content and a detached signature, then the detached verifier judges it.
+    let opaque = |sig: &[u8], key: &[u8]| -> std::result::Result<(), String> {
+        let (content, detached) = scomm_smime_cms::split_attached(sig).map_err(|e| e.to_string())?;
+        if content != MSG {
+            return Err("wrong content".into());
+        }
+        let r = engine().verify(&content, &detached, key).map_err(|e| e.to_string())?;
+        match r.validity {
+            SignatureValidity::CryptographicallyValid => Ok(()),
+            other => Err(format!("{other:?}")),
+        }
+    };
+    for (name, id, alg, md) in [
+        ("RSA SHA-256", "rsa", "smime-rsa-pss-sha256", "sha256"),
+        ("ECDSA P-256 SHA-256", "p256", "smime-ecdsa-sha256", "sha256"),
+    ] {
+        let (crt, key) = (format!("{id}.crt"), format!("{id}.key"));
+        cli.run(&["cms", "-sign", "-nodetach", "-binary", "-md", md, "-signer", &crt, "-inkey", &key, "-outform", "DER", "-in", "msg.bin", "-out", "o.p7m"]);
+        let public = bundle(vec![cli.entry(alg, "signing", &crt, None)]);
+        m.case(&format!("opaque-signed {name}"), Works, opaque(&cli.read("o.p7m"), &public));
+    }
+    // Sign-then-encrypt: the decrypted content is itself opaque SignedData.
+    cli.run(&["cms", "-sign", "-nodetach", "-binary", "-md", "sha256", "-signer", "p256.crt", "-inkey", "p256.key", "-outform", "DER", "-in", "msg.bin", "-out", "o.p7m"]);
+    cli.run(&["cms", "-encrypt", "-binary", "-aes256", "-recip", "rsa.crt", "-keyopt", "rsa_padding_mode:oaep", "-keyopt", "rsa_oaep_md:sha256", "-inform", "DER", "-outform", "DER", "-in", "o.p7m", "-out", "oe.cms"]);
+    let nested = engine()
+        .decrypt(&cli.read("oe.cms"), &rsa, None)
+        .map_err(|e| e.to_string())
+        .and_then(|inner| opaque(&inner.plaintext, &bundle(vec![cli.entry("smime-ecdsa-sha256", "signing", "p256.crt", None)])));
+    m.case("sign-then-encrypt opens and verifies", Works, nested);
+    m.case(
+        "a detached signature is not opaque-signed",
+        Works,
+        match scomm_smime_cms::split_attached(&cli.read("s.p7s")) {
+            Err(SmimeError::MalformedMessage) => Ok(()),
+            other => Err(format!("{:?}", other.map(|_| ()))),
+        },
+    );
+
     m.finish("OpenSSL to Scomm");
 }
 

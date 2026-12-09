@@ -151,7 +151,7 @@ mod tests {
     use crate::{bundle::KeyBundle, cert::rsa_encrypt_entry, CmsSmime};
 
     #[test]
-    fn ec_and_rsa_recipients_open_the_same_authenticated_message() {
+    fn ec_and_rsa_recipients_open_the_same_message() {
         let engine = CmsSmime::new();
         let ec = engine
             .generate_key(&GenerateKeyOptions {
@@ -174,7 +174,8 @@ mod tests {
         for secret in [&ec.secret, &rsa.to_secret_json().unwrap()] {
             let opened = engine.decrypt(&encrypted, secret, None).unwrap();
             assert_eq!(opened.plaintext, b"mixed RSA and ECDH");
-            assert_eq!(opened.format, FORMAT_F1);
+            // Standard recipients get CBC EnvelopedData (audit S1).
+            assert_eq!(opened.format, FORMAT_F0_STD);
         }
     }
 }

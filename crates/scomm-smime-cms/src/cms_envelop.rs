@@ -118,13 +118,16 @@ pub(crate) fn decrypt_with_envelope(
     }
 }
 
-/// Opened by OpenSSL: any RSA key transport, or Scomm KEKRI inside
-/// AuthEnvelopedData (F1 only; KEKRI in EnvelopedData is not ours).
-fn is_standard(authenticated: bool, recipients: &[Recipient]) -> bool {
-    recipients.iter().any(|r| match r {
-        Recipient::KeyTransport | Recipient::KeyAgreement => true,
-        Recipient::ScommKem(_) => authenticated,
-        _ => false,
+/// Opened by OpenSSL: any RSA or EC recipient, or a Scomm KEKRI. A KEKRI
+/// sits in AuthEnvelopedData, or in EnvelopedData when the message also has
+/// a standard recipient (`fix-e2ee-audit-phase-1` design 1). Legacy Scomm
+/// recipients are other types and keep the legacy reader.
+fn is_standard(_authenticated: bool, recipients: &[Recipient]) -> bool {
+    recipients.iter().any(|r| {
+        matches!(
+            r,
+            Recipient::KeyTransport | Recipient::KeyAgreement | Recipient::ScommKem(_)
+        )
     })
 }
 
@@ -139,7 +142,7 @@ fn open_standard(
     let schemes: Vec<Scheme> = recipients
         .iter()
         .filter_map(|r| match r {
-            Recipient::ScommKem(s) if authenticated => Some(*s),
+            Recipient::ScommKem(s) => Some(*s),
             _ => None,
         })
         .collect();
@@ -154,7 +157,8 @@ fn open_standard(
         }
     }
     if !schemes.is_empty() {
-        match kekri::decrypt_with_bundle(der, &schemes, bundle) {
+        let format = if authenticated { FORMAT_F1 } else { FORMAT_F0_STD };
+        match kekri::decrypt_with_bundle(der, &schemes, bundle, format) {
             Ok(r) => return Ok(r),
             Err(SmimeError::WrongPrivateKey) => {}
             Err(e) => failure = e,

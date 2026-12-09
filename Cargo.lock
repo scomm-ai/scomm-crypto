@@ -805,7 +805,7 @@ dependencies = [
 [[package]]
 name = "openssl-src"
 version = "300.99.1+4.1.1"
-source = "git+https://github.com/advforks/openssl-src-rs?rev=697c04870711cb6c3452511c38f44da0f2b86859#697c04870711cb6c3452511c38f44da0f2b86859"
+source = "git+https://github.com/advforks/openssl-src-rs?rev=fcee9cfacd24bedbd6e35d117a6ede5be78ddae0#fcee9cfacd24bedbd6e35d117a6ede5be78ddae0"
 dependencies = [
  "cc",
 ]
@@ -1079,6 +1079,7 @@ dependencies = [
  "foreign-types",
  "libc",
  "openssl",
+ "openssl-src",
  "openssl-sys",
  "ossl",
  "pem",

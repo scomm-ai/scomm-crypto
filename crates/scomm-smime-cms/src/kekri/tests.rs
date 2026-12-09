@@ -8,6 +8,21 @@ use super::*;
 use crate::bundle::b64_decode;
 use crate::cert::x25519_encrypt_entry;
 
+// These tests pin the AES-256-GCM AuthEnvelopedData writer (tag, downgrade,
+// truncation), RSA recipients included. The engine picks CBC for standard
+// recipients; `tests/standard_cipher.rs` covers that choice.
+fn encrypt_entries(pt: &[u8], entries: &[&KeyEntry]) -> Result<Vec<u8>> {
+    super::encrypt_entries_with(pt, entries, ContentCipher::Gcm)
+}
+
+fn encrypt(
+    pt: &[u8],
+    recipients: &[Recipient],
+    rsa: &[X509],
+) -> Result<(Vec<u8>, Vec<Written>)> {
+    super::encrypt(pt, recipients, rsa, ContentCipher::Gcm)
+}
+
 fn unhex(s: &str) -> Vec<u8> {
     (0..s.len())
         .step_by(2)

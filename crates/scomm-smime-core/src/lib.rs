@@ -33,4 +33,8 @@ pub use types::*;
 /// details, `issuer_cert_pem` in the verdict and certificate check),
 /// `scomm_smime_add_revocation_v1`, `scomm_smime_ocsp_request_v1`, and
 /// `ocsp_urls`/`crl_urls` in certificate details.
-pub const ABI_VERSION: u32 = 14;
+/// 14: `scomm_smime_pop_rsa_decrypt_v2` replaces `scomm_smime_pop_rsa_decrypt`
+/// (OAEP label `SComm/Pubkey/1/decrypt_pop`).
+/// 15: `scomm_smime_split_attached_v1` (opaque-signed mail); standard
+/// recipients get AES-256-CBC EnvelopedData.
+pub const ABI_VERSION: u32 = 15;
