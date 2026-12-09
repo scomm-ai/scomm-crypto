@@ -446,3 +446,86 @@ fn boolean_verify_requires_the_supplied_key_to_be_the_signer() {
         );
     }
 }
+
+// Audit 2026-12-08 S3: hybrid S/MIME signatures.
+
+fn hybrid_bundle(classical: &str, pq: &str) -> KeyBundle {
+    let mut entries = crate::ec::entries(classical, crate::ec::Curve::P256, None).unwrap();
+    entries.push(pqc::mldsa_sign_entry(Some(pq), None).unwrap());
+    KeyBundle { v: 1, entries }
+}
+
+fn signer_count(sig: &[u8]) -> i32 {
+    let cms = CmsContentInfo::from_der(sig).unwrap();
+    unsafe { ffi::OPENSSL_sk_num(CMS_get0_SignerInfos(cms.as_ptr())) }
+}
+
+#[test]
+fn hybrid_signature_carries_both_signers_and_verifies() {
+    let bundle = hybrid_bundle("h@example.com", "h@example.com");
+    let sig = sign_hybrid(DATA, &bundle).unwrap();
+    assert_eq!(signer_count(&sig), 2);
+    // A standard client checks every SignerInfo; both must hold.
+    assert!(math_holds(&sig, DATA));
+    let v = verify(DATA, &sig, &[], Some("h@example.com")).unwrap();
+    assert_eq!(v.validity, SignatureValidity::CryptographicallyValid);
+    assert!(v.pq_signer_cert_pem.is_some());
+    // The classical signer speaks for the message.
+    let classical = bundle.entries.iter().find(|e| e.purpose == "signing" && e.alg == ALG_ECDSA_P256).unwrap();
+    assert_eq!(v.signer_cert_pem.as_deref().map(str::trim), Some(classical.cert_pem.trim()));
+}
+
+#[test]
+fn hybrid_signature_fails_when_either_half_fails() {
+    let bundle = hybrid_bundle("h@example.com", "h@example.com");
+    let sig = sign_hybrid(DATA, &bundle).unwrap();
+    let v = verify(b"other body", &sig, &[], Some("h@example.com")).unwrap();
+    assert_eq!(v.validity, SignatureValidity::CryptographicallyInvalid);
+    assert!(v.pq_signer_cert_pem.is_none());
+}
+
+#[test]
+fn hybrid_pair_from_two_identities_is_invalid() {
+    let bundle = hybrid_bundle("h@example.com", "mallory@example.com");
+    let sig = sign_hybrid(DATA, &bundle).unwrap();
+    let v = verify(DATA, &sig, &[], Some("h@example.com")).unwrap();
+    assert_eq!(v.validity, SignatureValidity::CryptographicallyInvalid);
+}
+
+#[test]
+fn two_classical_signers_are_not_a_hybrid_pair() {
+    let a = rsa_sign_entry("a@example.com").unwrap();
+    let b = rsa_sign_entry("a@example.com").unwrap();
+    let d = SignAlg::RsaPkcs1.digest();
+    let sig = sign_signers(
+        DATA,
+        &[(&a, SignAlg::RsaPkcs1, d), (&b, SignAlg::RsaPkcs1, d)],
+        None,
+    )
+    .unwrap();
+    let v = verify(DATA, &sig, &[], None).unwrap();
+    assert_eq!(v.validity, SignatureValidity::MalformedSignature);
+}
+
+#[test]
+fn hybrid_needs_both_keys() {
+    let only_pq = KeyBundle {
+        v: 1,
+        entries: vec![pqc::mldsa_sign_entry(Some("h@example.com"), None).unwrap()],
+    };
+    assert!(sign_hybrid(DATA, &only_pq).is_err());
+    let only_classical = KeyBundle {
+        v: 1,
+        entries: crate::ec::entries("h@example.com", crate::ec::Curve::P256, None).unwrap(),
+    };
+    assert!(sign_hybrid(DATA, &only_classical).is_err());
+}
+
+#[test]
+fn single_signer_reports_no_pq_signer() {
+    let entry = rsa_sign_entry("rsa@example.com").unwrap();
+    let sig = sign(DATA, &entry, SignAlg::RsaPkcs1).unwrap();
+    let v = verify(DATA, &sig, &[], None).unwrap();
+    assert_eq!(v.validity, SignatureValidity::CryptographicallyValid);
+    assert!(v.pq_signer_cert_pem.is_none());
+}

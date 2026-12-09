@@ -213,6 +213,9 @@ impl SmimeProvider for CmsSmime {
         options: &SignOptions,
     ) -> Result<Vec<u8>> {
         let bundle = KeyBundle::parse(private_key)?;
+        if options.algorithm == ALG_HYBRID_MLDSA65 {
+            return signed::sign_hybrid(data, &bundle);
+        }
         let alg = SignAlg::from_name(options.algorithm)
             .ok_or_else(|| SmimeError::UnsupportedAlgorithm(options.algorithm.to_string()))?;
         let entry = bundle

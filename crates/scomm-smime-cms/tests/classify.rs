@@ -19,7 +19,7 @@ fn inspect(message: &[u8]) -> MessageInfo {
 #[test]
 fn legacy_corpus_is_labeled_by_structure() {
     for (name, algorithm, pqc, classical) in [
-        ("rsa.cms", ALG_RSA_OAEP, false, false),
+        ("rsa.cms", ALG_RSA_OAEP, false, true),
         ("x25519.single.cms", ALG_X25519, false, true),
         ("x25519.multi.cms", ALG_X25519, false, true),
         ("x25519.armored.pem", ALG_X25519, false, true),
@@ -62,7 +62,8 @@ fn oid_bytes_inside_ciphertext_do_not_change_routing() {
     let info = inspect(&message);
     assert_eq!(info.algorithm, ALG_RSA_OAEP);
     assert!(!info.pqc);
-    assert!(!info.classical_recipient);
+    // RSA is a classical recipient (audit S6).
+    assert!(info.classical_recipient);
     // Still decrypted as an RSA message: the key unwraps and only CBC
     // padding or content is wrong, never a hybrid or X25519 key error.
     let err = CmsSmime::new()

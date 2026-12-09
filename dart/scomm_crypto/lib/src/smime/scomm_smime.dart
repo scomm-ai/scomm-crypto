@@ -46,6 +46,13 @@ const int scommSmimeAbiRevocation = 13;
 /// recipients get AES-256-CBC EnvelopedData.
 const int scommSmimeAbiOpaqueSigned = 15;
 
+/// ABI 16: `smime-hybrid-mldsa65` signs with a classical and an ML-DSA-65
+/// SignerInfo; the verdict's `pqSignerCertPem` (audit S3).
+const int scommSmimeAbiHybridSignature = 16;
+
+/// Signing algorithm name for the ABI 16 hybrid pair.
+const String scommSmimeHybridMldsa65 = 'smime-hybrid-mldsa65';
+
 /// RSA sizes [ScommSmime.createCsr] accepts.
 const List<int> scommSmimeCsrKeyBits = [2048, 3072];
 
@@ -602,6 +609,11 @@ class ScommSmime {
   int get abiVersion => _abiVersion();
 
   bool get supportsNistCurves => abiVersion >= 8;
+
+  /// Signs with [scommSmimeHybridMldsa65] and reports the post-quantum
+  /// signer in the verdict (ABI 16, audit S3).
+  bool get supportsHybridSignature =>
+      abiVersion >= scommSmimeAbiHybridSignature;
 
   // ABI 3 symbols are looked up on first use, so the older calls keep
   // working against an ABI 2 library until the native rev is bumped.

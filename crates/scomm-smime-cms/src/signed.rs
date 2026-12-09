@@ -298,14 +298,76 @@ fn sign_with_digest(
     digest: *const ffi::EVP_MD,
     bundle: Option<&KeyBundle>,
 ) -> Result<Vec<u8>> {
-    if entry.cert_pem.is_empty() {
+    sign_signers(data, &[(entry, alg, digest)], bundle)
+}
+
+/// The classical signing entry a hybrid signature pairs with ML-DSA-65:
+/// ECDSA first, then RSA, then Ed25519, so standard clients can check it.
+fn classical_signer(bundle: &KeyBundle) -> Option<(&KeyEntry, SignAlg)> {
+    let rank = |e: &KeyEntry| -> Option<(u8, SignAlg)> {
+        if e.cert_pem.is_empty() {
+            return None;
+        }
+        Some(match e.alg.as_str() {
+            ALG_ECDSA_P256 => (0, SignAlg::Ecdsa(crate::ec::Curve::P256)),
+            ALG_ECDSA_P384 => (0, SignAlg::Ecdsa(crate::ec::Curve::P384)),
+            ALG_ECDSA_P521 => (0, SignAlg::Ecdsa(crate::ec::Curve::P521)),
+            alg if alg.contains("rsa") => (1, SignAlg::RsaPkcs1),
+            ALG_ED25519 => (2, SignAlg::Ed25519),
+            _ => return None,
+        })
+    };
+    bundle
+        .signing_entries()
+        .filter_map(|e| rank(e).map(|(r, alg)| (r, e, alg)))
+        .min_by_key(|(r, _, _)| *r)
+        .map(|(_, e, alg)| (e, alg))
+}
+
+/// Audit 2026-12-08 S3: a post-quantum S/MIME signature is never pure. The
+/// SignedData carries two SignerInfos, a classical one (which standard
+/// clients check) and ML-DSA-65, and [verify] requires both. The bundle
+/// needs an ML-DSA-65 signing entry and a classical one, each with its
+/// certificate.
+pub(crate) fn sign_hybrid(data: &[u8], bundle: &KeyBundle) -> Result<Vec<u8>> {
+    let pq = bundle
+        .signing_entries()
+        .find(|e| e.alg == ALG_MLDSA65 && !e.cert_pem.is_empty())
+        .ok_or(SmimeError::NoSuitableSigningKey)?;
+    let (classical, alg) = classical_signer(bundle).ok_or(SmimeError::NoSuitableSigningKey)?;
+    sign_signers(
+        data,
+        &[
+            (classical, alg, alg.digest()),
+            (pq, SignAlg::MlDsa65, SignAlg::MlDsa65.digest()),
+        ],
+        Some(bundle),
+    )
+}
+
+/// Detached SignedData over `data` with one SignerInfo per signer, in
+/// order. The first signer picks the encryption certificate the signed
+/// attributes name (D2).
+fn sign_signers(
+    data: &[u8],
+    signers: &[(&KeyEntry, SignAlg, *const ffi::EVP_MD)],
+    bundle: Option<&KeyBundle>,
+) -> Result<Vec<u8>> {
+    let Some(&(first, _, _)) = signers.first() else {
         return Err(SmimeError::NoSuitableSigningKey);
+    };
+    let mut loaded = Vec::with_capacity(signers.len());
+    for &(entry, alg, digest) in signers {
+        if entry.cert_pem.is_empty() {
+            return Err(SmimeError::NoSuitableSigningKey);
+        }
+        let cert = X509::from_pem(entry.cert_pem.as_bytes())
+            .map_err(|_| ossl_failed(SmimeError::InvalidKey("X.509".into())))?;
+        let key = alg.private_key(entry)?;
+        loaded.push((entry, alg, digest, cert, key));
     }
-    let cert = X509::from_pem(entry.cert_pem.as_bytes())
-        .map_err(|_| ossl_failed(SmimeError::InvalidKey("X.509".into())))?;
-    let key = alg.private_key(entry)?;
     let encryption_cert = bundle
-        .and_then(|b| encryption_entry_for(b, entry))
+        .and_then(|b| encryption_entry_for(b, first))
         .map(|e| {
             X509::from_pem(e.cert_pem.as_bytes())
                 .map_err(|_| ossl_failed(SmimeError::InvalidKey("encryption certificate".into())))
@@ -314,11 +376,13 @@ fn sign_with_digest(
     // CA intermediates of the signing and encryption certificates, never a
     // root: the app stores intermediates only.
     let mut extra_certs: Vec<X509> = Vec::new();
-    for pem in [Some(&entry.chain_pem), bundle.and_then(|b| encryption_entry_for(b, entry)).map(|e| &e.chain_pem)]
-        .into_iter()
-        .flatten()
-        .filter(|p| !p.is_empty())
-    {
+    let chains = signers
+        .iter()
+        .map(|(e, _, _)| Some(&e.chain_pem))
+        .chain(std::iter::once(
+            bundle.and_then(|b| encryption_entry_for(b, first)).map(|e| &e.chain_pem),
+        ));
+    for pem in chains.flatten().filter(|p| !p.is_empty()) {
         for cert in X509::stack_from_pem(pem.as_bytes()).unwrap_or_default() {
             let der = cert.to_der().ok();
             if !extra_certs.iter().any(|c| c.to_der().ok() == der) {
@@ -344,31 +408,45 @@ fn sign_with_digest(
             return Err(ossl_failed(SmimeError::Internal("CMS_sign_ex".into())));
         }
         let cms = CmsContentInfo::from_ptr(raw);
-        let key_param = if alg == SignAlg::RsaPss {
-            CMS_KEY_PARAM
-        } else {
-            0
-        };
-        // Checks that the key belongs to the certificate.
-        let si = CMS_add1_signer(
-            cms.as_ptr(),
-            cert.as_ptr(),
-            key.as_ptr(),
-            digest,
-            flags | key_param,
-        );
-        if si.is_null() {
-            return Err(ossl_failed(SmimeError::InvalidKey(
-                "signing key and certificate".into(),
-            )));
-        }
-        // CMS_NOSMIMECAP keeps OpenSSL's own list (which offers 3DES and
-        // RC2) out; ours lists only what Scomm writes and reads.
-        add_signed_attribute(si, &capabilities_attribute(bundle))?;
-        if let Some(cert) = &encryption_cert {
-            for attr in key_preference_attributes(cert)? {
-                add_signed_attribute(si, &attr)?;
+        for (_, alg, digest, cert, key) in &loaded {
+            let key_param = if *alg == SignAlg::RsaPss {
+                CMS_KEY_PARAM
+            } else {
+                0
+            };
+            // Checks that the key belongs to the certificate.
+            let si = CMS_add1_signer(
+                cms.as_ptr(),
+                cert.as_ptr(),
+                key.as_ptr(),
+                *digest,
+                flags | key_param,
+            );
+            if si.is_null() {
+                return Err(ossl_failed(SmimeError::InvalidKey(
+                    "signing key and certificate".into(),
+                )));
             }
+            // CMS_NOSMIMECAP keeps OpenSSL's own list (which offers 3DES and
+            // RC2) out; ours lists only what Scomm writes and reads.
+            add_signed_attribute(si, &capabilities_attribute(bundle))?;
+            if let Some(cert) = &encryption_cert {
+                for attr in key_preference_attributes(cert)? {
+                    add_signed_attribute(si, &attr)?;
+                }
+            }
+            if *alg == SignAlg::RsaPss {
+                let ctx = CMS_SignerInfo_get0_pkey_ctx(si);
+                if ctx.is_null()
+                    || EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_PSS_PADDING) <= 0
+                    || EVP_PKEY_CTX_set_rsa_pss_saltlen(ctx, PSS_SALT_LEN) <= 0
+                    || EVP_PKEY_CTX_set_rsa_mgf1_md(ctx, ffi::EVP_sha256()) <= 0
+                {
+                    return Err(ossl_failed(SmimeError::Internal("RSA-PSS".into())));
+                }
+            }
+        }
+        if let Some(cert) = &encryption_cert {
             if CMS_add1_cert(cms.as_ptr(), cert.as_ptr()) != 1 {
                 return Err(ossl_failed(SmimeError::Internal("certificates".into())));
             }
@@ -376,16 +454,6 @@ fn sign_with_digest(
         for cert in &extra_certs {
             if CMS_add1_cert(cms.as_ptr(), cert.as_ptr()) != 1 {
                 return Err(ossl_failed(SmimeError::Internal("certificates".into())));
-            }
-        }
-        if alg == SignAlg::RsaPss {
-            let ctx = CMS_SignerInfo_get0_pkey_ctx(si);
-            if ctx.is_null()
-                || EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_PSS_PADDING) <= 0
-                || EVP_PKEY_CTX_set_rsa_pss_saltlen(ctx, PSS_SALT_LEN) <= 0
-                || EVP_PKEY_CTX_set_rsa_mgf1_md(ctx, ffi::EVP_sha256()) <= 0
-            {
-                return Err(ossl_failed(SmimeError::Internal("RSA-PSS".into())));
             }
         }
         let input = ffi::BIO_new_mem_buf(data.as_ptr().cast(), len);
@@ -531,35 +599,67 @@ pub(crate) fn verify_with_algorithms(
     for c in known {
         known_stack.push(c.clone()).map_err(internal)?;
     }
-    let (cert, weak_digest) = unsafe {
+    // One signer, or the S3 hybrid pair: one classical and one ML-DSA-65.
+    let (cert, weak_digest, pq_cert) = unsafe {
         let infos = CMS_get0_SignerInfos(cms.as_ptr());
-        if infos.is_null() || ffi::OPENSSL_sk_num(infos) != 1 {
+        let count = if infos.is_null() {
+            0
+        } else {
+            ffi::OPENSSL_sk_num(infos)
+        };
+        if count != 1 && count != 2 {
             let _ = openssl::error::ErrorStack::get();
             return Ok(base);
         }
         CMS_set1_signers_certs(cms.as_ptr(), known_stack.as_ptr(), 0);
-        let si = ffi::OPENSSL_sk_value(infos, 0);
-        let (mut pk, mut signer, mut dig, mut sig) = (
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-        );
-        CMS_SignerInfo_get0_algs(si, &mut pk, &mut signer, &mut dig, &mut sig);
+        let mut signers = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let si = ffi::OPENSSL_sk_value(infos, i);
+            let (mut pk, mut signer, mut dig, mut sig) = (
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            CMS_SignerInfo_get0_algs(si, &mut pk, &mut signer, &mut dig, &mut sig);
+            let pq = algorithm_oid(sig).as_deref() == Some(OID_MLDSA65_TEXT);
+            signers.push((signer, dig, sig, pq));
+        }
+        let pq_count = signers.iter().filter(|s| s.3).count();
+        if count == 2 && pq_count != 1 {
+            let _ = openssl::error::ErrorStack::get();
+            return Ok(base);
+        }
+        // The classical signer speaks for the message; alone, the only one.
+        let main = if count == 2 {
+            *signers.iter().find(|s| !s.3).expect("one classical signer")
+        } else {
+            signers[0]
+        };
         if let Some(algorithms) = algorithms {
-            algorithms.digest_oid = algorithm_oid(dig);
-            algorithms.signature_oid = algorithm_oid(sig);
+            algorithms.digest_oid = algorithm_oid(main.1);
+            algorithms.signature_oid = algorithm_oid(main.2);
         }
         let _ = openssl::error::ErrorStack::get();
-        if signer.is_null() {
+        if signers.iter().any(|s| s.0.is_null()) {
             return Ok(SignatureVerdict {
                 validity: SignatureValidity::UnknownSigner,
                 ..base
             });
         }
-        (X509Ref::from_ptr(signer).to_owned(), digest_is_weak(dig))
+        let pq_cert = (count == 2)
+            .then(|| signers.iter().find(|s| s.3))
+            .flatten()
+            .map(|s| X509Ref::from_ptr(s.0).to_owned());
+        (
+            X509Ref::from_ptr(main.0).to_owned(),
+            signers.iter().any(|s| digest_is_weak(s.1)),
+            pq_cert,
+        )
     };
-    // Signature math only; the chain is judged separately below.
+    // Signature math only; the chain is judged separately below. Without
+    // CMS_VERIFY_PARTIAL every SignerInfo must verify, so a hybrid pair
+    // cannot pass on one of its signatures (S3).
     let math = cms
         .verify(
             Some(&known_stack),
@@ -584,6 +684,11 @@ pub(crate) fn verify_with_algorithms(
     let weak_key = key.id() == Id::RSA && key.bits() < 2048;
     let judged = chain_status(&cert, &untrusted, CertPurpose::SmimeSign);
     let chain = judged.status;
+    // Both halves of a hybrid pair must belong to one identity.
+    let same_identity = pq_cert
+        .as_ref()
+        .is_none_or(|pq| shares_email(&cert, pq));
+    let math = math && same_identity;
     Ok(SignatureVerdict {
         validity: if math {
             SignatureValidity::CryptographicallyValid
@@ -611,7 +716,30 @@ pub(crate) fn verify_with_algorithms(
             .map(|now| cert.not_after() < now)
             .unwrap_or(false),
         ca_certs_pem: ca_certs_pem(&untrusted),
+        pq_signer_cert_pem: pq_cert
+            .as_ref()
+            .filter(|_| math)
+            .and_then(|c| c.to_pem().ok())
+            .and_then(|p| String::from_utf8(p).ok()),
     })
+}
+
+const OID_MLDSA65_TEXT: &str = "2.16.840.1.101.3.4.3.18";
+
+/// Whether two certificates name a common email address.
+fn shares_email(a: &X509Ref, b: &X509Ref) -> bool {
+    let emails = |c: &X509Ref| -> Vec<String> {
+        c.subject_alt_names()
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(|n| n.email().map(|e| e.to_ascii_lowercase()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let theirs = emails(b);
+    emails(a).iter().any(|e| theirs.contains(e))
 }
 
 /// The certificate in [certs] that the signer's encryption-key preference
@@ -621,7 +749,7 @@ pub(crate) fn verify_with_algorithms(
 fn preferred_encryption_cert(cms: &CmsContentInfo, certs: &Stack<X509>) -> Option<X509> {
     let wanted = unsafe {
         let infos = CMS_get0_SignerInfos(cms.as_ptr());
-        if infos.is_null() || ffi::OPENSSL_sk_num(infos) != 1 {
+        if infos.is_null() || ffi::OPENSSL_sk_num(infos) < 1 {
             return None;
         }
         let si = ffi::OPENSSL_sk_value(infos, 0);

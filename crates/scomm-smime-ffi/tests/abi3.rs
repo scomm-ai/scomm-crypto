@@ -65,8 +65,8 @@ fn pqc_key_for(userid: &[u8]) -> (Vec<u8>, Vec<u8>) {
 const DATA: &[u8] = b"abi 3 data";
 
 #[test]
-fn abi_is_15_and_every_symbol_is_linked() {
-    assert_eq!(scomm_smime_abi_version(), 15);
+fn abi_is_16_and_every_symbol_is_linked() {
+    assert_eq!(scomm_smime_abi_version(), 16);
     assert_ne!(link_anchor(), 0);
 }
 
@@ -615,4 +615,47 @@ fn create_csr_returns_a_request_and_its_key() {
     assert_eq!(code, 5);
     let (code, _) = take(|o, l| unsafe { scomm_smime_create_csr(b"{".as_ptr(), 1, o, l) });
     assert_eq!(code, 1);
+}
+
+/// ABI 16 (audit S3): the hybrid name signs with a classical and an
+/// ML-DSA-65 SignerInfo, and the verdict names the post-quantum signer.
+#[test]
+fn hybrid_signature_through_the_abi() {
+    let (public, secret) = pqc_key();
+    let alg = b"smime-hybrid-mldsa65";
+    let (code, sig) = take(|o, l| unsafe {
+        scomm_smime_sign_detached(
+            DATA.as_ptr(),
+            DATA.len(),
+            secret.as_ptr(),
+            secret.len(),
+            ptr::null(),
+            0,
+            alg.as_ptr(),
+            alg.len(),
+            o,
+            l,
+        )
+    });
+    assert_eq!(code, 0);
+    let sender = b"dana@example.com";
+    let (code, verdict) = take(|o, l| unsafe {
+        scomm_smime_verify_detached(
+            DATA.as_ptr(),
+            DATA.len(),
+            sig.as_ptr(),
+            sig.len(),
+            public.as_ptr(),
+            public.len(),
+            sender.as_ptr(),
+            sender.len(),
+            o,
+            l,
+        )
+    });
+    assert_eq!(code, 0);
+    let v = json(&verdict);
+    assert_eq!(v["validity"], "valid");
+    assert_eq!(v["email_match"], true);
+    assert!(v["pq_signer_cert_pem"].as_str().unwrap().contains("BEGIN CERTIFICATE"));
 }

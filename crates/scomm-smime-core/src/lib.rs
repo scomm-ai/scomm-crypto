@@ -37,4 +37,8 @@ pub use types::*;
 /// (OAEP label `SComm/Pubkey/1/decrypt_pop`).
 /// 15: `scomm_smime_split_attached_v1` (opaque-signed mail); standard
 /// recipients get AES-256-CBC EnvelopedData.
-pub const ABI_VERSION: u32 = 15;
+/// 16: `smime-hybrid-mldsa65` signs with two SignerInfos (classical and
+///     ML-DSA-65); verify accepts that pair, needs both, and reports
+///     `pq_signer_cert_pem`; RSA counts as a classical recipient (audit
+///     2026-12-08 S3, S6).
+pub const ABI_VERSION: u32 = 16;

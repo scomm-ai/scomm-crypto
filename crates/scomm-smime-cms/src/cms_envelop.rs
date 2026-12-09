@@ -41,11 +41,14 @@ pub fn inspect_cms(cms: &[u8]) -> Result<MessageInfo> {
             let ec = recipients.contains(&Recipient::KeyAgreement);
             let x25519 = recipients.contains(&Recipient::LegacyX25519)
                 || recipients.contains(&Recipient::ScommKem(Scheme::X25519));
+            // Audit 2026-12-08 S6: RSA is classical too.
+            let rsa = recipients.contains(&Recipient::KeyTransport)
+                || recipients.contains(&Recipient::LegacyKeyTransport);
             MessageInfo {
                 encrypted: true,
                 signed: false,
                 pqc: hybrid,
-                classical_recipient: x25519 || ec,
+                classical_recipient: x25519 || ec || rsa,
                 algorithm: if hybrid {
                     ALG_MLKEM_HYBRID
                 } else if ec {

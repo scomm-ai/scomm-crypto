@@ -95,6 +95,7 @@ fn sign_algorithm(name: &[u8]) -> Result<&'static str> {
     [
         ALG_ED25519,
         ALG_MLDSA65,
+        ALG_HYBRID_MLDSA65,
         ALG_RSA_PSS,
         ALG_RSA_PKCS1,
         ALG_ECDSA_P256,
@@ -217,6 +218,7 @@ fn verdict_json(v: &SignatureVerdict) -> String {
         "issuer_cert_pem": v.issuer_cert_pem,
         "certificate_expired_now": v.certificate_expired_now,
         "ca_certs_pem": v.ca_certs_pem,
+        "pq_signer_cert_pem": v.pq_signer_cert_pem,
     })
     .to_string()
 }

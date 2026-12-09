@@ -274,6 +274,7 @@ class SmimeSignatureVerdict {
     this.caCertsPem = const [],
     this.revocation = SmimeRevocation.notChecked,
     this.issuerCertPem,
+    this.pqSignerCertPem,
   });
 
   final SmimeValidity validity;
@@ -319,6 +320,13 @@ class SmimeSignatureVerdict {
   /// trusted: what an OCSP request names (ABI 13).
   final String? issuerCertPem;
 
+  /// The ML-DSA-65 signer's certificate (PEM) when the message carries the
+  /// hybrid pair, both signatures verified (ABI 16, audit S3).
+  final String? pqSignerCertPem;
+
+  /// A classical and a post-quantum signature, both verified.
+  bool get isHybrid => pqSignerCertPem != null;
+
   bool get isValid => validity == SmimeValidity.valid;
   bool get isLegacy => format == 's0';
 
@@ -340,6 +348,7 @@ class SmimeSignatureVerdict {
         json['revocation_details'],
       ),
       issuerCertPem: json['issuer_cert_pem'] as String?,
+      pqSignerCertPem: json['pq_signer_cert_pem'] as String?,
       caCertsPem: [
         for (final s in json['ca_certs_pem'] as List? ?? const [])
           if (s is String) s,

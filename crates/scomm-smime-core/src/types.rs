@@ -237,6 +237,9 @@ pub struct SignatureVerdict {
     /// The CA certificates the message carries, as PEM, for the app's
     /// intermediate cache (task 4.6). Never trusted by being here.
     pub ca_certs_pem: Vec<String>,
+    /// The ML-DSA-65 signer's certificate when the message carries the S3
+    /// hybrid pair (both signatures verified), as PEM; `None` otherwise.
+    pub pq_signer_cert_pem: Option<String>,
 }
 
 impl SignatureVerdict {
@@ -256,6 +259,7 @@ impl SignatureVerdict {
             issuer_cert_pem: None,
             certificate_expired_now: false,
             ca_certs_pem: Vec::new(),
+            pq_signer_cert_pem: None,
         }
     }
 }
@@ -346,3 +350,6 @@ pub const ALG_ECDH_P521: &str = "smime-ecdh-p521";
 pub const ALG_ED25519: &str = "smime-ed25519";
 pub const ALG_MLKEM_HYBRID: &str = "smime-mlkem768-x25519";
 pub const ALG_MLDSA65: &str = "pqc-mldsa65";
+/// Sign with the S3 hybrid pair: a classical SignerInfo and an ML-DSA-65
+/// one (audit 2026-12-08). ABI 16.
+pub const ALG_HYBRID_MLDSA65: &str = "smime-hybrid-mldsa65";
