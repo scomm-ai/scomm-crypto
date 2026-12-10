@@ -11,15 +11,18 @@ Since then: OpenPGP ABI 8 adds `scomm_openpgp_pop_sign_raw` and
 `scomm_smime_pop_rsa_decrypt_v2`, which decrypts key directory RSA
 challenges only under the OAEP label `SComm/Pubkey/1/decrypt_pop`, so it
 cannot open a mail content key (audit 2026-12-08 S4). S/MIME ABI 15 adds
-`scomm_smime_split_attached_v1` for opaque-signed mail (audit A2).
+`scomm_smime_split_attached_v1` for opaque-signed mail (audit A2). S/MIME ABI 17
+adds `scomm_smime_signature_digest_v1` (the digest a SignedData uses, for
+`micalg`) and `scomm_smime_encrypt_v2` (encrypt with options: AES-256-GCM, RSA
+PKCS#1 v1.5 key transport per recipient).
 
 | File | Source | Content |
 |---|---|---|
-| `exports.txt` | `dumpbin /exports`, `nm -D` | The 101 `scomm_*` symbols of the built library |
+| `exports.txt` | `dumpbin /exports`, `nm -D` | The 103 `scomm_*` symbols of the built library |
 | `signatures.txt` | `crates/*-ffi/src` | Every `extern "C"` export, normalised |
 | `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (73) |
-| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (98) |
-| `crosscheck.txt` | all three | Exports not in a header (26) or not bound in Dart (3) |
+| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (100) |
+| `crosscheck.txt` | all three | Exports not in a header (28) or not bound in Dart (3) |
 | `error-codes.tsv` | `crates/*-core/src/error.rs` | Every error code per family. Codes 12 and 13 mean different things in the two families. |
 | `headers/`, `headers.sha256` | `include/*.h` | The headers, byte for byte (LF) |
 

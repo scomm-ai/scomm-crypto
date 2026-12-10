@@ -70,6 +70,7 @@ scomm_smime_decrypt
 scomm_smime_decrypt_ex
 scomm_smime_decrypt_with_details_v1
 scomm_smime_encrypt
+scomm_smime_encrypt_v2
 scomm_smime_export_public
 scomm_smime_generate
 scomm_smime_generate_with_validity
@@ -93,6 +94,7 @@ scomm_smime_set_org_anchors_v1
 scomm_smime_set_trust_roots
 scomm_smime_sign
 scomm_smime_sign_detached
+scomm_smime_signature_digest_v1
 scomm_smime_split_attached_v1
 scomm_smime_test_passphrase
 scomm_smime_verify
