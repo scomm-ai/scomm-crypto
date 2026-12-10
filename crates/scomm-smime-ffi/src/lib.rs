@@ -7,7 +7,8 @@ use std::slice;
 
 use scomm_smime_cms::{
     add_intermediates, add_mldsa_certificates, add_revocation, ocsp_request, cert_info, reissue_self_signed, check_certificate, create_csr, import, remove_entries, set_org_anchors,
-    set_trust_roots, with_verify_time, CmsSmime, DecryptEnvelope, MAX_PLAINTEXT_LEN,
+    rsa_certificate_ders, set_trust_roots, signature_digest_oid, with_verify_time, with_write_options, CmsSmime,
+    DecryptEnvelope, SignatureAlgorithms, WriteOptions, MAX_PLAINTEXT_LEN,
 };
 use scomm_smime_core::*;
 use serde_json::json;
@@ -221,6 +222,17 @@ fn verdict_json(v: &SignatureVerdict) -> String {
         "pq_signer_cert_pem": v.pq_signer_cert_pem,
     })
     .to_string()
+}
+
+/// [verdict_json] plus the ABI 17 signer fields: why an untrusted chain is
+/// untrusted, the claimed signing time and the signer's SMIMECapabilities.
+fn verdict_json_with(v: &SignatureVerdict, a: &SignatureAlgorithms) -> String {
+    let mut out: serde_json::Value =
+        serde_json::from_str(&verdict_json(v)).unwrap_or_else(|_| json!({}));
+    out["chain_detail"] = json!(a.chain_detail);
+    out["signing_time"] = json!(a.signing_time);
+    out["smime_capabilities"] = json!(a.capabilities);
+    out.to_string()
 }
 
 #[no_mangle]
@@ -1124,6 +1136,32 @@ pub unsafe extern "C" fn scomm_smime_decrypt_with_details_v1(
         if let Some(count) = envelope.recipient_records {
             evidence["recipientRecordCount"] = json!({"state":"declared","value":count});
         }
+        // ABI 17: the content cipher (observed once the content opened) and
+        // the recipient records by issuer and serial or key id.
+        let cipher_state = if opened.is_ok() { "observed" } else { "declared" };
+        let ca_certs = envelope
+            .details
+            .as_ref()
+            .map(|d| d.ca_certs_pem.clone())
+            .unwrap_or_default();
+        if let Some(d) = envelope.details.as_ref() {
+            if let Some(oid) = d.content_cipher_oid.as_ref() {
+                evidence["contentCipher"] =
+                    json!({"state":cipher_state,"value":{"namespace":"oid","id":oid}});
+            }
+            evidence["recipients"] = json!({
+                "complete": envelope.recipient_records == Some(d.recipients.len()),
+                "knownCount": envelope.recipient_records,
+                "entries": d.recipients.iter().map(|r| json!({
+                    "kind": r.kind,
+                    "issuer": r.issuer,
+                    "serial": r.serial,
+                    "keyId": r.key_id,
+                    "keyAlgorithm": r.key_algorithm,
+                    "matched": r.matched,
+                })).collect::<Vec<_>>(),
+            });
+        }
         let pt = match opened {
             Ok(result) => result,
             Err(error) => {
@@ -1144,7 +1182,12 @@ pub unsafe extern "C" fn scomm_smime_decrypt_with_details_v1(
                 return Err(error);
             }
         };
-        let meta = json!({"format": pt.format, "algorithm": pt.algorithm}).to_string();
+        let meta = json!({
+            "format": pt.format,
+            "algorithm": pt.algorithm,
+            "ca_certs_pem": ca_certs,
+        })
+        .to_string();
         let integrity = match pt.format.as_str() {
             FORMAT_F1 => json!({"state":"verified","value":"aead_passed"}),
             FORMAT_F0_STD | FORMAT_F0_SCOMM => {
@@ -1209,8 +1252,8 @@ pub unsafe extern "C" fn scomm_smime_verify_detached_with_details_v1(
         }
         let provenance = if valid { "observed" } else { "declared" };
         for (field, oid) in [
-            ("digestAlgorithm", algorithms.digest_oid),
-            ("signatureAlgorithm", algorithms.signature_oid),
+            ("digestAlgorithm", algorithms.digest_oid.clone()),
+            ("signatureAlgorithm", algorithms.signature_oid.clone()),
         ] {
             if let Some(oid) = oid {
                 evidence[field] = json!({
@@ -1229,7 +1272,7 @@ pub unsafe extern "C" fn scomm_smime_verify_detached_with_details_v1(
             "operation": "verify_detached", "state": state, "evidence": evidence,
         })
         .to_string();
-        write_buf(verdict_json(&result).as_bytes(), verdict, verdict_len);
+        write_buf(verdict_json_with(&result, &algorithms).as_bytes(), verdict, verdict_len);
         write_buf(metadata.as_bytes(), details, details_len);
         Ok(0)
     })
@@ -1261,6 +1304,93 @@ pub unsafe extern "C" fn scomm_smime_split_attached_v1(
         let (data, detached) = scomm_smime_cms::split_attached(read_slice(signed, signed_len))?;
         write_buf(&data, content, content_len);
         write_buf(&detached, signature, signature_len);
+        Ok(0)
+    })
+}
+
+/// ABI 17. The digest OID (dotted text) of the classical SignerInfo in a
+/// SignedData, DER or PEM, for the `micalg` of a rewrapped opaque signature.
+/// Fails as a malformed message when none can be read.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_signature_digest_v1(
+    signature: *const u8,
+    signature_len: usize,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() {
+        return 1;
+    }
+    *out = ptr::null_mut();
+    *out_len = 0;
+    run(|| {
+        clear_error();
+        let oid = signature_digest_oid(read_slice(signature, signature_len))
+            .ok_or(SmimeError::MalformedMessage)?;
+        write_buf(oid.as_bytes(), out, out_len);
+        Ok(0)
+    })
+}
+
+/// ABI 17. `scomm_smime_encrypt` with the app's per-message choices, as
+/// JSON `{"content_cipher":"gcm"|"auto","rsa_pkcs1_v15":[index]}` (design
+/// D5 and Q2 of `add-smime-certificate-details`). Empty options behave as
+/// `scomm_smime_encrypt`.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_encrypt_v2(
+    plaintext: *const u8,
+    plaintext_len: usize,
+    recipients: *const u8,
+    recipients_len: usize,
+    armored: i32,
+    options: *const u8,
+    options_len: usize,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() {
+        return 1;
+    }
+    *out = ptr::null_mut();
+    *out_len = 0;
+    let plaintext = read_slice(plaintext, plaintext_len).to_vec();
+    let recipients = read_slice(recipients, recipients_len).to_vec();
+    let options = read_slice(options, options_len).to_vec();
+    run(|| {
+        clear_error();
+        // `content_cipher` "gcm": every recipient reads AES-256-GCM; anything
+        // else keeps the ABI 16 choice. `rsa_pkcs1_v15`: recipient indexes
+        // whose RSA certificates do not list RSAES-OAEP.
+        let opts: serde_json::Value = if options.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_slice(&options)
+                .map_err(|_| SmimeError::InvalidArgument("encrypt options".into()))?
+        };
+        let recips = parse_recipients(&recipients)?;
+        let mut pkcs1 = Vec::new();
+        for index in opts["rsa_pkcs1_v15"].as_array().into_iter().flatten() {
+            let key = index
+                .as_u64()
+                .and_then(|i| recips.get(i as usize))
+                .ok_or_else(|| SmimeError::InvalidArgument("rsa_pkcs1_v15 index".into()))?;
+            pkcs1.extend(rsa_certificate_ders(key));
+        }
+        let write = WriteOptions {
+            gcm: opts["content_cipher"] == "gcm",
+            rsa_pkcs1_v15: pkcs1,
+        };
+        let refs: Vec<&[u8]> = recips.iter().map(|v| v.as_slice()).collect();
+        let ct = with_write_options(write, || {
+            engine().encrypt(
+                &plaintext,
+                &refs,
+                &EncryptOptions {
+                    armored: armored != 0,
+                },
+            )
+        })?;
+        unsafe { write_buf(&ct, out, out_len) };
         Ok(0)
     })
 }
@@ -1314,8 +1444,8 @@ pub unsafe extern "C" fn scomm_smime_verify_detached_with_details_v2(
         }
         let provenance = if valid { "observed" } else { "declared" };
         for (field, oid) in [
-            ("digestAlgorithm", algorithms.digest_oid),
-            ("signatureAlgorithm", algorithms.signature_oid),
+            ("digestAlgorithm", algorithms.digest_oid.clone()),
+            ("signatureAlgorithm", algorithms.signature_oid.clone()),
         ] {
             if let Some(oid) = oid {
                 evidence[field] = json!({
@@ -1334,7 +1464,7 @@ pub unsafe extern "C" fn scomm_smime_verify_detached_with_details_v2(
             "operation": "verify_detached", "state": state, "evidence": evidence,
         })
         .to_string();
-        write_buf(verdict_json(&result).as_bytes(), verdict, verdict_len);
+        write_buf(verdict_json_with(&result, &algorithms).as_bytes(), verdict, verdict_len);
         write_buf(metadata.as_bytes(), details, details_len);
         Ok(0)
     })
@@ -1401,7 +1531,7 @@ pub extern "C" fn scomm_smime_max_plaintext_len() -> usize {
 /// Referenced by `libscomm_openpgp` so the linker keeps these CMS exports
 /// in the one client library.
 pub fn link_anchor() -> usize {
-    let exports: [*const (); 40] = [
+    let exports: [*const (); 42] = [
         scomm_smime_buffer_free as *const (),
         scomm_smime_last_error as *const (),
         scomm_smime_inspect as *const (),
@@ -1442,6 +1572,8 @@ pub fn link_anchor() -> usize {
         scomm_smime_add_revocation_v1 as *const (),
         scomm_smime_ocsp_request_v1 as *const (),
         scomm_smime_split_attached_v1 as *const (),
+        scomm_smime_signature_digest_v1 as *const (),
+        scomm_smime_encrypt_v2 as *const (),
     ];
     exports
         .iter()

@@ -29,6 +29,25 @@ use crate::revocation;
 const ERR_CERT_NOT_YET_VALID: i32 = 9;
 const ERR_CERT_HAS_EXPIRED: i32 = 10;
 const ERR_INVALID_PURPOSE: i32 = 26;
+const ERR_UNABLE_TO_GET_ISSUER_CERT: i32 = 2;
+const ERR_DEPTH_ZERO_SELF_SIGNED_CERT: i32 = 18;
+const ERR_SELF_SIGNED_CERT_IN_CHAIN: i32 = 19;
+const ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY: i32 = 20;
+const ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE: i32 = 21;
+
+/// Why an untrusted chain is untrusted (ABI 17): `chain_incomplete` (an
+/// issuer is missing), `self_signed` (the certificate is its own issuer) or
+/// `unknown_ca` (the chain ends at a CA nobody trusts).
+pub(crate) fn untrusted_detail(error: i32) -> Option<&'static str> {
+    match error {
+        ERR_UNABLE_TO_GET_ISSUER_CERT
+        | ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY
+        | ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE => Some("chain_incomplete"),
+        ERR_DEPTH_ZERO_SELF_SIGNED_CERT => Some("self_signed"),
+        ERR_SELF_SIGNED_CERT_IN_CHAIN => Some("unknown_ca"),
+        _ => None,
+    }
+}
 
 struct Roots {
     sign: X509Store,
@@ -355,6 +374,8 @@ pub(crate) struct Judged {
     pub status: ChainStatus,
     pub org_anchor_id: Option<String>,
     pub issuer: Option<X509>,
+    /// For [ChainStatus::UntrustedRoot]: [untrusted_detail].
+    pub detail: Option<&'static str>,
 }
 
 impl Judged {
@@ -395,18 +416,19 @@ pub(crate) fn chain_status(
 ) -> Judged {
     let helped = with_helpers(untrusted);
     let untrusted = helped.as_deref().unwrap_or(untrusted);
-    let (status, issuer) = root_status(cert, untrusted, purpose);
-    let judged = |status, org_anchor_id, issuer| Judged {
+    let (status, issuer, detail) = root_status(cert, untrusted, purpose);
+    let judged = |status, org_anchor_id, issuer, detail| Judged {
         status,
         org_anchor_id,
         issuer,
+        detail,
     };
     if status != ChainStatus::UntrustedRoot {
-        return judged(status, None, issuer);
+        return judged(status, None, issuer, None);
     }
     match org_anchor_for(cert, untrusted, purpose) {
-        Some((id, issuer)) => judged(ChainStatus::TrustedOrgAnchor, Some(id), issuer),
-        None => judged(status, None, None),
+        Some((id, issuer)) => judged(ChainStatus::TrustedOrgAnchor, Some(id), issuer, None),
+        None => judged(status, None, None, detail),
     }
 }
 
@@ -414,41 +436,38 @@ fn root_status(
     cert: &X509Ref,
     untrusted: &StackRef<X509>,
     purpose: CertPurpose,
-) -> (ChainStatus, Option<X509>) {
+) -> (ChainStatus, Option<X509>, Option<&'static str>) {
     let now = match verify_at() {
         Some(t) => Asn1Time::from_unix(t),
         None => Asn1Time::days_from_now(0),
     };
     let Ok(now) = now else {
-        return (ChainStatus::UntrustedRoot, None);
+        return (ChainStatus::UntrustedRoot, None, None);
     };
     if cert.not_before() > now {
-        return (ChainStatus::NotYetValid, None);
+        return (ChainStatus::NotYetValid, None, None);
     }
     if cert.not_after() < now {
-        return (ChainStatus::Expired, None);
+        return (ChainStatus::Expired, None, None);
     }
     let guard = ROOTS.read().unwrap_or_else(|e| e.into_inner());
     let Some(roots) = guard.as_ref() else {
-        return (ChainStatus::UntrustedRoot, None);
+        return (ChainStatus::UntrustedRoot, None, None);
     };
     let store = match purpose {
         CertPurpose::SmimeSign => &roots.sign,
         CertPurpose::SmimeEncrypt => &roots.encrypt,
     };
-    let status = match verify(store, cert, untrusted) {
-        Ok((e, issuer)) if e == X509VerifyResult::OK => {
-            return (ChainStatus::TrustedRoot, issuer);
-        }
+    match verify(store, cert, untrusted) {
+        Ok((e, issuer)) if e == X509VerifyResult::OK => (ChainStatus::TrustedRoot, issuer, None),
         Ok((e, _)) => match e.as_raw() {
-            ERR_INVALID_PURPOSE => ChainStatus::WrongPurpose,
-            ERR_CERT_HAS_EXPIRED => ChainStatus::Expired,
-            ERR_CERT_NOT_YET_VALID => ChainStatus::NotYetValid,
-            _ => ChainStatus::UntrustedRoot,
+            ERR_INVALID_PURPOSE => (ChainStatus::WrongPurpose, None, None),
+            ERR_CERT_HAS_EXPIRED => (ChainStatus::Expired, None, None),
+            ERR_CERT_NOT_YET_VALID => (ChainStatus::NotYetValid, None, None),
+            raw => (ChainStatus::UntrustedRoot, None, untrusted_detail(raw)),
         },
-        Err(_) => ChainStatus::UntrustedRoot,
-    };
-    (status, None)
+        Err(_) => (ChainStatus::UntrustedRoot, None, None),
+    }
 }
 
 /// Checks a certificate the app holds (for example an external recipient

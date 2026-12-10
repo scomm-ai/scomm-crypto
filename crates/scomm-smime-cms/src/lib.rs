@@ -21,14 +21,34 @@ pub use attached::split_attached;
 pub use certinfo::{cert_info, CertInfo};
 pub use csr::{create_csr, CsrRequest, CsrResult, CSR_KEY_BITS};
 pub use import::{import, ImportResult, ImportedCertificate, MAX_IMPORT_FILE_LEN};
-pub use classify::{inspect_public_envelope, MAX_MESSAGE_LEN, MAX_PLAINTEXT_LEN};
+pub use classify::{
+    inspect_public_envelope, EnvelopeDetails, RecipientRecord, MAX_MESSAGE_LEN, MAX_PLAINTEXT_LEN,
+};
 pub use ee_cert::reissue_self_signed;
 pub use pqc::add_mldsa_certificates;
 pub use trust::{
     add_intermediates, check_certificate, set_org_anchors, set_trust_roots, with_verify_time,
 };
 pub use revocation::{add_revocation, ocsp_request};
-pub use signed::SignatureAlgorithms;
+pub use kekri::{with_write_options, WriteOptions};
+
+/// DER of every RSA encryption certificate in a recipient key (a bundle or a
+/// PEM certificate), for [WriteOptions::rsa_pkcs1_v15] (ABI 17).
+pub fn rsa_certificate_ders(key: &[u8]) -> Vec<Vec<u8>> {
+    let Ok(bundle) = KeyBundle::parse(key) else {
+        return Vec::new();
+    };
+    let out = bundle
+        .encryption_entries()
+        .filter(|e| !e.cert_pem.is_empty())
+        .filter_map(|e| openssl::x509::X509::from_pem(e.cert_pem.as_bytes()).ok())
+        .filter(|c| c.public_key().is_ok_and(|k| k.id() == openssl::pkey::Id::RSA))
+        .filter_map(|c| c.to_der().ok())
+        .collect();
+    let _ = openssl::error::ErrorStack::get();
+    out
+}
+pub use signed::{signature_digest_oid, SignatureAlgorithms};
 
 use scomm_smime_core::*;
 
@@ -70,6 +90,9 @@ pub fn remove_entries(secret_bundle: &[u8], spkis: &[String]) -> Result<Vec<u8>>
 pub struct DecryptEnvelope {
     pub format: Option<&'static str>,
     pub recipient_records: Option<usize>,
+    /// ABI 17: cipher, recipient identifiers and `originatorInfo` CA
+    /// certificates of a standard envelope.
+    pub details: Option<EnvelopeDetails>,
 }
 
 pub struct CmsSmime;

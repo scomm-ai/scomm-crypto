@@ -152,6 +152,30 @@ void main() {
     );
   });
 
+  test('ABI 17 signer details are read and default when absent', () {
+    final v = SmimeSignatureVerdict.fromJson({
+      'validity': 'valid',
+      'chain': 'untrusted-root',
+      'chain_detail': 'chain_incomplete',
+      'signing_time': 1796905820,
+      'smime_capabilities': ['2.16.840.1.101.3.4.1.42', 7],
+    });
+    expect(v.chainDetail, 'chain_incomplete');
+    expect(v.signingTime, DateTime.utc(2026, 12, 10, 12, 30, 20));
+    expect(v.smimeCapabilities, ['2.16.840.1.101.3.4.1.42']);
+    final old = SmimeSignatureVerdict.fromJson({
+      'validity': 'valid',
+      'chain': 'trusted-root',
+    });
+    expect(old.chainDetail, isNull);
+    expect(old.signingTime, isNull);
+    expect(old.smimeCapabilities, isEmpty);
+    final cert = SmimeCertificateInfo.fromJson({
+      'ca_issuer_urls': ['http://ca.example/issuer.crt'],
+    });
+    expect(cert.caIssuerUrls, ['http://ca.example/issuer.crt']);
+  });
+
   test('decrypt result names integrity protection by format', () {
     SmimeDecryptResult r(String f) =>
         SmimeDecryptResult(plaintext: Uint8List(0), format: f, algorithm: 'x');

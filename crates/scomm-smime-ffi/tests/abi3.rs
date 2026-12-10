@@ -65,8 +65,8 @@ fn pqc_key_for(userid: &[u8]) -> (Vec<u8>, Vec<u8>) {
 const DATA: &[u8] = b"abi 3 data";
 
 #[test]
-fn abi_is_16_and_every_symbol_is_linked() {
-    assert_eq!(scomm_smime_abi_version(), 16);
+fn abi_is_17_and_every_symbol_is_linked() {
+    assert_eq!(scomm_smime_abi_version(), 17);
     assert_ne!(link_anchor(), 0);
 }
 
@@ -227,7 +227,13 @@ fn sign_detached_then_verify_detached() {
         )
     });
     assert_eq!(code, 0);
-    assert_eq!(json(&new_verdict), v);
+    // ABI 17 adds the signer fields; the rest is the plain verdict.
+    let mut extended = json(&new_verdict);
+    let fields = extended.as_object_mut().unwrap();
+    assert_eq!(fields.remove("chain_detail").unwrap(), if s1 { serde_json::json!("self_signed") } else { serde_json::Value::Null });
+    assert!(fields.remove("signing_time").is_some());
+    assert!(fields.remove("smime_capabilities").unwrap().is_array());
+    assert_eq!(extended, v);
     assert!(!details_ptr.is_null());
     let details = unsafe {
         let result = json(std::slice::from_raw_parts(details_ptr, details_len));
@@ -477,7 +483,11 @@ fn decrypt_ex_reports_the_format() {
         scomm_smime_buffer_free(ptr, len);
         decoded
     };
-    assert_eq!(read_json(format), json(&m));
+    // ABI 17 adds the envelope's CA certificates (none here).
+    let mut extended = read_json(format);
+    let ca = extended.as_object_mut().unwrap().remove("ca_certs_pem").unwrap();
+    assert_eq!(ca, serde_json::json!([]));
+    assert_eq!(extended, json(&m));
     let integrity = &read_json(details)["evidence"]["integrity"];
     assert_eq!(integrity["state"], if f1 { "verified" } else { "observed" });
     assert_eq!(

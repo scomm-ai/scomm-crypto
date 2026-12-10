@@ -366,6 +366,8 @@ fn sha1_digests_and_short_rsa_keys_are_weak() {
     let v = verify_detached(DATA, &sha1, None, None).unwrap();
     assert_eq!(v.validity, SignatureValidity::CryptographicallyValid);
     assert!(v.weak_algorithm);
+    // ABI 17: the digest a rewrapped opaque signature names in `micalg`.
+    assert_eq!(signature_digest_oid(&sha1).as_deref(), Some("1.3.14.3.2.26"));
 
     let pkcs8 = crate::cert::rsa_pkcs8(1024).unwrap();
     let short = KeyEntry {

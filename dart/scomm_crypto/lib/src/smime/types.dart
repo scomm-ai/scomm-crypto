@@ -275,6 +275,9 @@ class SmimeSignatureVerdict {
     this.revocation = SmimeRevocation.notChecked,
     this.issuerCertPem,
     this.pqSignerCertPem,
+    this.chainDetail,
+    this.signingTime,
+    this.smimeCapabilities = const [],
   });
 
   final SmimeValidity validity;
@@ -324,6 +327,19 @@ class SmimeSignatureVerdict {
   /// hybrid pair, both signatures verified (ABI 16, audit S3).
   final String? pqSignerCertPem;
 
+  /// Why an [SmimeChain.untrustedRoot] chain is untrusted (ABI 17):
+  /// `chain_incomplete` (an issuer is missing), `self_signed` or
+  /// `unknown_ca` (a root not in the trust store). Null otherwise.
+  final String? chainDetail;
+
+  /// The signingTime the signer claims (ABI 17). Information only: the
+  /// chain is judged at arrival time.
+  final DateTime? signingTime;
+
+  /// The signer's SMIMECapabilities, dotted OIDs in its order of
+  /// preference (ABI 17). Empty when the signature lists none.
+  final List<String> smimeCapabilities;
+
   /// A classical and a post-quantum signature, both verified.
   bool get isHybrid => pqSignerCertPem != null;
 
@@ -349,6 +365,18 @@ class SmimeSignatureVerdict {
       ),
       issuerCertPem: json['issuer_cert_pem'] as String?,
       pqSignerCertPem: json['pq_signer_cert_pem'] as String?,
+      chainDetail: json['chain_detail'] as String?,
+      signingTime: switch (json['signing_time']) {
+        final num t => DateTime.fromMillisecondsSinceEpoch(
+          t.toInt() * 1000,
+          isUtc: true,
+        ),
+        _ => null,
+      },
+      smimeCapabilities: [
+        for (final s in json['smime_capabilities'] as List? ?? const [])
+          if (s is String) s,
+      ],
       caCertsPem: [
         for (final s in json['ca_certs_pem'] as List? ?? const [])
           if (s is String) s,
@@ -425,6 +453,7 @@ class SmimeCertificateInfo {
     this.policyOids = const [],
     this.ocspUrls = const [],
     this.crlUrls = const [],
+    this.caIssuerUrls = const [],
   });
 
   final int version;
@@ -457,6 +486,10 @@ class SmimeCertificateInfo {
   /// CRL distribution point URLs (ABI 13).
   final List<String> crlUrls;
 
+  /// Authority Information Access caIssuers URLs: where the issuing CA
+  /// certificate can be fetched (ABI 17).
+  final List<String> caIssuerUrls;
+
   factory SmimeCertificateInfo.fromJson(Map<String, dynamic> json) {
     DateTime time(Object? v) => DateTime.fromMillisecondsSinceEpoch(
       ((v as num?) ?? 0).toInt() * 1000,
@@ -487,6 +520,7 @@ class SmimeCertificateInfo {
       policyOids: strings(json['policy_oids']),
       ocspUrls: strings(json['ocsp_urls']),
       crlUrls: strings(json['crl_urls']),
+      caIssuerUrls: strings(json['ca_issuer_urls']),
     );
   }
 }
@@ -498,11 +532,17 @@ class SmimeDecryptResult {
     required this.plaintext,
     required this.format,
     required this.algorithm,
+    this.caCertsPem = const [],
   });
 
   final Uint8List plaintext;
   final String format;
   final String algorithm;
+
+  /// The CA certificates (PEM) an EnvelopedData carries in its
+  /// originatorInfo, for [ScommSmime.addIntermediates] (ABI 17). Never
+  /// trusted by themselves.
+  final List<String> caCertsPem;
 
   bool get integrityProtected => format == 'f1';
 }
