@@ -191,11 +191,225 @@ fn oid_text(obj: *const openssl_sys::ASN1_OBJECT) -> String {
 /// Public fields from a small definite-length CMS envelope. Ciphertext,
 /// originator certificates and recipient values stay opaque.
 pub fn inspect_public_envelope(input: &[u8]) -> Result<(&'static str, String, u8, usize)> {
-    use yasna::{ASN1Error, ASN1ErrorKind, Tag};
-    let invalid = || ASN1Error::new(ASN1ErrorKind::Invalid);
     if input.len() > 16 * 1024 {
         return Err(too_large());
     }
+    envelope_fields(input)
+}
+
+/// One RecipientInfo as the envelope names it (ABI 17). The identifiers
+/// name a recipient's certificate, never the sender's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct RecipientRecord {
+    /// `ktri`, `kari`, `kekri` or `other`.
+    pub kind: &'static str,
+    pub issuer: Option<String>,
+    /// Uppercase hex, no leading zeros.
+    pub serial: Option<String>,
+    /// Subject key identifier (or KEK id), uppercase hex.
+    pub key_id: Option<String>,
+    /// Key transport or agreement algorithm OID.
+    pub key_algorithm: Option<String>,
+    /// This record names one of the decrypting key's certificates.
+    pub matched: bool,
+}
+
+/// What a decrypt reports about its envelope beyond the format (ABI 17).
+#[derive(Clone, Debug, Default)]
+pub struct EnvelopeDetails {
+    pub content_cipher_oid: Option<String>,
+    pub recipients: Vec<RecipientRecord>,
+    /// CA certificates from `originatorInfo`, as PEM, for the intermediate
+    /// cache. Never trusted by being here.
+    pub ca_certs_pem: Vec<String>,
+}
+
+/// Most recipient records reported; the count stays exact.
+const MAX_RECIPIENT_RECORDS: usize = 16;
+
+extern "C" {
+    fn CMS_get1_certs(cms: *mut openssl_sys::CMS_ContentInfo) -> *mut openssl_sys::stack_st_X509;
+    fn CMS_RecipientInfo_ktri_get0_signer_id(
+        ri: *mut c_void,
+        keyid: *mut *mut openssl_sys::ASN1_OCTET_STRING,
+        issuer: *mut *mut openssl_sys::X509_NAME,
+        sno: *mut *mut openssl_sys::ASN1_INTEGER,
+    ) -> c_int;
+    fn CMS_RecipientInfo_kari_get0_alg(
+        ri: *mut c_void,
+        palg: *mut *mut openssl_sys::X509_ALGOR,
+        pukm: *mut *mut openssl_sys::ASN1_OCTET_STRING,
+    ) -> c_int;
+    fn CMS_RecipientInfo_kari_get0_reks(ri: *mut c_void) -> *mut openssl_sys::OPENSSL_STACK;
+    fn CMS_RecipientEncryptedKey_get0_id(
+        rek: *mut c_void,
+        keyid: *mut *mut openssl_sys::ASN1_OCTET_STRING,
+        tm: *mut *mut c_void,
+        other: *mut *mut c_void,
+        issuer: *mut *mut openssl_sys::X509_NAME,
+        sno: *mut *mut openssl_sys::ASN1_INTEGER,
+    ) -> c_int;
+    fn CMS_RecipientInfo_kekri_get0_id(
+        ri: *mut c_void,
+        palg: *mut *mut openssl_sys::X509_ALGOR,
+        pid: *mut *mut openssl_sys::ASN1_STRING,
+        pdate: *mut *mut c_void,
+        potherid: *mut *mut openssl_sys::ASN1_OBJECT,
+        pothertype: *mut *mut openssl_sys::ASN1_TYPE,
+    ) -> c_int;
+}
+
+/// Cipher, recipient records and `originatorInfo` CA certificates of an
+/// EnvelopedData or AuthEnvelopedData. `certs` are the decrypting key's
+/// certificates, to mark the records that name them. Fields that cannot be
+/// read stay empty; this never fails a decrypt.
+pub(crate) fn envelope_details(der: &[u8], certs: &[openssl::x509::X509]) -> EnvelopeDetails {
+    let mut out = EnvelopeDetails {
+        content_cipher_oid: envelope_fields(der).ok().map(|f| f.1),
+        ..Default::default()
+    };
+    let Ok(cms) = CmsContentInfo::from_der(der) else {
+        let _ = openssl::error::ErrorStack::get();
+        return out;
+    };
+    let ids: Vec<(Vec<u8>, Vec<u8>)> = certs
+        .iter()
+        .filter_map(|c| {
+            let issuer = c.issuer_name().to_der().ok()?;
+            let serial = c.serial_number().to_bn().ok()?.to_vec();
+            Some((issuer, serial))
+        })
+        .collect();
+    let skis: Vec<Vec<u8>> = certs
+        .iter()
+        .filter_map(|c| c.subject_key_id().map(|s| s.as_slice().to_vec()))
+        .collect();
+    unsafe {
+        let certs = CMS_get1_certs(cms.as_ptr());
+        if !certs.is_null() {
+            let stack = openssl::stack::Stack::<openssl::x509::X509>::from_ptr(certs);
+            out.ca_certs_pem = crate::trust::ca_certs_pem(&stack);
+        }
+        let stack = CMS_get0_RecipientInfos(cms.as_ptr());
+        if !stack.is_null() {
+            for i in 0..openssl_sys::OPENSSL_sk_num(stack) {
+                if out.recipients.len() >= MAX_RECIPIENT_RECORDS {
+                    break;
+                }
+                let ri = openssl_sys::OPENSSL_sk_value(stack, i);
+                out.recipients.extend(recipient_records(ri, &ids, &skis));
+            }
+            out.recipients.truncate(MAX_RECIPIENT_RECORDS);
+        }
+    }
+    let _ = openssl::error::ErrorStack::get();
+    out
+}
+
+unsafe fn recipient_records(
+    ri: *mut c_void,
+    ids: &[(Vec<u8>, Vec<u8>)],
+    skis: &[Vec<u8>],
+) -> Vec<RecipientRecord> {
+    use foreign_types::ForeignTypeRef;
+    use openssl::asn1::{Asn1IntegerRef, Asn1StringRef};
+    use openssl::x509::X509NameRef;
+    let record = |kind,
+                      keyid: *mut openssl_sys::ASN1_OCTET_STRING,
+                      issuer: *mut openssl_sys::X509_NAME,
+                      sno: *mut openssl_sys::ASN1_INTEGER,
+                      alg: *mut openssl_sys::X509_ALGOR| {
+        let key_id = (!keyid.is_null())
+            .then(|| Asn1StringRef::from_ptr(keyid.cast()).as_slice().to_vec());
+        let issuer_der = (!issuer.is_null())
+            .then(|| X509NameRef::from_ptr(issuer).to_der().ok())
+            .flatten();
+        let serial = (!sno.is_null())
+            .then(|| Asn1IntegerRef::from_ptr(sno).to_bn().ok())
+            .flatten();
+        let serial_bytes = serial.as_ref().map(|b| b.to_vec());
+        let matched = match (&issuer_der, &serial_bytes, &key_id) {
+            (Some(i), Some(s), _) => ids.iter().any(|(ci, cs)| ci == i && cs == s),
+            (_, _, Some(k)) => skis.iter().any(|s| s == k),
+            _ => false,
+        };
+        RecipientRecord {
+            kind,
+            issuer: (!issuer.is_null()).then(|| crate::certinfo::dn(X509NameRef::from_ptr(issuer))),
+            serial: serial_bytes.map(|b| crate::certinfo::upper_hex(&b)),
+            key_id: key_id.map(|k| crate::certinfo::upper_hex(&k)),
+            key_algorithm: algorithm_text(alg),
+            matched,
+        }
+    };
+    match CMS_RecipientInfo_type(ri) {
+        CMS_RECIPINFO_TRANS => {
+            let (mut keyid, mut issuer, mut sno) =
+                (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+            let mut alg = std::ptr::null_mut();
+            CMS_RecipientInfo_ktri_get0_signer_id(ri, &mut keyid, &mut issuer, &mut sno);
+            CMS_RecipientInfo_ktri_get0_algs(ri, std::ptr::null_mut(), std::ptr::null_mut(), &mut alg);
+            vec![record("ktri", keyid, issuer, sno, alg)]
+        }
+        1 => {
+            // CMS_RECIPINFO_AGREE: one record per RecipientEncryptedKey.
+            let mut alg = std::ptr::null_mut();
+            CMS_RecipientInfo_kari_get0_alg(ri, &mut alg, std::ptr::null_mut());
+            let reks = CMS_RecipientInfo_kari_get0_reks(ri);
+            if reks.is_null() {
+                return Vec::new();
+            }
+            (0..openssl_sys::OPENSSL_sk_num(reks))
+                .map(|j| {
+                    let rek = openssl_sys::OPENSSL_sk_value(reks, j);
+                    let (mut keyid, mut issuer, mut sno) =
+                        (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+                    CMS_RecipientEncryptedKey_get0_id(
+                        rek,
+                        &mut keyid,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        &mut issuer,
+                        &mut sno,
+                    );
+                    record("kari", keyid, issuer, sno, alg)
+                })
+                .collect()
+        }
+        2 => {
+            // CMS_RECIPINFO_KEK: a Scomm KEM recipient, named by its KEK id.
+            let (mut alg, mut id) = (std::ptr::null_mut(), std::ptr::null_mut());
+            CMS_RecipientInfo_kekri_get0_id(
+                ri,
+                &mut alg,
+                &mut id,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+            vec![record("kekri", id.cast(), std::ptr::null_mut(), std::ptr::null_mut(), alg)]
+        }
+        _ => vec![RecipientRecord {
+            kind: "other",
+            ..Default::default()
+        }],
+    }
+}
+
+unsafe fn algorithm_text(alg: *mut openssl_sys::X509_ALGOR) -> Option<String> {
+    if alg.is_null() {
+        return None;
+    }
+    let mut obj: *const openssl_sys::ASN1_OBJECT = std::ptr::null();
+    openssl_sys::X509_ALGOR_get0(&mut obj, std::ptr::null_mut(), std::ptr::null_mut(), alg);
+    Some(oid_text(obj)).filter(|t| !t.is_empty())
+}
+
+/// Format, content cipher OID, version and recipient count of a definite-
+/// length envelope. Ciphertext and recipient values stay opaque.
+fn envelope_fields(input: &[u8]) -> Result<(&'static str, String, u8, usize)> {
+    use yasna::{ASN1Error, ASN1ErrorKind, Tag};
+    let invalid = || ASN1Error::new(ASN1ErrorKind::Invalid);
     yasna::parse_der(input, |r| {
         r.read_sequence(|r| {
             let kind = r.next().read_oid()?;

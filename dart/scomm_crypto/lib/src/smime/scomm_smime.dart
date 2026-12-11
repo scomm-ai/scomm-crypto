@@ -50,6 +50,13 @@ const int scommSmimeAbiOpaqueSigned = 15;
 /// SignerInfo; the verdict's `pqSignerCertPem` (audit S3).
 const int scommSmimeAbiHybridSignature = 16;
 
+/// ABI 17: the verdict's `chainDetail`, `signingTime` and
+/// `smimeCapabilities`; the decrypt result's `caCertsPem` and its evidence's
+/// content cipher and recipients; the certificate's `caIssuerUrls`;
+/// [ScommSmime.signatureDigestOid]; [ScommSmime.encrypt] `contentCipher` and
+/// `rsaPkcs1V15`.
+const int scommSmimeAbiCertificateDetails = 17;
+
 /// Signing algorithm name for the ABI 16 hybrid pair.
 const String scommSmimeHybridMldsa65 = 'smime-hybrid-mldsa65';
 
@@ -388,6 +395,28 @@ typedef _EncryptD = int Function(
   int,
   ffi.Pointer<ffi.Uint8>,
   int,
+  int,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _EncryptV2N = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Int32,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _EncryptV2D = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  int,
+  ffi.Pointer<ffi.Uint8>,
   int,
   ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
   ffi.Pointer<ffi.Size>,
@@ -1189,25 +1218,69 @@ class ScommSmime {
     return Uint8List.fromList(_call1(secretOrPublic, _exportPublic));
   }
 
+  late final _EncryptV2D? _encryptV2 =
+      _lib.providesSymbol('scomm_smime_encrypt_v2')
+      ? _lib.lookupFunction<_EncryptV2N, _EncryptV2D>('scomm_smime_encrypt_v2')
+      : null;
+
+  /// [gcm] writes AES-256-GCM AuthEnvelopedData; pass it only when every
+  /// recipient advertises GCM. [rsaPkcs1V15] lists the indexes of RSA
+  /// recipients that get PKCS#1 v1.5 key transport because they do not list
+  /// RSAES-OAEP. Both need ABI 17; with neither, any engine encrypts as
+  /// before (AES-256-CBC for certificate recipients, RSAES-OAEP).
   Uint8List encrypt({
     required List<int> plaintext,
     required List<List<int>> recipientPublicKeys,
     bool armored = true,
+    bool gcm = false,
+    List<int> rsaPkcs1V15 = const [],
   }) {
+    final withOptions = gcm || rsaPkcs1V15.isNotEmpty;
+    final encryptV2 = _encryptV2;
+    if (withOptions && encryptV2 == null) {
+      throw StateError(
+        'S/MIME engine ABI $abiVersion has no encrypt options '
+        '(needs $scommSmimeAbiCertificateDetails).',
+      );
+    }
     return using((arena) {
       final pt = _copy(arena, plaintext);
       final recips = _copy(arena, _encodeRecipients(recipientPublicKeys));
       final outPtr = arena<ffi.Pointer<ffi.Uint8>>();
       final outLen = arena<ffi.Size>();
-      final code = _encrypt(
-        pt.ptr,
-        pt.len,
-        recips.ptr,
-        recips.len,
-        armored ? 1 : 0,
-        outPtr,
-        outLen,
-      );
+      final int code;
+      if (withOptions) {
+        final options = _copy(
+          arena,
+          utf8.encode(
+            jsonEncode({
+              'content_cipher': gcm ? 'gcm' : 'auto',
+              'rsa_pkcs1_v15': rsaPkcs1V15,
+            }),
+          ),
+        );
+        code = encryptV2!(
+          pt.ptr,
+          pt.len,
+          recips.ptr,
+          recips.len,
+          armored ? 1 : 0,
+          options.ptr,
+          options.len,
+          outPtr,
+          outLen,
+        );
+      } else {
+        code = _encrypt(
+          pt.ptr,
+          pt.len,
+          recips.ptr,
+          recips.len,
+          armored ? 1 : 0,
+          outPtr,
+          outLen,
+        );
+      }
       if (code != 0) {
         throw ScommSmimeException(code, _readLastError());
       }
@@ -1587,6 +1660,26 @@ class ScommSmime {
     });
   }
 
+  late final _InspectD? _signatureDigest =
+      _lib.providesSymbol('scomm_smime_signature_digest_v1')
+      ? _lib.lookupFunction<_InspectN, _InspectD>(
+          'scomm_smime_signature_digest_v1',
+        )
+      : null;
+
+  /// The digest OID (dotted) of the classical signer in a SignedData, DER
+  /// or PEM, for the `micalg` of a rewrapped opaque signature (ABI 17).
+  /// Null on an older engine or when no digest can be read.
+  String? signatureDigestOid(List<int> signature) {
+    final digest = _signatureDigest;
+    if (digest == null) return null;
+    try {
+      return utf8.decode(_call1(signature, digest));
+    } on ScommSmimeException {
+      return null;
+    }
+  }
+
   late final _SplitD? _splitAttached =
       _lib.providesSymbol('scomm_smime_split_attached_v1')
       ? _lib.lookupFunction<_SplitN, _SplitD>('scomm_smime_split_attached_v1')
@@ -1764,6 +1857,10 @@ class ScommSmime {
           plaintext: Uint8List.fromList(bytes),
           format: meta['format'] as String? ?? '',
           algorithm: meta['algorithm'] as String? ?? '',
+          caCertsPem: [
+            for (final s in meta['ca_certs_pem'] as List? ?? const [])
+              if (s is String) s,
+          ],
         ),
         evidence: details,
       );

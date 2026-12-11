@@ -104,6 +104,16 @@ pub(crate) fn decrypt_with_envelope(
             "enveloped_data"
         });
         envelope.recipient_records = Some(recipients.len());
+        if is_standard(*authenticated, recipients) {
+            let certs: Vec<X509> = bundle
+                .entries
+                .iter()
+                .filter(|e| !e.cert_pem.is_empty())
+                .filter_map(|e| X509::from_pem(e.cert_pem.as_bytes()).ok())
+                .collect();
+            let _ = openssl::error::ErrorStack::get();
+            envelope.details = Some(crate::classify::envelope_details(&parsed.der, &certs));
+        }
     }
     match &parsed.kind {
         Kind::Enveloped {

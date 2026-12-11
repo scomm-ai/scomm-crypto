@@ -41,4 +41,11 @@ pub use types::*;
 ///     ML-DSA-65); verify accepts that pair, needs both, and reports
 ///     `pq_signer_cert_pem`; RSA counts as a classical recipient (audit
 ///     2026-12-08 S3, S6).
-pub const ABI_VERSION: u32 = 16;
+/// 17: `scomm_smime_signature_digest_v1`, `scomm_smime_encrypt_v2` (GCM
+///     for recipients that read it, PKCS#1 v1.5 key transport per RSA
+///     recipient); decrypt details carry the content cipher, recipient
+///     records and `originatorInfo` CA certificates (`ca_certs_pem` in the
+///     format JSON); the verdict of the detail verifiers carries
+///     `chain_detail`, `signing_time` and `smime_capabilities`; certificate
+///     details carry `ca_issuer_urls`; signatures list AES-128-CBC.
+pub const ABI_VERSION: u32 = 17;

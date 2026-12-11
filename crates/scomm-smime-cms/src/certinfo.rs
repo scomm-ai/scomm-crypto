@@ -47,6 +47,9 @@ pub struct CertInfo {
     pub ocsp_urls: Vec<String>,
     /// CRL distribution point URLs.
     pub crl_urls: Vec<String>,
+    /// AIA CA Issuers URLs (ABI 17): where the issuer's certificate can be
+    /// fetched when a message leaves it out.
+    pub ca_issuer_urls: Vec<String>,
 }
 
 /// `KU_*` bits from `openssl/x509v3.h`, in the Dart parser's order.
@@ -62,7 +65,7 @@ const KEY_USAGES: [(u32, &str); 9] = [
     (0x8000, "Decipher Only"),
 ];
 
-fn upper_hex(bytes: &[u8]) -> String {
+pub(crate) fn upper_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02X}")).collect()
 }
 
@@ -81,7 +84,7 @@ fn oid_text(obj: &openssl::asn1::Asn1ObjectRef) -> String {
 }
 
 /// `CN=..., O=...` in certificate order, with the Dart parser's names.
-fn dn(name: &X509NameRef) -> String {
+pub(crate) fn dn(name: &X509NameRef) -> String {
     name.entries()
         .map(|e| {
             let key = match e.object().nid() {
@@ -107,7 +110,7 @@ fn name_value(name: &X509NameRef, nid: Nid) -> Option<String> {
         .and_then(|e| e.data().to_string().ok())
 }
 
-fn unix(t: &Asn1TimeRef) -> i64 {
+pub(crate) fn unix(t: &Asn1TimeRef) -> i64 {
     Asn1Time::from_unix(0)
         .ok()
         .and_then(|epoch| epoch.diff(t).ok())
@@ -199,6 +202,17 @@ fn crl_urls(cert: &X509) -> Vec<String> {
         .filter_map(|p| p.distpoint()?.fullname())
         .flat_map(|names| names.iter().filter_map(|n| n.uri().map(str::to_owned)))
         .collect()
+}
+
+fn ca_issuer_urls(cert: &X509) -> Vec<String> {
+    cert.authority_info()
+        .map(|aia| {
+            aia.iter()
+                .filter(|d| d.method().nid() == Nid::AD_CA_ISSUERS)
+                .filter_map(|d| d.location().uri().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn policy_oids(cert: &X509) -> Vec<String> {
@@ -309,6 +323,7 @@ pub fn cert_info(input: &[u8]) -> Result<CertInfo> {
             .map(|s| s.iter().map(|u| u.to_string()).collect())
             .unwrap_or_default(),
         crl_urls: crl_urls(&cert),
+        ca_issuer_urls: ca_issuer_urls(&cert),
     };
     let _ = openssl::error::ErrorStack::get();
     Ok(info)

@@ -826,6 +826,15 @@ unsafe fn add_certificate_recipient(cms: &CmsContentInfo, cert: &X509) -> Result
         }
         return Ok(());
     }
+    let der = cert.to_der().unwrap_or_default();
+    if WRITE.with_borrow(|w| w.rsa_pkcs1_v15.contains(&der)) {
+        // OpenSSL's default for a KeyTransRecipientInfo is PKCS#1 v1.5.
+        return if ctx.is_null() {
+            Err(ossl_failed(SmimeError::Internal("RSA recipient".into())))
+        } else {
+            Ok(())
+        };
+    }
     if ctx.is_null()
         || EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_OAEP_PADDING) <= 0
         || EVP_PKEY_CTX_set_rsa_oaep_md(ctx, ffi::EVP_sha256()) <= 0
@@ -1002,14 +1011,40 @@ pub(crate) enum ContentCipher {
     Gcm,
 }
 
+/// Per-call choices of the app for one message (ABI 17, design D5 and Q2
+/// of `add-smime-certificate-details`). The default keeps the ABI 16
+/// behavior.
+#[derive(Clone, Debug, Default)]
+pub struct WriteOptions {
+    /// Every recipient advertises AES-256-GCM: AuthEnvelopedData even with
+    /// RSA or EC certificate recipients.
+    pub gcm: bool,
+    /// DER of RSA recipient certificates that get PKCS#1 v1.5 key transport
+    /// because their holder does not list RSAES-OAEP. Others get OAEP.
+    pub rsa_pkcs1_v15: Vec<Vec<u8>>,
+}
+
+thread_local! {
+    static WRITE: std::cell::RefCell<WriteOptions> = std::cell::RefCell::new(WriteOptions::default());
+}
+
+/// Runs `f` with `options` for the messages it writes on this thread.
+pub fn with_write_options<R>(options: WriteOptions, f: impl FnOnce() -> R) -> R {
+    let previous = WRITE.replace(options);
+    let result = f();
+    WRITE.set(previous);
+    result
+}
+
 /// Writer over the recipient entries the engine selected. Any RSA or EC
-/// certificate recipient makes it CBC (see [`encrypt`]).
+/// certificate recipient makes it CBC (see [`encrypt`]) unless the app
+/// knows every recipient reads AES-256-GCM.
 pub(crate) fn encrypt_entries(plaintext: &[u8], entries: &[&KeyEntry]) -> Result<Vec<u8>> {
     let standard = entries.iter().any(|e| {
         Scheme::WRITTEN.into_iter().all(|s| !s.matches_entry(&e.alg))
             && (e.alg.contains("rsa") || crate::ec::Curve::from_encryption(&e.alg).is_some())
     });
-    let cipher = if standard {
+    let cipher = if standard && !WRITE.with_borrow(|w| w.gcm) {
         ContentCipher::Cbc
     } else {
         ContentCipher::Gcm

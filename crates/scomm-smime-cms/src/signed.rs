@@ -177,6 +177,7 @@ const OID_ENCRYP_KEY_PREF: &[u64] = &[1, 2, 840, 113549, 1, 9, 16, 2, 11];
 const OID_MS_OE_KEY_PREF: &[u64] = &[1, 3, 6, 1, 4, 1, 311, 16, 4];
 const OID_AES256_GCM: &[u64] = &[2, 16, 840, 1, 101, 3, 4, 1, 46];
 const OID_AES256_CBC: &[u64] = &[2, 16, 840, 1, 101, 3, 4, 1, 42];
+const OID_AES128_CBC: &[u64] = &[2, 16, 840, 1, 101, 3, 4, 1, 2];
 const OID_RSAES_OAEP: &[u64] = &[1, 2, 840, 113549, 1, 1, 7];
 const OID_X25519: &[u64] = &[1, 3, 101, 110];
 const OID_ECDH_SHA256_KDF: &[u64] = &[1, 3, 132, 1, 11, 1];
@@ -203,7 +204,7 @@ fn encryption_entry_for<'a>(bundle: &'a KeyBundle, signing: &KeyEntry) -> Option
 /// SMIMECapabilities: AES-256-GCM, AES-256-CBC, then the key algorithms
 /// the identity can receive with.
 fn capabilities_attribute(bundle: Option<&KeyBundle>) -> Vec<u8> {
-    let mut caps: Vec<&[u64]> = vec![OID_AES256_GCM, OID_AES256_CBC];
+    let mut caps: Vec<&[u64]> = vec![OID_AES256_GCM, OID_AES256_CBC, OID_AES128_CBC];
     for e in bundle.into_iter().flat_map(|b| b.encryption_entries()) {
         let oid: &[u64] = match e.alg.as_str() {
             ALG_X25519 => OID_X25519,
@@ -546,6 +547,69 @@ unsafe fn digest_is_weak(alg: *mut ffi::X509_ALGOR) -> bool {
 pub struct SignatureAlgorithms {
     pub digest_oid: Option<String>,
     pub signature_oid: Option<String>,
+    /// ABI 17: the signingTime attribute, Unix seconds. A claim of the
+    /// signer; validity is never judged by it.
+    pub signing_time: Option<i64>,
+    /// ABI 17: the SMIMECapabilities attribute's algorithm OIDs, in order.
+    pub capabilities: Vec<String>,
+    /// ABI 17: why an untrusted chain is untrusted (`trust::untrusted_detail`).
+    pub chain_detail: Option<&'static str>,
+}
+
+extern "C" {
+    fn CMS_signed_get_attr_by_NID(si: *const c_void, nid: c_int, lastpos: c_int) -> c_int;
+    fn X509_ATTRIBUTE_get0_data(
+        attr: *mut c_void,
+        idx: c_int,
+        atrtype: c_int,
+        data: *mut c_void,
+    ) -> *mut c_void;
+}
+
+const NID_SMIME_CAPABILITIES: c_int = 167;
+const V_ASN1_SEQUENCE: c_int = 16;
+const V_ASN1_UTCTIME: c_int = 23;
+const V_ASN1_GENERALIZEDTIME: c_int = 24;
+
+/// The first value of signed attribute `nid` as an ASN1_STRING of `kind`.
+unsafe fn signed_attr(si: *mut c_void, nid: c_int, kind: c_int) -> Option<*mut ffi::ASN1_STRING> {
+    let loc = CMS_signed_get_attr_by_NID(si, nid, -1);
+    if loc < 0 {
+        return None;
+    }
+    let attr = CMS_signed_get_attr(si, loc);
+    if attr.is_null() {
+        return None;
+    }
+    let data = X509_ATTRIBUTE_get0_data(attr, 0, kind, ptr::null_mut());
+    (!data.is_null()).then_some(data.cast())
+}
+
+unsafe fn signing_time(si: *mut c_void) -> Option<i64> {
+    let t = signed_attr(si, ffi::NID_pkcs9_signingTime, V_ASN1_UTCTIME)
+        .or_else(|| signed_attr(si, ffi::NID_pkcs9_signingTime, V_ASN1_GENERALIZEDTIME))?;
+    Some(crate::certinfo::unix(openssl::asn1::Asn1TimeRef::from_ptr(t.cast())))
+}
+
+/// `SMIMECapabilities ::= SEQUENCE OF SEQUENCE { capabilityID, parameters ANY OPTIONAL }`.
+unsafe fn capabilities(si: *mut c_void) -> Vec<String> {
+    let Some(seq) = signed_attr(si, NID_SMIME_CAPABILITIES, V_ASN1_SEQUENCE) else {
+        return Vec::new();
+    };
+    let der = openssl::asn1::Asn1StringRef::from_ptr(seq).as_slice();
+    yasna::parse_der(der, |r| {
+        r.collect_sequence_of(|r| {
+            r.read_sequence(|r| {
+                let oid = r.next().read_oid()?.to_string();
+                r.read_optional(|r| r.read_der())?;
+                Ok(oid)
+            })
+        })
+    })
+    .unwrap_or_default()
+    .into_iter()
+    .take(32)
+    .collect()
 }
 
 unsafe fn algorithm_oid(algorithm: *const ffi::X509_ALGOR) -> Option<String> {
@@ -566,6 +630,36 @@ unsafe fn algorithm_oid(algorithm: *const ffi::X509_ALGOR) -> Option<String> {
     std::str::from_utf8(&text[..len]).ok().map(str::to_owned)
 }
 
+/// ABI 17: the digest OID of the classical SignerInfo in a SignedData (DER
+/// or PEM), for the `micalg` the app writes when it stores an opaque
+/// signature as `multipart/signed`. `None` when it cannot be read.
+pub fn signature_digest_oid(input: &[u8]) -> Option<String> {
+    let der = crate::classify::unarmor(input).ok()?;
+    let cms = CmsContentInfo::from_der(&der).ok();
+    let _ = openssl::error::ErrorStack::get();
+    let cms = cms?;
+    unsafe {
+        let infos = CMS_get0_SignerInfos(cms.as_ptr());
+        if infos.is_null() {
+            return None;
+        }
+        (0..ffi::OPENSSL_sk_num(infos)).find_map(|i| {
+            let si = ffi::OPENSSL_sk_value(infos, i);
+            let (mut pk, mut signer, mut dig, mut sig) = (
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            CMS_SignerInfo_get0_algs(si, &mut pk, &mut signer, &mut dig, &mut sig);
+            if algorithm_oid(sig).as_deref() == Some(OID_MLDSA65_TEXT) {
+                return None;
+            }
+            algorithm_oid(dig)
+        })
+    }
+}
+
 /// S1 verdict for a detached SignedData over `data` (task 3.2). The signer
 /// certificate comes from the message, or from `known` (certificates the
 /// app already holds for the sender) when the message carries none.
@@ -584,7 +678,7 @@ pub(crate) fn verify_with_algorithms(
     der: &[u8],
     known: &[X509],
     sender: Option<&str>,
-    algorithms: Option<&mut SignatureAlgorithms>,
+    mut algorithms: Option<&mut SignatureAlgorithms>,
 ) -> Result<SignatureVerdict> {
     let base = SignatureVerdict {
         format: Some(SignatureFormat::S1),
@@ -636,9 +730,12 @@ pub(crate) fn verify_with_algorithms(
         } else {
             signers[0]
         };
-        if let Some(algorithms) = algorithms {
+        if let Some(algorithms) = algorithms.as_deref_mut() {
             algorithms.digest_oid = algorithm_oid(main.1);
             algorithms.signature_oid = algorithm_oid(main.2);
+            let si = ffi::OPENSSL_sk_value(infos, if count == 2 && signers[0].3 { 1 } else { 0 });
+            algorithms.signing_time = signing_time(si);
+            algorithms.capabilities = capabilities(si);
         }
         let _ = openssl::error::ErrorStack::get();
         if signers.iter().any(|s| s.0.is_null()) {
@@ -684,6 +781,9 @@ pub(crate) fn verify_with_algorithms(
     let weak_key = key.id() == Id::RSA && key.bits() < 2048;
     let judged = chain_status(&cert, &untrusted, CertPurpose::SmimeSign);
     let chain = judged.status;
+    if let Some(algorithms) = algorithms.as_deref_mut() {
+        algorithms.chain_detail = judged.detail;
+    }
     // Both halves of a hybrid pair must belong to one identity.
     let same_identity = pq_cert
         .as_ref()
