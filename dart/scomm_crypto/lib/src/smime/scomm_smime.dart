@@ -62,6 +62,10 @@ const int scommSmimeAbiCertificateDetails = 17;
 /// [ScommSmime.windowsStoreDecrypt]) and [ScommSmime.recipients].
 const int scommSmimeAbiWindowsStore = 18;
 
+/// ABI 19: keys in the macOS Keychain ([ScommSmime.keychainList],
+/// [ScommSmime.keychainSign], [ScommSmime.keychainDecrypt]).
+const int scommSmimeAbiMacKeychain = 19;
+
 /// [ScommSmimeException.code] (ABI 18): a silent call needs the user (PIN,
 /// smart card, consent).
 const int scommSmimeAuthorizationRequired = 14;
@@ -1950,14 +1954,40 @@ class ScommSmime {
             )
           : null;
 
+  late final _JsonOutD? _keychainList =
+      _lib.providesSymbol('scomm_smime_keychain_list_v1')
+          ? _lib.lookupFunction<_JsonOutN, _JsonOutD>(
+              'scomm_smime_keychain_list_v1',
+            )
+          : null;
+  late final _StoreChangedD? _keychainChanged =
+      _lib.providesSymbol('scomm_smime_keychain_changed_v1')
+          ? _lib.lookupFunction<_StoreChangedN, _StoreChangedD>(
+              'scomm_smime_keychain_changed_v1',
+            )
+          : null;
+  late final _TwoOutD? _keychainSign = _lib
+          .providesSymbol('scomm_smime_keychain_sign_v1')
+      ? _lib.lookupFunction<_TwoOutN, _TwoOutD>('scomm_smime_keychain_sign_v1')
+      : null;
+  late final _TwoOutD? _keychainDecrypt =
+      _lib.providesSymbol('scomm_smime_keychain_decrypt_v1')
+          ? _lib.lookupFunction<_TwoOutN, _TwoOutD>(
+              'scomm_smime_keychain_decrypt_v1',
+            )
+          : null;
+
   /// Whether this engine has the ABI 18 Windows certificate store calls.
   bool get supportsWindowsStore => _winStoreList != null;
 
-  T _needs<T>(T? f) {
+  /// Whether this engine has the ABI 19 macOS Keychain calls.
+  bool get supportsMacKeychain => _keychainList != null;
+
+  T _needs<T>(T? f, [int abi = scommSmimeAbiWindowsStore]) {
     if (f == null) {
       throw StateError(
-        'S/MIME engine ABI $abiVersion has no Windows certificate store '
-        'support (needs $scommSmimeAbiWindowsStore).',
+        'S/MIME engine ABI $abiVersion has no operating-system key store '
+        'support (needs $abi).',
       );
     }
     return f;
@@ -1981,15 +2011,32 @@ class ScommSmime {
   /// `ski`, `algorithm`, `not_before`, `not_after` (Unix seconds),
   /// `sign_algorithms`, `decrypt_algorithms`, `storage`, `cng`, `hardware`,
   /// `interaction`.
-  List<Map<String, Object?>> windowsStoreList({String store = 'My'}) {
-    final list = _jsonCall(_needs(_winStoreList), utf8.encode(store));
-    return [for (final e in list! as List) (e as Map).cast<String, Object?>()];
-  }
+  List<Map<String, Object?>> windowsStoreList({String store = 'My'}) =>
+      _storeList(_needs(_winStoreList), store);
 
   /// Whether `CurrentUser\<store>` may have changed since the last call
   /// (true on the first call). Never blocks.
-  bool windowsStoreChanged({String store = 'My'}) {
-    final f = _winStoreChanged;
+  bool windowsStoreChanged({String store = 'My'}) =>
+      _storeChanged(_winStoreChanged, store);
+
+  /// E-mail identities in the user's macOS keychains (ABI 19, macOS only),
+  /// in the shape of [windowsStoreList]. System keychains and tokens are
+  /// left out. [keychainPath] is for tests: one keychain file instead of the
+  /// user's search list. Reads certificates only: never uses a key.
+  List<Map<String, Object?>> keychainList({String keychainPath = ''}) =>
+      _storeList(_needs(_keychainList, scommSmimeAbiMacKeychain), keychainPath);
+
+  /// Whether the listed Keychain identities may have changed since the last
+  /// call (true on the first call).
+  bool keychainChanged({String keychainPath = ''}) =>
+      _storeChanged(_keychainChanged, keychainPath);
+
+  List<Map<String, Object?>> _storeList(_JsonOutD f, String store) {
+    final list = _jsonCall(f, utf8.encode(store));
+    return [for (final e in list! as List) (e as Map).cast<String, Object?>()];
+  }
+
+  bool _storeChanged(_StoreChangedD? f, String store) {
     if (f == null) return false;
     return using((arena) {
       final s = _copy(arena, utf8.encode(store));
@@ -2015,8 +2062,47 @@ class ScommSmime {
     String? chainPem,
     bool interactive = false,
     String store = 'My',
+  }) =>
+      _storeSign(
+        _needs(_winStoreSign),
+        data: data,
+        certSha256: certSha256,
+        encryptionCertSha256: encryptionCertSha256,
+        chainPem: chainPem,
+        interactive: interactive,
+        store: store,
+      );
+
+  /// As [windowsStoreSign] with a macOS Keychain identity (ABI 19). With
+  /// [interactive] false the key is never used and the call fails with
+  /// [scommSmimeAuthorizationRequired].
+  ({Uint8List signature, String micalg}) keychainSign({
+    required List<int> data,
+    required String certSha256,
+    String? encryptionCertSha256,
+    String? chainPem,
+    bool interactive = false,
+    String keychainPath = '',
+  }) =>
+      _storeSign(
+        _needs(_keychainSign, scommSmimeAbiMacKeychain),
+        data: data,
+        certSha256: certSha256,
+        encryptionCertSha256: encryptionCertSha256,
+        chainPem: chainPem,
+        interactive: interactive,
+        store: keychainPath,
+      );
+
+  ({Uint8List signature, String micalg}) _storeSign(
+    _TwoOutD f, {
+    required List<int> data,
+    required String certSha256,
+    required String? encryptionCertSha256,
+    required String? chainPem,
+    required bool interactive,
+    required String store,
   }) {
-    final f = _needs(_winStoreSign);
     final request = jsonEncode({
       'store': store,
       'cert': certSha256,
@@ -2050,8 +2136,39 @@ class ScommSmime {
     required List<String> candidates,
     bool interactive = false,
     String store = 'My',
+  }) =>
+      _storeDecrypt(
+        _needs(_winStoreDecrypt),
+        message: message,
+        candidates: candidates,
+        interactive: interactive,
+        store: store,
+      );
+
+  /// As [windowsStoreDecrypt] with macOS Keychain identities (ABI 19).
+  /// With [interactive] false no key is used and the call fails with
+  /// [scommSmimeAuthorizationRequired].
+  ({Uint8List plaintext, String format, int candidate}) keychainDecrypt({
+    required List<int> message,
+    required List<String> candidates,
+    bool interactive = false,
+    String keychainPath = '',
+  }) =>
+      _storeDecrypt(
+        _needs(_keychainDecrypt, scommSmimeAbiMacKeychain),
+        message: message,
+        candidates: candidates,
+        interactive: interactive,
+        store: keychainPath,
+      );
+
+  ({Uint8List plaintext, String format, int candidate}) _storeDecrypt(
+    _TwoOutD f, {
+    required List<int> message,
+    required List<String> candidates,
+    required bool interactive,
+    required String store,
   }) {
-    final f = _needs(_winStoreDecrypt);
     final request = jsonEncode({
       'store': store,
       'candidates': candidates,

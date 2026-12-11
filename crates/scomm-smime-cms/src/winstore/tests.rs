@@ -1,9 +1,13 @@
-//! Windows certificate store keys (secMail0 openspec
-//! `add-windows-certificate-store-keys` tasks 2.7 to 2.9).
+//! Operating-system key stores: Windows certificate store (secMail0 openspec
+//! `add-windows-certificate-store-keys` tasks 2.7 to 2.9) and macOS Keychain
+//! (`add-macos-keychain-keys` tasks 1.6 and 1.7).
 //!
-//! Each test makes its own CurrentUser store (`ScommTest…`) and per-run,
-//! non-exportable keys, and deletes both afterwards. The developer's own
-//! stores and certificates are never read or written.
+//! Each Windows test makes its own CurrentUser store (`ScommTest…`) and
+//! per-run, non-exportable keys, and deletes both afterwards. Each macOS
+//! test makes its own keychain file in the temporary directory, names it by
+//! path, and deletes it afterwards; the search list is never changed. The
+//! developer's own stores, keychains and certificates are never read or
+//! written.
 
 use openssl::asn1::Asn1Time;
 use openssl::bn::{BigNum, MsbOption};
@@ -221,6 +225,154 @@ mod store {
 
 #[cfg(windows)]
 use store::{Ksp, TestStore};
+
+#[cfg(target_os = "macos")]
+mod keychain {
+    use super::*;
+    use std::ffi::{c_char, c_void, CString};
+
+    type CFTypeRef = *const c_void;
+
+    #[repr(C)]
+    pub struct Opaque {
+        _p: [u8; 0],
+    }
+
+    #[link(name = "Security", kind = "framework")]
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn SecKeychainCreate(
+            path: *const c_char,
+            password_len: u32,
+            password: *const c_void,
+            prompt_user: u8,
+            initial_access: *const c_void,
+            keychain: *mut CFTypeRef,
+        ) -> i32;
+        fn SecKeychainDelete(keychain: CFTypeRef) -> i32;
+        fn SecKeychainSetUserInteractionAllowed(allowed: u8) -> i32;
+        fn SecPKCS12Import(data: CFTypeRef, options: CFTypeRef, items: *mut CFTypeRef) -> i32;
+        fn CFDataCreate(alloc: CFTypeRef, bytes: *const u8, len: isize) -> CFTypeRef;
+        fn CFStringCreateWithBytes(
+            alloc: CFTypeRef,
+            bytes: *const u8,
+            len: isize,
+            encoding: u32,
+            external: u8,
+        ) -> CFTypeRef;
+        fn CFDictionaryCreate(
+            alloc: CFTypeRef,
+            keys: *const CFTypeRef,
+            values: *const CFTypeRef,
+            n: isize,
+            key_callbacks: *const Opaque,
+            value_callbacks: *const Opaque,
+        ) -> CFTypeRef;
+        fn CFRelease(cf: CFTypeRef);
+        static kSecImportExportPassphrase: CFTypeRef;
+        static kSecImportExportKeychain: CFTypeRef;
+        static kCFTypeDictionaryKeyCallBacks: Opaque;
+        static kCFTypeDictionaryValueCallBacks: Opaque;
+    }
+
+    const UTF8: u32 = 0x0800_0100;
+
+    /// A throwaway keychain file; deleted on drop. Never added to the
+    /// search list: tests name it by path.
+    pub struct TestKeychain {
+        pub path: String,
+        handle: CFTypeRef,
+    }
+
+    impl TestKeychain {
+        pub fn new(tag: &str) -> Self {
+            // A dialog would hang the runner: fail with "interaction not
+            // allowed" instead (test process only).
+            unsafe { SecKeychainSetUserInteractionAllowed(0) };
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir()
+                .join(format!(
+                    "scomm-test-{tag}-{}-{nanos}.keychain",
+                    std::process::id()
+                ))
+                .to_string_lossy()
+                .into_owned();
+            let c = CString::new(path.clone()).unwrap();
+            let pw = format!("pw{nanos}");
+            let mut handle: CFTypeRef = std::ptr::null();
+            let st = unsafe {
+                SecKeychainCreate(
+                    c.as_ptr(),
+                    pw.len() as u32,
+                    pw.as_ptr().cast(),
+                    0,
+                    std::ptr::null(),
+                    &mut handle,
+                )
+            };
+            assert_eq!(st, 0, "test keychain");
+            Self { path, handle }
+        }
+
+        /// Imports `key` and `cert` as an identity into this keychain.
+        pub fn add(&self, key: &PKey<Private>, cert: &X509) {
+            // Algorithms the Security framework reads on every macOS release.
+            let p12 = Pkcs12::builder()
+                .name("scomm-test")
+                .pkey(key)
+                .cert(cert)
+                .key_algorithm(Nid::PBE_WITHSHA1AND3_KEY_TRIPLEDES_CBC)
+                .cert_algorithm(Nid::PBE_WITHSHA1AND3_KEY_TRIPLEDES_CBC)
+                .mac_md(MessageDigest::sha1())
+                .build2("t")
+                .unwrap()
+                .to_der()
+                .unwrap();
+            unsafe {
+                let data = CFDataCreate(std::ptr::null(), p12.as_ptr(), p12.len() as isize);
+                let pass = CFStringCreateWithBytes(std::ptr::null(), b"t".as_ptr(), 1, UTF8, 0);
+                let keys = [kSecImportExportPassphrase, kSecImportExportKeychain];
+                let values = [pass, self.handle];
+                let options = CFDictionaryCreate(
+                    std::ptr::null(),
+                    keys.as_ptr(),
+                    values.as_ptr(),
+                    2,
+                    &kCFTypeDictionaryKeyCallBacks,
+                    &kCFTypeDictionaryValueCallBacks,
+                );
+                let mut items: CFTypeRef = std::ptr::null();
+                let st = SecPKCS12Import(data, options, &mut items);
+                if !items.is_null() {
+                    CFRelease(items);
+                }
+                CFRelease(options);
+                CFRelease(pass);
+                CFRelease(data);
+                assert_eq!(st, 0, "PKCS#12 import");
+            }
+        }
+
+        pub fn key(&self, cert: &X509) -> String {
+            hex(&openssl::sha::sha256(&cert.to_der().unwrap()))
+        }
+    }
+
+    impl Drop for TestKeychain {
+        fn drop(&mut self) {
+            unsafe {
+                SecKeychainDelete(self.handle);
+                CFRelease(self.handle);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+use keychain::TestKeychain;
 
 fn rsa_key() -> PKey<Private> {
     PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap()
@@ -481,6 +633,127 @@ fn store_change_reports_first_call() {
     let _ = store_changed(&store.name);
 }
 
+#[cfg(target_os = "macos")]
+fn keychain_sign_and_decrypt(key: PKey<Private>, rsa: bool, tag: &str) {
+    let kc = TestKeychain::new(tag);
+    let cert = cert_for(&key, &format!("{tag}@example.com"), rsa);
+    kc.add(&key, &cert);
+    drop(key);
+    let sha = kc.key(&cert);
+
+    let listed: Value = serde_json::from_str(&store_list(&kc.path).unwrap()).unwrap();
+    let entry = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["sha256"] == sha.as_str())
+        .expect("listed");
+    assert_eq!(entry["storage"], "macOS Keychain");
+    assert_eq!(entry["interaction"], "may_prompt");
+    assert_eq!(entry["hardware"], Value::Null);
+
+    let k = StoreKey {
+        store: &kc.path,
+        cert_sha256: &sha,
+    };
+    let (signature, micalg) = store_sign(BODY, &k, None, None, true).expect("sign");
+    assert!(micalg.starts_with("sha-"));
+    assert_verifies(&signature, &cert);
+
+    let message = envelope_to(&cert);
+    let (result, used) =
+        store_decrypt(&message, &kc.path, &["00".repeat(32), sha.clone()], true).expect("decrypt");
+    assert_eq!(used, 1);
+    assert_eq!(result.plaintext, BODY);
+    assert_eq!(result.format, FORMAT_F0_STD);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn keychain_rsa_signs_and_decrypts() {
+    keychain_sign_and_decrypt(rsa_key(), true, "KcRsa");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn keychain_p256_signs_and_decrypts() {
+    keychain_sign_and_decrypt(ec_key(Nid::X9_62_PRIME256V1), false, "KcP256");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn keychain_p384_signs_and_decrypts() {
+    keychain_sign_and_decrypt(ec_key(Nid::SECP384R1), false, "KcP384");
+}
+
+/// The engine's own RSA envelope (RSAES-OAEP-SHA256) opens with a Keychain
+/// key.
+#[cfg(target_os = "macos")]
+#[test]
+fn keychain_rsa_opens_engine_envelope() {
+    use scomm_smime_core::SmimeProvider;
+    let kc = TestKeychain::new("KcOaep");
+    let key = rsa_key();
+    let cert = cert_for(&key, "kcoaep@example.com", true);
+    kc.add(&key, &cert);
+    let pem = cert.to_pem().unwrap();
+    let message = crate::CmsSmime::new()
+        .encrypt(BODY, &[&pem], &EncryptOptions { armored: false })
+        .unwrap();
+    let (result, _) = store_decrypt(&message, &kc.path, &[kc.key(&cert)], true).expect("decrypt");
+    assert_eq!(result.plaintext, BODY);
+}
+
+/// Background work never uses a Keychain key (design M4).
+#[cfg(target_os = "macos")]
+#[test]
+fn keychain_silent_calls_never_use_the_key() {
+    let kc = TestKeychain::new("KcSilent");
+    let key = rsa_key();
+    let cert = cert_for(&key, "kcsilent@example.com", true);
+    kc.add(&key, &cert);
+    let sha = kc.key(&cert);
+    let k = StoreKey {
+        store: &kc.path,
+        cert_sha256: &sha,
+    };
+    assert!(matches!(
+        store_sign(BODY, &k, None, None, false),
+        Err(SmimeError::AuthorizationRequired)
+    ));
+    assert!(matches!(
+        store_decrypt(&envelope_to(&cert), &kc.path, &[sha.clone()], false),
+        Err(SmimeError::AuthorizationRequired)
+    ));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn keychain_unknown_certificate_is_unavailable() {
+    let kc = TestKeychain::new("KcMissing");
+    let k = StoreKey {
+        store: &kc.path,
+        cert_sha256: &"ab".repeat(32),
+    };
+    assert!(matches!(
+        store_sign(BODY, &k, None, None, true),
+        Err(SmimeError::KeyUnavailable(_))
+    ));
+}
+
+/// The only test that polls changes: the fingerprint is process-wide.
+#[cfg(target_os = "macos")]
+#[test]
+fn keychain_change_follows_the_identity_set() {
+    let kc = TestKeychain::new("KcWatch");
+    let _ = store_changed(&kc.path);
+    assert!(!store_changed(&kc.path), "unchanged");
+    let key = ec_key(Nid::X9_62_PRIME256V1);
+    kc.add(&key, &cert_for(&key, "kcwatch@example.com", false));
+    assert!(store_changed(&kc.path), "new identity");
+    assert!(!store_changed(&kc.path), "settled");
+}
+
 /// Task 2.8: the library never exports, copies, writes or deletes Windows
 /// keys or certificates, and opens stores read-only (design D1, D4).
 #[test]
@@ -488,6 +761,10 @@ fn no_key_export_or_store_writes() {
     let sources = [
         ("native/winkeys.c", include_str!("../../native/winkeys.c")),
         ("src/winstore.rs", include_str!("../winstore.rs")),
+        (
+            "native/oskeys_core.c",
+            include_str!("../../native/oskeys_core.c"),
+        ),
     ];
     let forbidden = [
         "NCryptExportKey",
@@ -521,5 +798,44 @@ fn no_key_export_or_store_writes() {
     assert_eq!(opens, 1, "one store opener");
     assert!(c.contains("CERT_STORE_READONLY_FLAG"));
     // The provider never hands out private key material.
-    assert!(c.contains("Private parts are never exported."));
+    assert!(sources[2].1.contains("Private parts are never exported."));
+}
+
+/// macOS task 1.7: the Keychain code never exports, writes or deletes keys
+/// or identities, never asks for key data, and never changes keychain
+/// settings (design M2, M3, M9).
+#[test]
+fn no_keychain_export_or_writes() {
+    let c = include_str!("../../native/mackeys.c");
+    let forbidden = [
+        "SecItemExport",
+        "SecKeychainItemExport",
+        "SecKeyCopyExternalRepresentation",
+        "SecKeyCopyAttributes",
+        "kSecReturnData",
+        "kSecReturnPersistentRef",
+        "SecItemAdd",
+        "SecItemUpdate",
+        "SecItemDelete",
+        "SecItemImport",
+        "SecPKCS12Import",
+        "SecKeychainItemDelete",
+        "SecKeychainItemModify",
+        "SecKeychainSetSearchList",
+        "SecKeychainSetUserInteractionAllowed",
+        "SecKeychainSetSettings",
+        "SecKeychainUnlock",
+        "SecKeychainCreate",
+        "SecKeychainDelete",
+        "SecIdentitySetPreferred",
+        "SecKeyCreateRandomKey",
+        "SecAccessCreate",
+        "SecKeychainItemSetAccess",
+    ];
+    for word in forbidden {
+        assert!(!c.contains(word), "mackeys.c uses {word}");
+    }
+    // Only the public key of the peer is ever built from data.
+    assert_eq!(c.matches("SecKeyCreateWithData(").count(), 1);
+    assert!(c.contains("kSecAttrKeyClassPublic"));
 }

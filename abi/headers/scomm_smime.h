@@ -256,6 +256,25 @@ int32_t scomm_smime_winstore_decrypt_v1(const uint8_t *message, size_t message_l
     const uint8_t *request, size_t request_len, uint8_t **plaintext_out, size_t *plaintext_len,
     uint8_t **details_out, size_t *details_len);
 
+/* ABI 19: keys in the macOS Keychain. Same requests, results and codes as
+   the winstore calls above. store is empty for the user's keychains (System
+   keychains and tokens excluded); tests pass a keychain file path. A silent
+   (interactive false) sign or decrypt never uses a key and returns 14.
+   Keychain calls return 5 on other platforms; winstore calls return 5 on
+   macOS. */
+int32_t scomm_smime_keychain_list_v1(const uint8_t *store, size_t store_len,
+    uint8_t **json_out, size_t *json_len);
+
+int32_t scomm_smime_keychain_changed_v1(const uint8_t *store, size_t store_len);
+
+int32_t scomm_smime_keychain_sign_v1(const uint8_t *data, size_t data_len,
+    const uint8_t *request, size_t request_len, uint8_t **out, size_t *out_len,
+    uint8_t **micalg_out, size_t *micalg_len);
+
+int32_t scomm_smime_keychain_decrypt_v1(const uint8_t *message, size_t message_len,
+    const uint8_t *request, size_t request_len, uint8_t **plaintext_out, size_t *plaintext_len,
+    uint8_t **details_out, size_t *details_len);
+
 #ifdef __cplusplus
 }
 #endif

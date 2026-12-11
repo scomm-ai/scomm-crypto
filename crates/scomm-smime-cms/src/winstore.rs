@@ -1,11 +1,16 @@
-//! Keys in the Windows certificate store (secMail0 openspec
-//! `add-windows-certificate-store-keys`, design D1, D4, D5, D7).
+//! Keys in an operating-system store: the Windows certificate store
+//! (secMail0 openspec `add-windows-certificate-store-keys`, design D1, D4,
+//! D5, D7) and the macOS Keychain (`add-macos-keychain-keys`, M1 to M5).
 //!
 //! Listing reads certificate properties only. Signing and decryption open
-//! the key through `native/winkeys.c`, which exposes it to OpenSSL as a
+//! the key through `native/oskeys_core.c` and the platform backend
+//! (`winkeys.c`, `mackeys.c`), which expose it to OpenSSL as a
 //! provider-backed `EVP_PKEY`; the same CMS code as for Vault keys then
 //! builds and opens the messages. No private key is ever exported, and no
 //! handle leaves this module.
+//!
+//! `store` names a CurrentUser store on Windows. On macOS it is empty for
+//! the user's keychains, or a keychain file path (tests only).
 //!
 //! [recipients] is platform independent: it lists a message's CMS recipient
 //! identifiers so the app can pick candidate keys without parsing CMS.
@@ -170,7 +175,7 @@ pub fn recipients(message: &[u8]) -> Result<String> {
     Ok(Value::Array(out).to_string())
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 /// Descriptor fields for one store certificate, or `None` when it is not a
 /// usable e-mail identity (design D4).
 pub(crate) fn describe(der: &[u8], storage: &str, cng: bool) -> Option<Value> {
@@ -245,7 +250,8 @@ pub(crate) fn describe(der: &[u8], storage: &str, cng: bool) -> Option<Value> {
     } else {
         None
     };
-    let interaction = if lower.contains("smart card") {
+    // A Keychain key may show the access dialog on first use (design M3).
+    let interaction = if lower.contains("smart card") || lower == "macos keychain" {
         "may_prompt"
     } else {
         "silent"
@@ -295,7 +301,7 @@ extern "C" {
     fn X509_get_extended_key_usage(x: *mut ffi::X509) -> u32;
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 /// Decodes a 64-digit hex SHA-256.
 fn sha256_bytes(hex_str: &str) -> Result<[u8; 32]> {
     let s = hex_str.trim();
@@ -312,13 +318,13 @@ fn sha256_bytes(hex_str: &str) -> Result<[u8; 32]> {
 
 /// What a store operation needs from the app.
 pub struct StoreKey<'a> {
-    /// CurrentUser store name, normally `My`.
+    /// CurrentUser store name on Windows, normally `My`; empty on macOS.
     pub store: &'a str,
     /// SHA-256 of the certificate DER, hex.
     pub cert_sha256: &'a str,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod native {
     use std::ffi::{c_char, c_int, c_long, c_ulong, c_void};
 
@@ -339,21 +345,69 @@ mod native {
     extern "C" {
         pub fn scomm_sw_clear_status();
         pub fn scomm_sw_last_status(hresult: *mut c_long) -> c_int;
-        pub fn scomm_sw_list(name: *const u16, cb: ListCb, user: *mut c_void) -> c_int;
-        pub fn scomm_sw_open_key(name: *const u16, sha256: *const u8, silent: c_int) -> *mut SwKey;
         pub fn scomm_sw_key_release(k: *mut SwKey);
         pub fn scomm_sw_key_to_evp(k: *mut SwKey) -> *mut openssl_sys::EVP_PKEY;
-        pub fn scomm_sw_store_changed(name: *const u16) -> c_int;
         pub fn scomm_sw_provider_ready() -> c_int;
     }
 
-    pub fn wide(s: &str) -> Vec<u16> {
+    #[cfg(windows)]
+    extern "C" {
+        fn scomm_sw_list(name: *const u16, cb: ListCb, user: *mut c_void) -> c_int;
+        fn scomm_sw_open_key(name: *const u16, sha256: *const u8, silent: c_int) -> *mut SwKey;
+        fn scomm_sw_store_changed(name: *const u16) -> c_int;
+    }
+
+    #[cfg(target_os = "macos")]
+    extern "C" {
+        fn scomm_mk_list(path: *const c_char, cb: ListCb, user: *mut c_void) -> c_int;
+        fn scomm_mk_open_key(path: *const c_char, sha256: *const u8, silent: c_int) -> *mut SwKey;
+        fn scomm_mk_store_changed(path: *const c_char) -> c_int;
+    }
+
+    /// The platform's name, for error details.
+    #[cfg(windows)]
+    pub const PLATFORM: &str = "Windows";
+    #[cfg(target_os = "macos")]
+    pub const PLATFORM: &str = "macOS";
+
+    /// The store name as the backend takes it: UTF-16 on Windows, a C
+    /// string on macOS (a name with a NUL names no store).
+    #[cfg(windows)]
+    fn name(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+    #[cfg(target_os = "macos")]
+    fn name(s: &str) -> std::ffi::CString {
+        std::ffi::CString::new(s).unwrap_or_default()
+    }
+
+    pub unsafe fn list(store: &str, cb: ListCb, user: *mut c_void) -> c_int {
+        let n = name(store);
+        #[cfg(windows)]
+        return scomm_sw_list(n.as_ptr(), cb, user);
+        #[cfg(target_os = "macos")]
+        return scomm_mk_list(n.as_ptr(), cb, user);
+    }
+
+    pub unsafe fn open_key(store: &str, sha256: &[u8; 32], silent: bool) -> *mut SwKey {
+        let n = name(store);
+        #[cfg(windows)]
+        return scomm_sw_open_key(n.as_ptr(), sha256.as_ptr(), silent as c_int);
+        #[cfg(target_os = "macos")]
+        return scomm_mk_open_key(n.as_ptr(), sha256.as_ptr(), silent as c_int);
+    }
+
+    pub fn changed(store: &str) -> bool {
+        let n = name(store);
+        #[cfg(windows)]
+        return unsafe { scomm_sw_store_changed(n.as_ptr()) == 1 };
+        #[cfg(target_os = "macos")]
+        return unsafe { scomm_mk_store_changed(n.as_ptr()) == 1 };
     }
 }
 
 /// Maps the native layer's last status to an engine error.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn last_error(default: SmimeError) -> SmimeError {
     let mut hr: std::ffi::c_long = 0;
     let status = unsafe { native::scomm_sw_last_status(&mut hr) };
@@ -365,14 +419,14 @@ fn last_error(default: SmimeError) -> SmimeError {
         4 => SmimeError::AuthorizationRequired,
         5 => SmimeError::UserCancelled,
         6 => SmimeError::AccessDenied(detail),
-        8 => SmimeError::UnsupportedAlgorithm(format!("Windows key {detail}")),
-        _ => SmimeError::Internal(format!("Windows key {detail}")),
+        8 => SmimeError::UnsupportedAlgorithm(format!("{} key {detail}", native::PLATFORM)),
+        _ => SmimeError::Internal(format!("{} key {detail}", native::PLATFORM)),
     }
 }
 
-/// The certificates in `CurrentUser\<store>` that have a private key and
-/// can protect e-mail, as a JSON array of descriptors.
-#[cfg(windows)]
+/// The certificates in `store` that have a private key and can protect
+/// e-mail, as a JSON array of descriptors.
+#[cfg(any(windows, target_os = "macos"))]
 pub fn store_list(store: &str) -> Result<String> {
     unsafe extern "C" fn collect(
         user: *mut std::ffi::c_void,
@@ -395,16 +449,10 @@ pub fn store_list(store: &str) -> Result<String> {
             out.push(d);
         }
     }
-    let name = native::wide(store);
     let mut found: Vec<Value> = Vec::new();
     unsafe {
         native::scomm_sw_clear_status();
-        if native::scomm_sw_list(
-            name.as_ptr(),
-            collect,
-            (&mut found as *mut Vec<Value>).cast(),
-        ) != 1
-        {
+        if native::list(store, collect, (&mut found as *mut Vec<Value>).cast()) != 1 {
             return Err(last_error(SmimeError::KeyUnavailable("store".into())));
         }
     }
@@ -413,38 +461,38 @@ pub fn store_list(store: &str) -> Result<String> {
 }
 
 /// Whether the store may have changed since the last call.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn store_changed(store: &str) -> bool {
-    let name = native::wide(store);
-    unsafe { native::scomm_sw_store_changed(name.as_ptr()) == 1 }
+    native::changed(store)
 }
 
-/// A Windows key as an OpenSSL key, plus its certificate. The key keeps the
+/// An OS key as an OpenSSL key, plus its certificate. The key keeps the
 /// native handle alive until it is dropped.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn open(
     key: &StoreKey,
     silent: bool,
 ) -> Result<(openssl::pkey::PKey<openssl::pkey::Private>, X509)> {
     let sha = sha256_bytes(key.cert_sha256)?;
-    let name = native::wide(key.store);
     unsafe {
         native::scomm_sw_clear_status();
         if native::scomm_sw_provider_ready() != 1 {
-            return Err(ossl_failed(SmimeError::Internal(
-                "Windows key provider".into(),
-            )));
+            return Err(ossl_failed(SmimeError::Internal(format!(
+                "{} key provider",
+                native::PLATFORM
+            ))));
         }
-        let k = native::scomm_sw_open_key(name.as_ptr(), sha.as_ptr(), silent as std::ffi::c_int);
+        let k = native::open_key(key.store, &sha, silent);
         if k.is_null() {
             return Err(last_error(SmimeError::KeyUnavailable("certificate".into())));
         }
         let pkey = native::scomm_sw_key_to_evp(k);
         native::scomm_sw_key_release(k);
         if pkey.is_null() {
-            return Err(ossl_failed(SmimeError::Internal(
-                "Windows key object".into(),
-            )));
+            return Err(ossl_failed(SmimeError::Internal(format!(
+                "{} key object",
+                native::PLATFORM
+            ))));
         }
         let pkey = openssl::pkey::PKey::<openssl::pkey::Private>::from_ptr(pkey);
         let cert = find_certificate(key)?;
@@ -453,7 +501,7 @@ fn open(
 }
 
 /// The store certificate with this hash, read through the listing path.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn find_certificate(key: &StoreKey) -> Result<X509> {
     unsafe extern "C" fn pick(
         user: *mut std::ffi::c_void,
@@ -470,10 +518,9 @@ fn find_certificate(key: &StoreKey) -> Result<X509> {
         }
     }
     let mut state: ([u8; 32], Option<Vec<u8>>) = (sha256_bytes(key.cert_sha256)?, None);
-    let name = native::wide(key.store);
     unsafe {
-        native::scomm_sw_list(
-            name.as_ptr(),
+        native::list(
+            key.store,
             pick,
             (&mut state as *mut ([u8; 32], Option<Vec<u8>>)).cast(),
         );
@@ -484,11 +531,11 @@ fn find_certificate(key: &StoreKey) -> Result<X509> {
     X509::from_der(&der).map_err(|_| ossl_failed(SmimeError::InvalidKey("X.509".into())))
 }
 
-/// Detached SignedData over `data` with the Windows key of `key`, and the
+/// Detached SignedData over `data` with the OS key of `key`, and the
 /// RFC 8551 micalg of the digest used. `encryption` names the certificate
 /// to advertise for replies (the same one when `None`); `chain_pem` adds CA
 /// intermediates the app already holds.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn store_sign(
     data: &[u8],
     key: &StoreKey,
@@ -516,9 +563,10 @@ pub fn store_sign(
             "sha-512",
         ),
         _ => {
-            return Err(SmimeError::UnsupportedAlgorithm(
-                "Windows signing key".into(),
-            ))
+            return Err(SmimeError::UnsupportedAlgorithm(format!(
+                "{} signing key",
+                native::PLATFORM
+            )))
         }
     };
     let encryption_cert = match encryption {
@@ -552,7 +600,7 @@ pub fn store_sign(
 /// Opens `message` with the first of `candidates` (certificate hashes in
 /// `store`, in order) that works. Returns the result and the index of the
 /// candidate used. Only standard RSA and EC recipients apply.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn store_decrypt(
     message: &[u8],
     store: &str,
@@ -633,19 +681,17 @@ pub fn store_decrypt(
     Err(first_error.unwrap_or(SmimeError::WrongPrivateKey))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn store_list(_store: &str) -> Result<String> {
-    Err(SmimeError::UnsupportedAlgorithm(
-        "Windows certificate store".into(),
-    ))
+    Err(SmimeError::UnsupportedAlgorithm("OS key store".into()))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn store_changed(_store: &str) -> bool {
     false
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn store_sign(
     _data: &[u8],
     _key: &StoreKey,
@@ -653,21 +699,17 @@ pub fn store_sign(
     _chain_pem: Option<&str>,
     _interactive: bool,
 ) -> Result<(Vec<u8>, &'static str)> {
-    Err(SmimeError::UnsupportedAlgorithm(
-        "Windows certificate store".into(),
-    ))
+    Err(SmimeError::UnsupportedAlgorithm("OS key store".into()))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn store_decrypt(
     _message: &[u8],
     _store: &str,
     _candidates: &[String],
     _interactive: bool,
 ) -> Result<(DecryptResult, usize)> {
-    Err(SmimeError::UnsupportedAlgorithm(
-        "Windows certificate store".into(),
-    ))
+    Err(SmimeError::UnsupportedAlgorithm("OS key store".into()))
 }
 
 #[cfg(test)]

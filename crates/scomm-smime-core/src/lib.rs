@@ -52,4 +52,7 @@ pub use types::*;
 ///     `_changed_v1`, `_sign_v1`, `_decrypt_v1`, `scomm_smime_recipients_v1`,
 ///     and error codes 14 to 17 (secMail0 openspec
 ///     `add-windows-certificate-store-keys`).
-pub const ABI_VERSION: u32 = 18;
+/// 19: keys in the macOS Keychain: `scomm_smime_keychain_list_v1`,
+///     `_changed_v1`, `_sign_v1`, `_decrypt_v1` (secMail0 openspec
+///     `add-macos-keychain-keys`).
+pub const ABI_VERSION: u32 = 19;

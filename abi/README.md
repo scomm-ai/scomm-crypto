@@ -17,14 +17,16 @@ adds `scomm_smime_signature_digest_v1` (the digest a SignedData uses, for
 PKCS#1 v1.5 key transport per recipient). S/MIME ABI 18 adds the Windows certificate store calls
 (`scomm_smime_winstore_list_v1`, `_changed_v1`, `_sign_v1`, `_decrypt_v1`),
 `scomm_smime_recipients_v1`, and error codes 14 to 17 (secMail0 openspec
-`add-windows-certificate-store-keys`).
+`add-windows-certificate-store-keys`). S/MIME ABI 19 adds the macOS Keychain
+calls (`scomm_smime_keychain_list_v1`, `_changed_v1`, `_sign_v1`,
+`_decrypt_v1`; secMail0 openspec `add-macos-keychain-keys`).
 
 | File | Source | Content |
 |---|---|---|
-| `exports.txt` | `dumpbin /exports`, `nm -D` | The 108 `scomm_*` symbols of the built library |
+| `exports.txt` | `dumpbin /exports`, `nm -D` | The 112 `scomm_*` symbols of the built library |
 | `signatures.txt` | `crates/*-ffi/src` | Every `extern "C"` export, normalised |
-| `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (78) |
-| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (105) |
+| `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (82) |
+| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (109) |
 | `crosscheck.txt` | all three | Exports not in a header (28) or not bound in Dart (3) |
 | `error-codes.tsv` | `crates/*-core/src/error.rs` | Every error code per family. Codes 12 and 13 mean different things in the two families. |
 | `headers/`, `headers.sha256` | `include/*.h` | The headers, byte for byte (LF) |

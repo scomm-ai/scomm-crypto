@@ -67,6 +67,24 @@ jobs:
           python3 scripts/abi_check.py diff abi "$RUNNER_TEMP/abi"
           python3 tests/contract/header_types.py
 
+  # Operating-system key stores on macOS (secMail0 openspec
+  # add-macos-keychain-keys): the Keychain backend and its FFI calls. Tests
+  # use throwaway keychain files; the runner's own keychains are untouched.
+  macos-keychain:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-keychain-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo test --locked -p scomm-smime-cms --lib winstore -- --nocapture
+      - run: cargo test --locked -p scomm-smime-ffi --test abi3
+
   dart:
     runs-on: ubuntu-latest
     defaults:

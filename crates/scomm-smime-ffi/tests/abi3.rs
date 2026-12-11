@@ -65,8 +65,8 @@ fn pqc_key_for(userid: &[u8]) -> (Vec<u8>, Vec<u8>) {
 const DATA: &[u8] = b"abi 3 data";
 
 #[test]
-fn abi_is_18_and_every_symbol_is_linked() {
-    assert_eq!(scomm_smime_abi_version(), 18);
+fn abi_is_19_and_every_symbol_is_linked() {
+    assert_eq!(scomm_smime_abi_version(), 19);
     assert_ne!(link_anchor(), 0);
 }
 
@@ -699,4 +699,23 @@ fn winstore_sign_rejects_a_bad_request() {
         )
     };
     assert_eq!(code, 1);
+}
+
+/// ABI 19: Keychain calls are "unsupported" (5) off macOS, and the Windows
+/// store calls are "unsupported" on macOS.
+#[test]
+fn keychain_calls_answer_on_macos_only() {
+    let (mut out, mut len) = (ptr::null_mut(), 0usize);
+    let path = b"/nonexistent/scomm-abi19.keychain-db";
+    let code = unsafe { scomm_smime_keychain_list_v1(path.as_ptr(), path.len(), &mut out, &mut len) };
+    // A keychain file that does not exist is "key unavailable" (16).
+    assert_eq!(code, if cfg!(target_os = "macos") { 16 } else { 5 });
+    assert!(out.is_null());
+    if cfg!(target_os = "macos") {
+        let store = b"My";
+        let code = unsafe { scomm_smime_winstore_list_v1(store.as_ptr(), store.len(), &mut out, &mut len) };
+        assert_eq!(code, 5);
+    } else {
+        assert_eq!(unsafe { scomm_smime_keychain_changed_v1(path.as_ptr(), path.len()) }, 0);
+    }
 }

@@ -23,7 +23,8 @@ serde_json = "1"
 yasna = "0.5"
 
 [build-dependencies]
-# Compiles native/winkeys.c on Windows only (add-windows-certificate-store-keys).
+# Compiles the OS key glue in native/ on Windows and macOS only
+# (add-windows-certificate-store-keys, add-macos-keychain-keys).
 cc = "1"
 
 [target.'cfg(windows)'.dev-dependencies]
