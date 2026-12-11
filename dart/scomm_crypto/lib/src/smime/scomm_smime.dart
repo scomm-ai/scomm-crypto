@@ -57,6 +57,28 @@ const int scommSmimeAbiHybridSignature = 16;
 /// `rsaPkcs1V15`.
 const int scommSmimeAbiCertificateDetails = 17;
 
+/// ABI 18: keys in the Windows certificate store
+/// ([ScommSmime.windowsStoreList], [ScommSmime.windowsStoreSign],
+/// [ScommSmime.windowsStoreDecrypt]) and [ScommSmime.recipients].
+const int scommSmimeAbiWindowsStore = 18;
+
+/// [ScommSmimeException.code] (ABI 18): a silent call needs the user (PIN,
+/// smart card, consent).
+const int scommSmimeAuthorizationRequired = 14;
+
+/// [ScommSmimeException.code] (ABI 18): the user cancelled the key prompt.
+const int scommSmimeUserCancelled = 15;
+
+/// [ScommSmimeException.code] (ABI 18): the certificate or its key is not
+/// there now (removed, card out).
+const int scommSmimeKeyUnavailable = 16;
+
+/// [ScommSmimeException.code] (ABI 18): the key's policy refused.
+const int scommSmimeAccessDenied = 17;
+
+/// [ScommSmimeException.code]: no candidate key opened the message.
+const int scommSmimeWrongPrivateKey = 10;
+
 /// Signing algorithm name for the ABI 16 hybrid pair.
 const String scommSmimeHybridMldsa65 = 'smime-hybrid-mldsa65';
 
@@ -76,6 +98,41 @@ const int scommSmimePasswordRequired = 12;
 
 /// [ScommSmimeException.code] for a password that did not open the file.
 const int scommSmimeWrongPassword = 13;
+
+typedef _JsonOutN = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _JsonOutD = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _StoreChangedN = ffi.Int32 Function(ffi.Pointer<ffi.Uint8>, ffi.Size);
+typedef _StoreChangedD = int Function(ffi.Pointer<ffi.Uint8>, int);
+typedef _TwoOutN = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _TwoOutD = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
 
 typedef _DetailsDecryptN = ffi.Int32 Function(
   ffi.Pointer<ffi.Uint8>,
@@ -564,53 +621,53 @@ typedef _PopSignRawD = int Function(
 /// Bytes-in / bytes-out S/MIME. The CMS engine does not appear in this API.
 class ScommSmime {
   ScommSmime._(this._lib)
-    : _abiVersion = _lib.lookupFunction<_AbiVersionN, _AbiVersionD>(
-        'scomm_smime_abi_version',
-      ),
-      _bufferFree = _lib.lookupFunction<_BufferFreeN, _BufferFreeD>(
-        'scomm_smime_buffer_free',
-      ),
-      _lastError = _lib.lookupFunction<_LastErrorN, _LastErrorD>(
-        'scomm_smime_last_error',
-      ),
-      _inspect = _lib.lookupFunction<_InspectN, _InspectD>(
-        'scomm_smime_inspect',
-      ),
-      _generate = _lib.lookupFunction<_GenerateN, _GenerateD>(
-        'scomm_smime_generate',
-      ),
-      _pqcReady = _lib.lookupFunction<_ReadyN, _ReadyD>(
-        'scomm_smime_pqc_ready',
-      ),
-      _exportPublic = _lib.lookupFunction<_InspectN, _InspectD>(
-        'scomm_smime_export_public',
-      ),
-      _encrypt = _lib.lookupFunction<_EncryptN, _EncryptD>(
-        'scomm_smime_encrypt',
-      ),
-      _decrypt = _lib.lookupFunction<_DecryptN, _DecryptD>(
-        'scomm_smime_decrypt',
-      ),
-      _sign = _lib.lookupFunction<_SignAlgN, _SignAlgD>('scomm_smime_sign'),
-      _verify = _lib.lookupFunction<_VerifyN, _VerifyD>('scomm_smime_verify'),
-      _inspectMessage = _lib.lookupFunction<_InspectN, _InspectD>(
-        'scomm_smime_inspect_message',
-      ),
-      _testPass = _lib.lookupFunction<_TestPassN, _TestPassD>(
-        'scomm_smime_test_passphrase',
-      ),
-      _popSign = _lib.lookupFunction<_SignN, _SignD>(
-        'scomm_smime_pop_sign_mldsa',
-      ),
-      _popHybrid = _lib.lookupFunction<_PopHybridN, _PopHybridD>(
-        'scomm_smime_pop_hybrid_shared',
-      ),
-      _popSignClassical = _lib.lookupFunction<_SignN, _SignD>(
-        'scomm_smime_pop_sign_classical',
-      ),
-      _popRsaDecrypt = _lib.lookupFunction<_SignN, _SignD>(
-        'scomm_smime_pop_rsa_decrypt_v2',
-      );
+      : _abiVersion = _lib.lookupFunction<_AbiVersionN, _AbiVersionD>(
+          'scomm_smime_abi_version',
+        ),
+        _bufferFree = _lib.lookupFunction<_BufferFreeN, _BufferFreeD>(
+          'scomm_smime_buffer_free',
+        ),
+        _lastError = _lib.lookupFunction<_LastErrorN, _LastErrorD>(
+          'scomm_smime_last_error',
+        ),
+        _inspect = _lib.lookupFunction<_InspectN, _InspectD>(
+          'scomm_smime_inspect',
+        ),
+        _generate = _lib.lookupFunction<_GenerateN, _GenerateD>(
+          'scomm_smime_generate',
+        ),
+        _pqcReady = _lib.lookupFunction<_ReadyN, _ReadyD>(
+          'scomm_smime_pqc_ready',
+        ),
+        _exportPublic = _lib.lookupFunction<_InspectN, _InspectD>(
+          'scomm_smime_export_public',
+        ),
+        _encrypt = _lib.lookupFunction<_EncryptN, _EncryptD>(
+          'scomm_smime_encrypt',
+        ),
+        _decrypt = _lib.lookupFunction<_DecryptN, _DecryptD>(
+          'scomm_smime_decrypt',
+        ),
+        _sign = _lib.lookupFunction<_SignAlgN, _SignAlgD>('scomm_smime_sign'),
+        _verify = _lib.lookupFunction<_VerifyN, _VerifyD>('scomm_smime_verify'),
+        _inspectMessage = _lib.lookupFunction<_InspectN, _InspectD>(
+          'scomm_smime_inspect_message',
+        ),
+        _testPass = _lib.lookupFunction<_TestPassN, _TestPassD>(
+          'scomm_smime_test_passphrase',
+        ),
+        _popSign = _lib.lookupFunction<_SignN, _SignD>(
+          'scomm_smime_pop_sign_mldsa',
+        ),
+        _popHybrid = _lib.lookupFunction<_PopHybridN, _PopHybridD>(
+          'scomm_smime_pop_hybrid_shared',
+        ),
+        _popSignClassical = _lib.lookupFunction<_SignN, _SignD>(
+          'scomm_smime_pop_sign_classical',
+        ),
+        _popRsaDecrypt = _lib.lookupFunction<_SignN, _SignD>(
+          'scomm_smime_pop_rsa_decrypt_v2',
+        );
 
   static ScommSmime? _instance;
 
@@ -646,30 +703,30 @@ class ScommSmime {
 
   // ABI 3 symbols are looked up on first use, so the older calls keep
   // working against an ABI 2 library until the native rev is bumped.
-  late final _VerifyDetachedD _verifyDetached = _lib
-      .lookupFunction<_VerifyDetachedN, _VerifyDetachedD>(
-        'scomm_smime_verify_detached',
-      );
-  late final _SignAlgD _signDetached = _lib
-      .lookupFunction<_SignAlgN, _SignAlgD>('scomm_smime_sign_detached');
+  late final _VerifyDetachedD _verifyDetached =
+      _lib.lookupFunction<_VerifyDetachedN, _VerifyDetachedD>(
+    'scomm_smime_verify_detached',
+  );
+  late final _SignAlgD _signDetached =
+      _lib.lookupFunction<_SignAlgN, _SignAlgD>('scomm_smime_sign_detached');
   late final _InspectD _certInfo = _lib.lookupFunction<_InspectN, _InspectD>(
     'scomm_smime_cert_info',
   );
   late final _SetRootsD _setTrustRoots = _lib
       .lookupFunction<_SetRootsN, _SetRootsD>('scomm_smime_set_trust_roots');
-  late final _CheckCertD _checkCertificate = _lib
-      .lookupFunction<_CheckCertN, _CheckCertD>(
-        'scomm_smime_check_certificate',
-      );
+  late final _CheckCertD _checkCertificate =
+      _lib.lookupFunction<_CheckCertN, _CheckCertD>(
+    'scomm_smime_check_certificate',
+  );
   late final _TwoInD _addMldsaCertificates = _lib
       .lookupFunction<_TwoInN, _TwoInD>('scomm_smime_add_mldsa_certificates');
   late final _TwoInD _removeEntries = _lib.lookupFunction<_TwoInN, _TwoInD>(
     'scomm_smime_remove_entries',
   );
-  late final int Function() _maxPlaintextLen = _lib
-      .lookupFunction<ffi.Size Function(), int Function()>(
-        'scomm_smime_max_plaintext_len',
-      );
+  late final int Function() _maxPlaintextLen =
+      _lib.lookupFunction<ffi.Size Function(), int Function()>(
+    'scomm_smime_max_plaintext_len',
+  );
 
   /// Largest plaintext [encrypt] accepts. Check it before sending: anything
   /// larger is refused, and anything within it can be read back.
@@ -678,8 +735,8 @@ class ScommSmime {
     return _maxPlaintextLen();
   }
 
-  late final _DecryptExD _decryptEx = _lib
-      .lookupFunction<_DecryptExN, _DecryptExD>('scomm_smime_decrypt_ex');
+  late final _DecryptExD _decryptEx =
+      _lib.lookupFunction<_DecryptExN, _DecryptExD>('scomm_smime_decrypt_ex');
 
   void _requireAbi(int version) {
     final have = abiVersion;
@@ -813,10 +870,10 @@ class ScommSmime {
     });
   }
 
-  late final _SetRootsD _addIntermediates = _lib
-      .lookupFunction<_SetRootsN, _SetRootsD>(
-        'scomm_smime_add_intermediates_v1',
-      );
+  late final _SetRootsD _addIntermediates =
+      _lib.lookupFunction<_SetRootsN, _SetRootsD>(
+    'scomm_smime_add_intermediates_v1',
+  );
 
   /// Adds CA certificates (PEM) seen in signed mail to the engine's helper
   /// cache, so a later signature that leaves its intermediates out still
@@ -835,10 +892,10 @@ class ScommSmime {
     });
   }
 
-  late final _AddRevocationD _addRevocation = _lib
-      .lookupFunction<_AddRevocationN, _AddRevocationD>(
-        'scomm_smime_add_revocation_v1',
-      );
+  late final _AddRevocationD _addRevocation =
+      _lib.lookupFunction<_AddRevocationN, _AddRevocationD>(
+    'scomm_smime_add_revocation_v1',
+  );
 
   /// Adds CRLs (PEM or DER) or one OCSP response (DER) to the engine's
   /// revocation store, as imported by the user or, with [fetched], fetched
@@ -1143,10 +1200,10 @@ class ScommSmime {
 
   /// ABI 5. Looked up on first use, so older native libraries still
   /// load; passing [generateKey]'s `validityYears` to one throws.
-  late final _GenerateValidityD _generateWithValidity = _lib
-      .lookupFunction<_GenerateValidityN, _GenerateValidityD>(
-        'scomm_smime_generate_with_validity',
-      );
+  late final _GenerateValidityD _generateWithValidity =
+      _lib.lookupFunction<_GenerateValidityN, _GenerateValidityD>(
+    'scomm_smime_generate_with_validity',
+  );
 
   /// [validityYears] (1 to 10) sets how long the key or its certificates
   /// stay valid from now. Null keeps the native default.
@@ -1218,8 +1275,8 @@ class ScommSmime {
     return Uint8List.fromList(_call1(secretOrPublic, _exportPublic));
   }
 
-  late final _EncryptV2D? _encryptV2 =
-      _lib.providesSymbol('scomm_smime_encrypt_v2')
+  late final _EncryptV2D? _encryptV2 = _lib
+          .providesSymbol('scomm_smime_encrypt_v2')
       ? _lib.lookupFunction<_EncryptV2N, _EncryptV2D>('scomm_smime_encrypt_v2')
       : null;
 
@@ -1480,10 +1537,10 @@ class ScommSmime {
 
   late final _PopSignRawD _popSignRaw = _lib
       .lookupFunction<_PopSignRawN, _PopSignRawD>('scomm_smime_pop_sign_raw');
-  late final _PopSignRawD _popEcdhShared = _lib
-      .lookupFunction<_PopSignRawN, _PopSignRawD>(
-        'scomm_smime_pop_ecdh_shared',
-      );
+  late final _PopSignRawD _popEcdhShared =
+      _lib.lookupFunction<_PopSignRawN, _PopSignRawD>(
+    'scomm_smime_pop_ecdh_shared',
+  );
 
   /// Raw signature over [data] with the signing entry of [privateKey] named
   /// [algorithm] (a catalog name such as `smime-ecdsa-p256-sha256`), for a
@@ -1571,8 +1628,7 @@ class ScommSmime {
       int,
       ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
       ffi.Pointer<ffi.Size>,
-    )
-    fn,
+    ) fn,
   ) {
     return using((arena) {
       final buf = _copy(arena, input);
@@ -1597,31 +1653,31 @@ class ScommSmime {
 
   late final _DetailsDecryptD? _detailsDecrypt =
       _lib.providesSymbol('scomm_smime_decrypt_with_details_v1')
-      ? _lib.lookupFunction<_DetailsDecryptN, _DetailsDecryptD>(
-          'scomm_smime_decrypt_with_details_v1',
-        )
-      : null;
+          ? _lib.lookupFunction<_DetailsDecryptN, _DetailsDecryptD>(
+              'scomm_smime_decrypt_with_details_v1',
+            )
+          : null;
 
   late final _DetailsVerifyD? _detailsVerify =
       _lib.providesSymbol('scomm_smime_verify_detached_with_details_v1')
-      ? _lib.lookupFunction<_DetailsVerifyN, _DetailsVerifyD>(
-          'scomm_smime_verify_detached_with_details_v1',
-        )
-      : null;
+          ? _lib.lookupFunction<_DetailsVerifyN, _DetailsVerifyD>(
+              'scomm_smime_verify_detached_with_details_v1',
+            )
+          : null;
 
   late final _DetailsVerifyAtD? _detailsVerifyAt =
       _lib.providesSymbol('scomm_smime_verify_detached_with_details_v2')
-      ? _lib.lookupFunction<_DetailsVerifyAtN, _DetailsVerifyAtD>(
-          'scomm_smime_verify_detached_with_details_v2',
-        )
-      : null;
+          ? _lib.lookupFunction<_DetailsVerifyAtN, _DetailsVerifyAtD>(
+              'scomm_smime_verify_detached_with_details_v2',
+            )
+          : null;
 
   late final _DetailsInspectD? _detailsInspect =
       _lib.providesSymbol('scomm_smime_inspect_public_envelope_v1')
-      ? _lib.lookupFunction<_DetailsInspectN, _DetailsInspectD>(
-          'scomm_smime_inspect_public_envelope_v1',
-        )
-      : null;
+          ? _lib.lookupFunction<_DetailsInspectN, _DetailsInspectD>(
+              'scomm_smime_inspect_public_envelope_v1',
+            )
+          : null;
 
   /// Optional versioned native metadata. A malformed diagnostic cannot
   /// change the independently decoded operation result.
@@ -1662,10 +1718,10 @@ class ScommSmime {
 
   late final _InspectD? _signatureDigest =
       _lib.providesSymbol('scomm_smime_signature_digest_v1')
-      ? _lib.lookupFunction<_InspectN, _InspectD>(
-          'scomm_smime_signature_digest_v1',
-        )
-      : null;
+          ? _lib.lookupFunction<_InspectN, _InspectD>(
+              'scomm_smime_signature_digest_v1',
+            )
+          : null;
 
   /// The digest OID (dotted) of the classical signer in a SignedData, DER
   /// or PEM, for the `micalg` of a rewrapped opaque signature (ABI 17).
@@ -1680,8 +1736,8 @@ class ScommSmime {
     }
   }
 
-  late final _SplitD? _splitAttached =
-      _lib.providesSymbol('scomm_smime_split_attached_v1')
+  late final _SplitD? _splitAttached = _lib
+          .providesSymbol('scomm_smime_split_attached_v1')
       ? _lib.lookupFunction<_SplitN, _SplitD>('scomm_smime_split_attached_v1')
       : null;
 
@@ -1727,7 +1783,7 @@ class ScommSmime {
   /// time the mail was received) when given, and the verdict says whether
   /// the signer's certificate has expired since; older engines judge it now.
   ({SmimeSignatureVerdict verdict, Map<String, Object?>? evidence})
-  verifyWithDetails({
+      verifyWithDetails({
     required List<int> data,
     required List<int> signature,
     List<int>? publicKey,
@@ -1802,7 +1858,7 @@ class ScommSmime {
   }
 
   ({SmimeDecryptResult result, Map<String, Object?>? evidence})
-  decryptWithDetails({
+      decryptWithDetails({
     required List<int> ciphertext,
     required List<int> privateKey,
     String passphrase = '',
@@ -1863,6 +1919,163 @@ class ScommSmime {
           ],
         ),
         evidence: details,
+      );
+    });
+  }
+
+  late final _JsonOutD? _winStoreList =
+      _lib.providesSymbol('scomm_smime_winstore_list_v1')
+          ? _lib.lookupFunction<_JsonOutN, _JsonOutD>(
+              'scomm_smime_winstore_list_v1',
+            )
+          : null;
+  late final _StoreChangedD? _winStoreChanged =
+      _lib.providesSymbol('scomm_smime_winstore_changed_v1')
+          ? _lib.lookupFunction<_StoreChangedN, _StoreChangedD>(
+              'scomm_smime_winstore_changed_v1',
+            )
+          : null;
+  late final _JsonOutD? _recipients = _lib
+          .providesSymbol('scomm_smime_recipients_v1')
+      ? _lib.lookupFunction<_JsonOutN, _JsonOutD>('scomm_smime_recipients_v1')
+      : null;
+  late final _TwoOutD? _winStoreSign = _lib
+          .providesSymbol('scomm_smime_winstore_sign_v1')
+      ? _lib.lookupFunction<_TwoOutN, _TwoOutD>('scomm_smime_winstore_sign_v1')
+      : null;
+  late final _TwoOutD? _winStoreDecrypt =
+      _lib.providesSymbol('scomm_smime_winstore_decrypt_v1')
+          ? _lib.lookupFunction<_TwoOutN, _TwoOutD>(
+              'scomm_smime_winstore_decrypt_v1',
+            )
+          : null;
+
+  /// Whether this engine has the ABI 18 Windows certificate store calls.
+  bool get supportsWindowsStore => _winStoreList != null;
+
+  T _needs<T>(T? f) {
+    if (f == null) {
+      throw StateError(
+        'S/MIME engine ABI $abiVersion has no Windows certificate store '
+        'support (needs $scommSmimeAbiWindowsStore).',
+      );
+    }
+    return f;
+  }
+
+  Object? _jsonCall(_JsonOutD f, List<int> input) => using((arena) {
+        final i = _copy(arena, input);
+        final out = arena<ffi.Pointer<ffi.Uint8>>();
+        final outLen = arena<ffi.Size>();
+        final code = f(i.ptr, i.len, out, outLen);
+        if (code != 0) {
+          throw ScommSmimeException(code, _readLastError());
+        }
+        return jsonDecode(utf8.decode(_take(out.value, outLen.value)));
+      });
+
+  /// E-mail certificates with a private key in `CurrentUser\<store>`
+  /// (ABI 18, Windows only). Reads certificate properties only: never opens
+  /// a key and never prompts. Each entry: `cert_der` (base64), `sha256`,
+  /// `spki_sha256`, `emails`, `subject`, `issuer`, `issuer_der`, `serial`,
+  /// `ski`, `algorithm`, `not_before`, `not_after` (Unix seconds),
+  /// `sign_algorithms`, `decrypt_algorithms`, `storage`, `cng`, `hardware`,
+  /// `interaction`.
+  List<Map<String, Object?>> windowsStoreList({String store = 'My'}) {
+    final list = _jsonCall(_needs(_winStoreList), utf8.encode(store));
+    return [for (final e in list! as List) (e as Map).cast<String, Object?>()];
+  }
+
+  /// Whether `CurrentUser\<store>` may have changed since the last call
+  /// (true on the first call). Never blocks.
+  bool windowsStoreChanged({String store = 'My'}) {
+    final f = _winStoreChanged;
+    if (f == null) return false;
+    return using((arena) {
+      final s = _copy(arena, utf8.encode(store));
+      return f(s.ptr, s.len) == 1;
+    });
+  }
+
+  /// The recipient identifiers of an enveloped message (ABI 18): `index`,
+  /// `encrypted_key_index` (key agreement), `issuer_der`, `serial`, `ski`
+  /// (lowercase hex) and `supported`.
+  List<Map<String, Object?>> recipients(List<int> message) {
+    final list = _jsonCall(_needs(_recipients), message);
+    return [for (final e in list! as List) (e as Map).cast<String, Object?>()];
+  }
+
+  /// Detached SignedData over [data] with the key of the Windows
+  /// certificate [certSha256] (ABI 18). [interactive] false never shows a
+  /// prompt and fails with [scommSmimeAuthorizationRequired] instead.
+  ({Uint8List signature, String micalg}) windowsStoreSign({
+    required List<int> data,
+    required String certSha256,
+    String? encryptionCertSha256,
+    String? chainPem,
+    bool interactive = false,
+    String store = 'My',
+  }) {
+    final f = _needs(_winStoreSign);
+    final request = jsonEncode({
+      'store': store,
+      'cert': certSha256,
+      if (encryptionCertSha256 != null) 'encryption_cert': encryptionCertSha256,
+      if (chainPem != null) 'chain_pem': chainPem,
+      'interactive': interactive,
+    });
+    return using((arena) {
+      final d = _copy(arena, data);
+      final r = _copy(arena, utf8.encode(request));
+      final out = arena<ffi.Pointer<ffi.Uint8>>();
+      final outLen = arena<ffi.Size>();
+      final mic = arena<ffi.Pointer<ffi.Uint8>>();
+      final micLen = arena<ffi.Size>();
+      final code = f(d.ptr, d.len, r.ptr, r.len, out, outLen, mic, micLen);
+      if (code != 0) {
+        throw ScommSmimeException(code, _readLastError());
+      }
+      return (
+        signature: Uint8List.fromList(_take(out.value, outLen.value)),
+        micalg: utf8.decode(_take(mic.value, micLen.value)),
+      );
+    });
+  }
+
+  /// Opens [message] with the first Windows certificate of [candidates]
+  /// (SHA-256 hex, in order) whose key works (ABI 18). Throws
+  /// [ScommSmimeException] with [scommSmimeWrongPrivateKey] when none does.
+  ({Uint8List plaintext, String format, int candidate}) windowsStoreDecrypt({
+    required List<int> message,
+    required List<String> candidates,
+    bool interactive = false,
+    String store = 'My',
+  }) {
+    final f = _needs(_winStoreDecrypt);
+    final request = jsonEncode({
+      'store': store,
+      'candidates': candidates,
+      'interactive': interactive,
+    });
+    return using((arena) {
+      final m = _copy(arena, message);
+      final r = _copy(arena, utf8.encode(request));
+      final out = arena<ffi.Pointer<ffi.Uint8>>();
+      final outLen = arena<ffi.Size>();
+      final det = arena<ffi.Pointer<ffi.Uint8>>();
+      final detLen = arena<ffi.Size>();
+      final code = f(m.ptr, m.len, r.ptr, r.len, out, outLen, det, detLen);
+      if (code != 0) {
+        throw ScommSmimeException(code, _readLastError());
+      }
+      final plaintext = Uint8List.fromList(_take(out.value, outLen.value));
+      final details = jsonDecode(
+        utf8.decode(_take(det.value, detLen.value)),
+      ) as Map<String, Object?>;
+      return (
+        plaintext: plaintext,
+        format: details['format']! as String,
+        candidate: details['candidate']! as int,
       );
     });
   }

@@ -1,0 +1,674 @@
+//! Keys in the Windows certificate store (secMail0 openspec
+//! `add-windows-certificate-store-keys`, design D1, D4, D5, D7).
+//!
+//! Listing reads certificate properties only. Signing and decryption open
+//! the key through `native/winkeys.c`, which exposes it to OpenSSL as a
+//! provider-backed `EVP_PKEY`; the same CMS code as for Vault keys then
+//! builds and opens the messages. No private key is ever exported, and no
+//! handle leaves this module.
+//!
+//! [recipients] is platform independent: it lists a message's CMS recipient
+//! identifiers so the app can pick candidate keys without parsing CMS.
+
+use std::ffi::c_int;
+
+use foreign_types::ForeignType;
+use openssl::cms::CmsContentInfo;
+use openssl::x509::X509;
+use openssl_sys as ffi;
+use scomm_smime_core::*;
+use serde_json::{json, Value};
+
+use crate::classify::{classify, Kind, Recipient};
+use crate::reader::ossl_failed;
+
+/// Lowercase hex.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A serial number as its big-endian magnitude in lowercase hex, the form
+/// both certificates and recipient identifiers are compared in.
+unsafe fn serial_hex(sno: *const ffi::ASN1_INTEGER) -> Option<String> {
+    if sno.is_null() {
+        return None;
+    }
+    let bn = ffi::ASN1_INTEGER_to_BN(sno, std::ptr::null_mut());
+    if bn.is_null() {
+        return None;
+    }
+    let bn = openssl::bn::BigNum::from_ptr(bn);
+    Some(hex(&bn.to_vec()))
+}
+
+unsafe fn name_der_hex(name: *mut ffi::X509_NAME) -> Option<String> {
+    if name.is_null() {
+        return None;
+    }
+    let mut out: *mut u8 = std::ptr::null_mut();
+    let n = ffi::i2d_X509_NAME(name, &mut out);
+    if n <= 0 || out.is_null() {
+        return None;
+    }
+    let v = std::slice::from_raw_parts(out, n as usize).to_vec();
+    CRYPTO_free(out.cast(), c"winstore".as_ptr(), 0);
+    Some(hex(&v))
+}
+
+unsafe fn octets_hex(s: *const ffi::ASN1_OCTET_STRING) -> Option<String> {
+    if s.is_null() {
+        return None;
+    }
+    let len = ffi::ASN1_STRING_length(s.cast());
+    let data = ffi::ASN1_STRING_get0_data(s.cast());
+    if data.is_null() || len <= 0 {
+        return None;
+    }
+    Some(hex(std::slice::from_raw_parts(data, len as usize)))
+}
+
+extern "C" {
+    fn CRYPTO_free(ptr: *mut std::ffi::c_void, file: *const std::ffi::c_char, line: c_int);
+    fn CMS_get0_RecipientInfos(cms: *mut ffi::CMS_ContentInfo) -> *mut ffi::OPENSSL_STACK;
+    fn CMS_RecipientInfo_type(ri: *mut std::ffi::c_void) -> c_int;
+    fn CMS_RecipientInfo_ktri_get0_signer_id(
+        ri: *mut std::ffi::c_void,
+        keyid: *mut *mut ffi::ASN1_OCTET_STRING,
+        issuer: *mut *mut ffi::X509_NAME,
+        sno: *mut *mut ffi::ASN1_INTEGER,
+    ) -> c_int;
+    fn CMS_RecipientInfo_kari_get0_reks(ri: *mut std::ffi::c_void) -> *mut ffi::OPENSSL_STACK;
+    fn CMS_RecipientEncryptedKey_get0_id(
+        rek: *mut std::ffi::c_void,
+        keyid: *mut *mut ffi::ASN1_OCTET_STRING,
+        tm: *mut *mut std::ffi::c_void,
+        other: *mut *mut std::ffi::c_void,
+        issuer: *mut *mut ffi::X509_NAME,
+        sno: *mut *mut ffi::ASN1_INTEGER,
+    ) -> c_int;
+}
+
+const CMS_RECIPINFO_TRANS: c_int = 0;
+const CMS_RECIPINFO_AGREE: c_int = 1;
+
+/// The CMS recipient identifiers of an enveloped message, in order, as a
+/// JSON array of `{index, encrypted_key_index?, issuer_der?, serial?, ski?,
+/// supported}` (lowercase hex). Values are DER, compared byte for byte.
+pub fn recipients(message: &[u8]) -> Result<String> {
+    let parsed = classify(message)?;
+    let Kind::Enveloped {
+        recipients: kinds, ..
+    } = &parsed.kind
+    else {
+        return Err(SmimeError::MalformedMessage);
+    };
+    let cms = CmsContentInfo::from_der(&parsed.der)
+        .map_err(|_| ossl_failed(SmimeError::MalformedMessage))?;
+    let mut out = Vec::new();
+    unsafe {
+        let stack = CMS_get0_RecipientInfos(cms.as_ptr());
+        let n = if stack.is_null() {
+            0
+        } else {
+            ffi::OPENSSL_sk_num(stack)
+        };
+        for i in 0..n {
+            let ri = ffi::OPENSSL_sk_value(stack, i);
+            let kind = kinds
+                .get(i as usize)
+                .copied()
+                .unwrap_or(Recipient::Unsupported);
+            match CMS_RecipientInfo_type(ri) {
+                CMS_RECIPINFO_TRANS => {
+                    let mut keyid = std::ptr::null_mut();
+                    let mut issuer = std::ptr::null_mut();
+                    let mut sno = std::ptr::null_mut();
+                    CMS_RecipientInfo_ktri_get0_signer_id(ri, &mut keyid, &mut issuer, &mut sno);
+                    out.push(json!({
+                        "index": i,
+                        "issuer_der": name_der_hex(issuer),
+                        "serial": serial_hex(sno),
+                        "ski": octets_hex(keyid),
+                        "supported": kind == Recipient::KeyTransport,
+                    }));
+                }
+                CMS_RECIPINFO_AGREE => {
+                    let reks = CMS_RecipientInfo_kari_get0_reks(ri);
+                    let m = if reks.is_null() {
+                        0
+                    } else {
+                        ffi::OPENSSL_sk_num(reks)
+                    };
+                    for j in 0..m {
+                        let rek = ffi::OPENSSL_sk_value(reks, j);
+                        let mut keyid = std::ptr::null_mut();
+                        let mut issuer = std::ptr::null_mut();
+                        let mut sno = std::ptr::null_mut();
+                        CMS_RecipientEncryptedKey_get0_id(
+                            rek,
+                            &mut keyid,
+                            std::ptr::null_mut(),
+                            std::ptr::null_mut(),
+                            &mut issuer,
+                            &mut sno,
+                        );
+                        out.push(json!({
+                            "index": i,
+                            "encrypted_key_index": j,
+                            "issuer_der": name_der_hex(issuer),
+                            "serial": serial_hex(sno),
+                            "ski": octets_hex(keyid),
+                            "supported": true,
+                        }));
+                    }
+                }
+                _ => out.push(json!({ "index": i, "supported": false })),
+            }
+        }
+    }
+    let _ = openssl::error::ErrorStack::get();
+    Ok(Value::Array(out).to_string())
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+/// Descriptor fields for one store certificate, or `None` when it is not a
+/// usable e-mail identity (design D4).
+pub(crate) fn describe(der: &[u8], storage: &str, cng: bool) -> Option<Value> {
+    let cert = X509::from_der(der).ok()?;
+    let key = cert.public_key().ok()?;
+    let emails: Vec<String> = {
+        let mut v: Vec<String> = cert
+            .subject_alt_names()
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(|n| n.email().map(|e| e.trim().to_ascii_lowercase()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if v.is_empty() {
+            for e in cert
+                .subject_name()
+                .entries_by_nid(openssl::nid::Nid::PKCS9_EMAILADDRESS)
+            {
+                if let Ok(s) = e.data().to_string() {
+                    v.push(s.trim().to_ascii_lowercase());
+                }
+            }
+        }
+        v.sort();
+        v.dedup();
+        v
+    };
+    if emails.is_empty() {
+        return None;
+    }
+    let ku = unsafe { ffi::X509_get_key_usage(cert.as_ptr()) };
+    let eku = unsafe { X509_get_extended_key_usage(cert.as_ptr()) };
+    const KU_DIGITAL_SIGNATURE: u32 = 0x80;
+    const KU_NON_REPUDIATION: u32 = 0x40;
+    const KU_KEY_ENCIPHERMENT: u32 = 0x20;
+    const KU_KEY_AGREEMENT: u32 = 0x08;
+    const XKU_SMIME: u32 = 0x4;
+    const XKU_ANYEKU: u32 = 0x100;
+    if eku != u32::MAX && eku & (XKU_SMIME | XKU_ANYEKU) == 0 {
+        return None;
+    }
+    let ku_allows = |bits: u32| ku == u32::MAX || ku & bits != 0;
+    let (algorithm, sign_algs, decrypt_algs): (&str, Vec<&str>, Vec<&str>) =
+        match (key.id(), key.bits()) {
+            (openssl::pkey::Id::RSA, _) => (
+                "rsa",
+                vec![ALG_RSA_PKCS1, ALG_RSA_PSS],
+                vec!["rsa-pkcs1v15", "rsa-oaep"],
+            ),
+            (openssl::pkey::Id::EC, 256) => ("ecdsa-p256", vec![ALG_ECDSA_P256], vec!["ecdh-p256"]),
+            (openssl::pkey::Id::EC, 384) => ("ecdsa-p384", vec![ALG_ECDSA_P384], vec!["ecdh-p384"]),
+            (openssl::pkey::Id::EC, 521) => ("ecdsa-p521", vec![ALG_ECDSA_P521], vec!["ecdh-p521"]),
+            // Listed, but Windows keys of other types are unsupported (D1).
+            _ => ("unsupported", vec![], vec![]),
+        };
+    let can_sign = ku_allows(KU_DIGITAL_SIGNATURE | KU_NON_REPUDIATION);
+    let can_decrypt = if algorithm == "rsa" {
+        ku_allows(KU_KEY_ENCIPHERMENT)
+    } else {
+        ku_allows(KU_KEY_AGREEMENT)
+    };
+    let sha256 = cert.digest(openssl::hash::MessageDigest::sha256()).ok()?;
+    let spki = key.public_key_to_der().ok()?;
+    let spki_sha256 = openssl::sha::sha256(&spki);
+    let serial = cert.serial_number().to_bn().ok()?.to_vec();
+    let issuer_der = cert.issuer_name().to_der().ok()?;
+    let lower = storage.to_ascii_lowercase();
+    let hardware = if lower.contains("smart card") || lower.contains("platform crypto") {
+        Some(true)
+    } else {
+        None
+    };
+    let interaction = if lower.contains("smart card") {
+        "may_prompt"
+    } else {
+        "silent"
+    };
+    let dn = |name: &openssl::x509::X509NameRef| -> String {
+        name.entries()
+            .filter_map(|e| {
+                let k = e.object().nid().short_name().ok()?;
+                let v = e.data().to_string().ok()?;
+                Some(format!("{k}={v}"))
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    use base64::Engine as _;
+    Some(json!({
+        "cert_der": base64::engine::general_purpose::STANDARD.encode(der),
+        "sha256": hex(&sha256),
+        "spki_sha256": hex(&spki_sha256),
+        "emails": emails,
+        "subject": dn(cert.subject_name()),
+        "issuer": dn(cert.issuer_name()),
+        "issuer_der": hex(&issuer_der),
+        "serial": hex(&serial),
+        "ski": cert.subject_key_id().map(|s| hex(s.as_slice())),
+        "algorithm": algorithm,
+        "not_before": asn1_unix(cert.not_before()),
+        "not_after": asn1_unix(cert.not_after()),
+        "sign_algorithms": if can_sign { sign_algs } else { vec![] },
+        "decrypt_algorithms": if can_decrypt { decrypt_algs } else { vec![] },
+        "storage": storage,
+        "cng": cng,
+        "hardware": hardware,
+        "interaction": interaction,
+    }))
+}
+
+fn asn1_unix(t: &openssl::asn1::Asn1TimeRef) -> i64 {
+    let epoch = openssl::asn1::Asn1Time::from_unix(0).expect("epoch");
+    epoch
+        .diff(t)
+        .map(|d| d.days as i64 * 86_400 + d.secs as i64)
+        .unwrap_or(0)
+}
+
+extern "C" {
+    fn X509_get_extended_key_usage(x: *mut ffi::X509) -> u32;
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+/// Decodes a 64-digit hex SHA-256.
+fn sha256_bytes(hex_str: &str) -> Result<[u8; 32]> {
+    let s = hex_str.trim();
+    if s.len() != 64 {
+        return Err(SmimeError::InvalidArgument("certificate hash".into()));
+    }
+    let mut out = [0u8; 32];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16)
+            .map_err(|_| SmimeError::InvalidArgument("certificate hash".into()))?;
+    }
+    Ok(out)
+}
+
+/// What a store operation needs from the app.
+pub struct StoreKey<'a> {
+    /// CurrentUser store name, normally `My`.
+    pub store: &'a str,
+    /// SHA-256 of the certificate DER, hex.
+    pub cert_sha256: &'a str,
+}
+
+#[cfg(windows)]
+mod native {
+    use std::ffi::{c_char, c_int, c_long, c_ulong, c_void};
+
+    #[repr(C)]
+    pub struct SwKey {
+        _p: [u8; 0],
+    }
+
+    pub type ListCb = unsafe extern "C" fn(
+        user: *mut c_void,
+        der: *const u8,
+        len: usize,
+        provider: *const c_char,
+        cng: c_int,
+        keyspec: c_ulong,
+    );
+
+    extern "C" {
+        pub fn scomm_sw_clear_status();
+        pub fn scomm_sw_last_status(hresult: *mut c_long) -> c_int;
+        pub fn scomm_sw_list(name: *const u16, cb: ListCb, user: *mut c_void) -> c_int;
+        pub fn scomm_sw_open_key(name: *const u16, sha256: *const u8, silent: c_int) -> *mut SwKey;
+        pub fn scomm_sw_key_release(k: *mut SwKey);
+        pub fn scomm_sw_key_to_evp(k: *mut SwKey) -> *mut openssl_sys::EVP_PKEY;
+        pub fn scomm_sw_store_changed(name: *const u16) -> c_int;
+        pub fn scomm_sw_provider_ready() -> c_int;
+    }
+
+    pub fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+}
+
+/// Maps the native layer's last status to an engine error.
+#[cfg(windows)]
+fn last_error(default: SmimeError) -> SmimeError {
+    let mut hr: std::ffi::c_long = 0;
+    let status = unsafe { native::scomm_sw_last_status(&mut hr) };
+    let detail = format!("0x{:08x}", hr as u32);
+    match status {
+        0 => default,
+        1 => SmimeError::InvalidArgument(detail),
+        2 | 3 | 7 | 10 => SmimeError::KeyUnavailable(detail),
+        4 => SmimeError::AuthorizationRequired,
+        5 => SmimeError::UserCancelled,
+        6 => SmimeError::AccessDenied(detail),
+        8 => SmimeError::UnsupportedAlgorithm(format!("Windows key {detail}")),
+        _ => SmimeError::Internal(format!("Windows key {detail}")),
+    }
+}
+
+/// The certificates in `CurrentUser\<store>` that have a private key and
+/// can protect e-mail, as a JSON array of descriptors.
+#[cfg(windows)]
+pub fn store_list(store: &str) -> Result<String> {
+    unsafe extern "C" fn collect(
+        user: *mut std::ffi::c_void,
+        der: *const u8,
+        len: usize,
+        provider: *const std::ffi::c_char,
+        cng: std::ffi::c_int,
+        _keyspec: std::ffi::c_ulong,
+    ) {
+        let out = &mut *(user as *mut Vec<Value>);
+        let der = std::slice::from_raw_parts(der, len);
+        let storage = if provider.is_null() {
+            String::new()
+        } else {
+            std::ffi::CStr::from_ptr(provider)
+                .to_string_lossy()
+                .into_owned()
+        };
+        if let Some(d) = describe(der, &storage, cng != 0) {
+            out.push(d);
+        }
+    }
+    let name = native::wide(store);
+    let mut found: Vec<Value> = Vec::new();
+    unsafe {
+        native::scomm_sw_clear_status();
+        if native::scomm_sw_list(
+            name.as_ptr(),
+            collect,
+            (&mut found as *mut Vec<Value>).cast(),
+        ) != 1
+        {
+            return Err(last_error(SmimeError::KeyUnavailable("store".into())));
+        }
+    }
+    let _ = openssl::error::ErrorStack::get();
+    Ok(Value::Array(found).to_string())
+}
+
+/// Whether the store may have changed since the last call.
+#[cfg(windows)]
+pub fn store_changed(store: &str) -> bool {
+    let name = native::wide(store);
+    unsafe { native::scomm_sw_store_changed(name.as_ptr()) == 1 }
+}
+
+/// A Windows key as an OpenSSL key, plus its certificate. The key keeps the
+/// native handle alive until it is dropped.
+#[cfg(windows)]
+fn open(
+    key: &StoreKey,
+    silent: bool,
+) -> Result<(openssl::pkey::PKey<openssl::pkey::Private>, X509)> {
+    let sha = sha256_bytes(key.cert_sha256)?;
+    let name = native::wide(key.store);
+    unsafe {
+        native::scomm_sw_clear_status();
+        if native::scomm_sw_provider_ready() != 1 {
+            return Err(ossl_failed(SmimeError::Internal(
+                "Windows key provider".into(),
+            )));
+        }
+        let k = native::scomm_sw_open_key(name.as_ptr(), sha.as_ptr(), silent as std::ffi::c_int);
+        if k.is_null() {
+            return Err(last_error(SmimeError::KeyUnavailable("certificate".into())));
+        }
+        let pkey = native::scomm_sw_key_to_evp(k);
+        native::scomm_sw_key_release(k);
+        if pkey.is_null() {
+            return Err(ossl_failed(SmimeError::Internal(
+                "Windows key object".into(),
+            )));
+        }
+        let pkey = openssl::pkey::PKey::<openssl::pkey::Private>::from_ptr(pkey);
+        let cert = find_certificate(key)?;
+        Ok((pkey, cert))
+    }
+}
+
+/// The store certificate with this hash, read through the listing path.
+#[cfg(windows)]
+fn find_certificate(key: &StoreKey) -> Result<X509> {
+    unsafe extern "C" fn pick(
+        user: *mut std::ffi::c_void,
+        der: *const u8,
+        len: usize,
+        _p: *const std::ffi::c_char,
+        _c: std::ffi::c_int,
+        _k: std::ffi::c_ulong,
+    ) {
+        let (want, out) = &mut *(user as *mut ([u8; 32], Option<Vec<u8>>));
+        let der = std::slice::from_raw_parts(der, len);
+        if out.is_none() && openssl::sha::sha256(der) == *want {
+            *out = Some(der.to_vec());
+        }
+    }
+    let mut state: ([u8; 32], Option<Vec<u8>>) = (sha256_bytes(key.cert_sha256)?, None);
+    let name = native::wide(key.store);
+    unsafe {
+        native::scomm_sw_list(
+            name.as_ptr(),
+            pick,
+            (&mut state as *mut ([u8; 32], Option<Vec<u8>>)).cast(),
+        );
+    }
+    let der = state
+        .1
+        .ok_or_else(|| SmimeError::KeyUnavailable("certificate".into()))?;
+    X509::from_der(&der).map_err(|_| ossl_failed(SmimeError::InvalidKey("X.509".into())))
+}
+
+/// Detached SignedData over `data` with the Windows key of `key`, and the
+/// RFC 8551 micalg of the digest used. `encryption` names the certificate
+/// to advertise for replies (the same one when `None`); `chain_pem` adds CA
+/// intermediates the app already holds.
+#[cfg(windows)]
+pub fn store_sign(
+    data: &[u8],
+    key: &StoreKey,
+    encryption: Option<&StoreKey>,
+    chain_pem: Option<&str>,
+    interactive: bool,
+) -> Result<(Vec<u8>, &'static str)> {
+    use crate::signed::{capabilities_for_certificate, sign_loaded, LoadedSigner, SignAlg};
+    let (pkey, cert) = open(key, !interactive)?;
+    let (alg, digest, micalg) = match (pkey.id(), pkey.bits()) {
+        (openssl::pkey::Id::RSA, _) => (SignAlg::RsaPkcs1, unsafe { ffi::EVP_sha256() }, "sha-256"),
+        (openssl::pkey::Id::EC, 256) => (
+            SignAlg::Ecdsa(crate::ec::Curve::P256),
+            unsafe { ffi::EVP_sha256() },
+            "sha-256",
+        ),
+        (openssl::pkey::Id::EC, 384) => (
+            SignAlg::Ecdsa(crate::ec::Curve::P384),
+            unsafe { ffi::EVP_sha384() },
+            "sha-384",
+        ),
+        (openssl::pkey::Id::EC, 521) => (
+            SignAlg::Ecdsa(crate::ec::Curve::P521),
+            unsafe { ffi::EVP_sha512() },
+            "sha-512",
+        ),
+        _ => {
+            return Err(SmimeError::UnsupportedAlgorithm(
+                "Windows signing key".into(),
+            ))
+        }
+    };
+    let encryption_cert = match encryption {
+        Some(e) if e.cert_sha256 != key.cert_sha256 => Some(find_certificate(e)?),
+        _ => Some(cert.clone()),
+    };
+    let mut extra = Vec::new();
+    if let Some(pem) = chain_pem.filter(|p| !p.is_empty()) {
+        for c in X509::stack_from_pem(pem.as_bytes()).unwrap_or_default() {
+            let der = c.to_der().ok();
+            if c.to_der().ok() != cert.to_der().ok()
+                && !extra.iter().any(|x: &X509| x.to_der().ok() == der)
+            {
+                extra.push(c);
+            }
+        }
+    }
+    let caps = capabilities_for_certificate(encryption_cert.as_ref());
+    let signers = [LoadedSigner {
+        alg,
+        digest,
+        cert,
+        key: pkey,
+    }];
+    unsafe { native::scomm_sw_clear_status() };
+    sign_loaded(data, &signers, &caps, encryption_cert.as_ref(), &extra)
+        .map_err(|e| last_error(e))
+        .map(|der| (der, micalg))
+}
+
+/// Opens `message` with the first of `candidates` (certificate hashes in
+/// `store`, in order) that works. Returns the result and the index of the
+/// candidate used. Only standard RSA and EC recipients apply.
+#[cfg(windows)]
+pub fn store_decrypt(
+    message: &[u8],
+    store: &str,
+    candidates: &[String],
+    interactive: bool,
+) -> Result<(DecryptResult, usize)> {
+    let parsed = classify(message)?;
+    let authenticated = match &parsed.kind {
+        Kind::Enveloped {
+            authenticated,
+            recipients,
+        } if recipients
+            .iter()
+            .any(|r| matches!(r, Recipient::KeyTransport | Recipient::KeyAgreement)) =>
+        {
+            *authenticated
+        }
+        Kind::Enveloped { .. } => {
+            return Err(SmimeError::UnsupportedAlgorithm("recipient type".into()))
+        }
+        _ => return Err(SmimeError::MalformedMessage),
+    };
+    let mut first_error: Option<SmimeError> = None;
+    for (i, sha) in candidates.iter().enumerate() {
+        let key = StoreKey {
+            store,
+            cert_sha256: sha,
+        };
+        let (pkey, cert) = match open(&key, !interactive) {
+            Ok(v) => v,
+            Err(e) => {
+                // A key that needs the user stops here: trying the next one
+                // could prompt for a different card (design D6).
+                if matches!(
+                    e,
+                    SmimeError::AuthorizationRequired | SmimeError::UserCancelled
+                ) {
+                    return Err(e);
+                }
+                first_error.get_or_insert(e);
+                continue;
+            }
+        };
+        unsafe { native::scomm_sw_clear_status() };
+        match crate::reader::decrypt_with_pkey(&parsed.der, &pkey, &cert)? {
+            Some(plaintext) => {
+                let format = if authenticated {
+                    FORMAT_F1
+                } else {
+                    FORMAT_F0_STD
+                };
+                return Ok((
+                    DecryptResult {
+                        plaintext,
+                        algorithm: match pkey.id() {
+                            openssl::pkey::Id::RSA => "rsa".into(),
+                            _ => "ecdh".into(),
+                        },
+                        format: format.to_string(),
+                    },
+                    i,
+                ));
+            }
+            None => {
+                let e = last_error(SmimeError::WrongPrivateKey);
+                if matches!(
+                    e,
+                    SmimeError::AuthorizationRequired | SmimeError::UserCancelled
+                ) {
+                    return Err(e);
+                }
+                if !matches!(e, SmimeError::WrongPrivateKey) {
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+    }
+    Err(first_error.unwrap_or(SmimeError::WrongPrivateKey))
+}
+
+#[cfg(not(windows))]
+pub fn store_list(_store: &str) -> Result<String> {
+    Err(SmimeError::UnsupportedAlgorithm(
+        "Windows certificate store".into(),
+    ))
+}
+
+#[cfg(not(windows))]
+pub fn store_changed(_store: &str) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn store_sign(
+    _data: &[u8],
+    _key: &StoreKey,
+    _encryption: Option<&StoreKey>,
+    _chain_pem: Option<&str>,
+    _interactive: bool,
+) -> Result<(Vec<u8>, &'static str)> {
+    Err(SmimeError::UnsupportedAlgorithm(
+        "Windows certificate store".into(),
+    ))
+}
+
+#[cfg(not(windows))]
+pub fn store_decrypt(
+    _message: &[u8],
+    _store: &str,
+    _candidates: &[String],
+    _interactive: bool,
+) -> Result<(DecryptResult, usize)> {
+    Err(SmimeError::UnsupportedAlgorithm(
+        "Windows certificate store".into(),
+    ))
+}
+
+#[cfg(test)]
+mod tests;

@@ -88,6 +88,7 @@ scomm_smime_pop_sign_classical
 scomm_smime_pop_sign_mldsa
 scomm_smime_pop_sign_raw
 scomm_smime_pqc_ready
+scomm_smime_recipients_v1
 scomm_smime_reissue_self_signed_v1
 scomm_smime_remove_entries
 scomm_smime_set_org_anchors_v1
@@ -101,3 +102,7 @@ scomm_smime_verify
 scomm_smime_verify_detached
 scomm_smime_verify_detached_with_details_v1
 scomm_smime_verify_detached_with_details_v2
+scomm_smime_winstore_changed_v1
+scomm_smime_winstore_decrypt_v1
+scomm_smime_winstore_list_v1
+scomm_smime_winstore_sign_v1

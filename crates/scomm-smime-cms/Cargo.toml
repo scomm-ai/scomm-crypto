@@ -21,3 +21,14 @@ pem = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 yasna = "0.5"
+
+[build-dependencies]
+# Compiles native/winkeys.c on Windows only (add-windows-certificate-store-keys).
+cc = "1"
+
+[target.'cfg(windows)'.dev-dependencies]
+# Test keys and stores only (winstore tests); the library uses none of it.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+] }

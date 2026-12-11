@@ -1531,7 +1531,7 @@ pub extern "C" fn scomm_smime_max_plaintext_len() -> usize {
 /// Referenced by `libscomm_openpgp` so the linker keeps these CMS exports
 /// in the one client library.
 pub fn link_anchor() -> usize {
-    let exports: [*const (); 42] = [
+    let exports: [*const (); 47] = [
         scomm_smime_buffer_free as *const (),
         scomm_smime_last_error as *const (),
         scomm_smime_inspect as *const (),
@@ -1574,8 +1574,189 @@ pub fn link_anchor() -> usize {
         scomm_smime_split_attached_v1 as *const (),
         scomm_smime_signature_digest_v1 as *const (),
         scomm_smime_encrypt_v2 as *const (),
+        scomm_smime_winstore_list_v1 as *const (),
+        scomm_smime_winstore_changed_v1 as *const (),
+        scomm_smime_recipients_v1 as *const (),
+        scomm_smime_winstore_sign_v1 as *const (),
+        scomm_smime_winstore_decrypt_v1 as *const (),
     ];
     exports
         .iter()
         .fold(0, |n, ptr| n.wrapping_add(*ptr as usize))
+}
+
+// ---------------------------------------------------------------------------
+// ABI 18: keys in the Windows certificate store (secMail0 openspec
+// `add-windows-certificate-store-keys`). Keys are named by store and
+// certificate SHA-256; no private key or native handle crosses this
+// boundary. On other platforms the store calls return 5 (unsupported).
+// ---------------------------------------------------------------------------
+
+#[derive(serde::Deserialize)]
+struct WinStoreSignRequest {
+    store: String,
+    cert: String,
+    #[serde(default)]
+    encryption_cert: Option<String>,
+    #[serde(default)]
+    chain_pem: Option<String>,
+    #[serde(default)]
+    interactive: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct WinStoreDecryptRequest {
+    store: String,
+    candidates: Vec<String>,
+    #[serde(default)]
+    interactive: bool,
+}
+
+fn parse_request<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    serde_json::from_slice(bytes).map_err(|e| SmimeError::InvalidArgument(format!("request: {e}")))
+}
+
+/// The e-mail certificates with a private key in `CurrentUser\<store>`, as
+/// a JSON array of descriptors. Reads certificate properties only: never
+/// opens a key, never prompts.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_winstore_list_v1(
+    store: *const u8,
+    store_len: usize,
+    json_out: *mut *mut u8,
+    json_len: *mut usize,
+) -> i32 {
+    let store = read_slice(store, store_len).to_vec();
+    *json_out = ptr::null_mut();
+    *json_len = 0;
+    run(|| {
+        clear_error();
+        let store = String::from_utf8(store)
+            .map_err(|_| SmimeError::InvalidArgument("store name".into()))?;
+        let text = scomm_smime_cms::winstore::store_list(&store)?;
+        unsafe { write_buf(text.as_bytes(), json_out, json_len) };
+        Ok(0)
+    })
+}
+
+/// 1 when `CurrentUser\<store>` may have changed since the last call (and
+/// on the first call), else 0. Never blocks.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_winstore_changed_v1(store: *const u8, store_len: usize) -> i32 {
+    let store = read_slice(store, store_len).to_vec();
+    catch_unwind(AssertUnwindSafe(|| {
+        String::from_utf8(store)
+            .map(|s| scomm_smime_cms::winstore::store_changed(&s) as i32)
+            .unwrap_or(0)
+    }))
+    .unwrap_or(0)
+}
+
+/// The CMS recipient identifiers of an enveloped message as JSON, so the
+/// app can choose candidate keys without parsing CMS. Any platform.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_recipients_v1(
+    message: *const u8,
+    message_len: usize,
+    json_out: *mut *mut u8,
+    json_len: *mut usize,
+) -> i32 {
+    let message = read_slice(message, message_len).to_vec();
+    *json_out = ptr::null_mut();
+    *json_len = 0;
+    run(|| {
+        clear_error();
+        let text = scomm_smime_cms::winstore::recipients(&message)?;
+        unsafe { write_buf(text.as_bytes(), json_out, json_len) };
+        Ok(0)
+    })
+}
+
+/// Detached SignedData over `data` with a Windows certificate's key.
+/// `request` is JSON `{store, cert, encryption_cert?, chain_pem?,
+/// interactive}` (certificate SHA-256 in hex). Writes the DER signature and
+/// the RFC 8551 micalg. Silent requests fail with 14 when the key needs the
+/// user; 15 means the user cancelled.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_winstore_sign_v1(
+    data: *const u8,
+    data_len: usize,
+    request: *const u8,
+    request_len: usize,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    micalg_out: *mut *mut u8,
+    micalg_len: *mut usize,
+) -> i32 {
+    let data = read_slice(data, data_len).to_vec();
+    let request = read_slice(request, request_len).to_vec();
+    *out = ptr::null_mut();
+    *out_len = 0;
+    *micalg_out = ptr::null_mut();
+    *micalg_len = 0;
+    run(|| {
+        clear_error();
+        let r: WinStoreSignRequest = parse_request(&request)?;
+        let key = scomm_smime_cms::winstore::StoreKey { store: &r.store, cert_sha256: &r.cert };
+        let encryption = r
+            .encryption_cert
+            .as_deref()
+            .map(|c| scomm_smime_cms::winstore::StoreKey { store: &r.store, cert_sha256: c });
+        let (sig, micalg) = scomm_smime_cms::winstore::store_sign(
+            &data,
+            &key,
+            encryption.as_ref(),
+            r.chain_pem.as_deref(),
+            r.interactive,
+        )?;
+        unsafe {
+            write_buf(&sig, out, out_len);
+            write_buf(micalg.as_bytes(), micalg_out, micalg_len);
+        }
+        Ok(0)
+    })
+}
+
+/// Opens an enveloped message with the first of `candidates` that works.
+/// `request` is JSON `{store, candidates: [cert SHA-256 hex], interactive}`.
+/// Writes the plaintext and JSON `{format, algorithm, candidate}`. Codes as
+/// for [scomm_smime_winstore_sign_v1]; 10 when no candidate opens it.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_winstore_decrypt_v1(
+    message: *const u8,
+    message_len: usize,
+    request: *const u8,
+    request_len: usize,
+    plaintext_out: *mut *mut u8,
+    plaintext_len: *mut usize,
+    details_out: *mut *mut u8,
+    details_len: *mut usize,
+) -> i32 {
+    let message = read_slice(message, message_len).to_vec();
+    let request = read_slice(request, request_len).to_vec();
+    *plaintext_out = ptr::null_mut();
+    *plaintext_len = 0;
+    *details_out = ptr::null_mut();
+    *details_len = 0;
+    run(|| {
+        clear_error();
+        let r: WinStoreDecryptRequest = parse_request(&request)?;
+        let (result, index) = scomm_smime_cms::winstore::store_decrypt(
+            &message,
+            &r.store,
+            &r.candidates,
+            r.interactive,
+        )?;
+        let details = json!({
+            "format": result.format,
+            "algorithm": result.algorithm,
+            "candidate": index,
+        })
+        .to_string();
+        unsafe {
+            write_buf(&result.plaintext, plaintext_out, plaintext_len);
+            write_buf(details.as_bytes(), details_out, details_len);
+        }
+        Ok(0)
+    })
 }

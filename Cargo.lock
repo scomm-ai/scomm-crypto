@@ -1076,6 +1076,7 @@ name = "scomm-smime-cms"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "cc",
  "foreign-types",
  "libc",
  "openssl",
@@ -1086,6 +1087,7 @@ dependencies = [
  "scomm-smime-core",
  "serde",
  "serde_json",
+ "windows-sys",
  "yasna",
 ]
 
@@ -1101,6 +1103,7 @@ dependencies = [
  "openssl",
  "scomm-smime-cms",
  "scomm-smime-core",
+ "serde",
  "serde_json",
 ]
 

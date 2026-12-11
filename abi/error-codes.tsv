@@ -26,4 +26,8 @@ SmimeError	WrongPrivateKey	10
 SmimeError	MalformedMessage	11
 SmimeError	PasswordRequired	12
 SmimeError	WrongPassword	13
+SmimeError	AuthorizationRequired	14
+SmimeError	UserCancelled	15
+SmimeError	KeyUnavailable	16
+SmimeError	AccessDenied	17
 SmimeError	Internal	99

@@ -48,4 +48,8 @@ pub use types::*;
 ///     format JSON); the verdict of the detail verifiers carries
 ///     `chain_detail`, `signing_time` and `smime_capabilities`; certificate
 ///     details carry `ca_issuer_urls`; signatures list AES-128-CBC.
-pub const ABI_VERSION: u32 = 17;
+/// 18: keys in the Windows certificate store: `scomm_smime_winstore_list_v1`,
+///     `_changed_v1`, `_sign_v1`, `_decrypt_v1`, `scomm_smime_recipients_v1`,
+///     and error codes 14 to 17 (secMail0 openspec
+///     `add-windows-certificate-store-keys`).
+pub const ABI_VERSION: u32 = 18;

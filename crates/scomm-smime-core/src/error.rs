@@ -22,6 +22,16 @@ pub enum SmimeError {
     PasswordRequired,
     /// The password did not open an import file (ABI 6).
     WrongPassword,
+    /// A Windows key needs the user (PIN, smart card, consent) and the call
+    /// was silent (ABI 17).
+    AuthorizationRequired,
+    /// The user cancelled a key prompt (ABI 17).
+    UserCancelled,
+    /// The certificate or its key is not there now: removed, card out, no
+    /// private key (ABI 17).
+    KeyUnavailable(String),
+    /// The key's owner or policy refused the operation (ABI 17).
+    AccessDenied(String),
     Internal(String),
 }
 
@@ -40,6 +50,10 @@ impl SmimeError {
             Self::MalformedMessage => 11,
             Self::PasswordRequired => 12,
             Self::WrongPassword => 13,
+            Self::AuthorizationRequired => 14,
+            Self::UserCancelled => 15,
+            Self::KeyUnavailable(_) => 16,
+            Self::AccessDenied(_) => 17,
             Self::Internal(_) => 99,
         }
     }
@@ -64,6 +78,10 @@ impl fmt::Display for SmimeError {
             Self::MalformedMessage => write!(f, "malformed message"),
             Self::PasswordRequired => write!(f, "password required"),
             Self::WrongPassword => write!(f, "wrong password"),
+            Self::AuthorizationRequired => write!(f, "authorization required"),
+            Self::UserCancelled => write!(f, "cancelled by the user"),
+            Self::KeyUnavailable(m) => write!(f, "key unavailable: {m}"),
+            Self::AccessDenied(m) => write!(f, "access denied: {m}"),
             Self::Internal(m) => write!(f, "internal error: {m}"),
         }
     }

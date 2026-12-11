@@ -391,6 +391,60 @@ fn sign_signers(
             }
         }
     }
+    let loaded: Vec<LoadedSigner> = loaded
+        .into_iter()
+        .map(|(_, alg, digest, cert, key)| LoadedSigner { alg, digest, cert, key })
+        .collect();
+    sign_loaded(
+        data,
+        &loaded,
+        &capabilities_attribute(bundle),
+        encryption_cert.as_ref(),
+        &extra_certs,
+    )
+}
+
+/// A signer ready to sign: its certificate and a key OpenSSL can use, held
+/// by the Vault or by a provider (Windows certificate store).
+pub(crate) struct LoadedSigner {
+    pub alg: SignAlg,
+    pub digest: *const ffi::EVP_MD,
+    pub cert: X509,
+    pub key: PKey<Private>,
+}
+
+/// SMIMECapabilities for an identity known only by its encryption
+/// certificate (a Windows certificate): the content ciphers, then the
+/// certificate's key transport or agreement.
+pub(crate) fn capabilities_for_certificate(cert: Option<&X509>) -> Vec<u8> {
+    let mut caps: Vec<&[u64]> = vec![OID_AES256_GCM, OID_AES256_CBC, OID_AES128_CBC];
+    if let Some(key) = cert.and_then(|c| c.public_key().ok()) {
+        match (key.id(), key.bits()) {
+            (openssl::pkey::Id::RSA, _) => caps.push(OID_RSAES_OAEP),
+            (openssl::pkey::Id::EC, 256) => caps.push(OID_ECDH_SHA256_KDF),
+            (openssl::pkey::Id::EC, 384) => caps.push(OID_ECDH_SHA384_KDF),
+            (openssl::pkey::Id::EC, 521) => caps.push(OID_ECDH_SHA512_KDF),
+            _ => {}
+        }
+    }
+    attribute(OID_SMIME_CAPABILITIES, |w| {
+        w.write_sequence(|w| {
+            for oid in &caps {
+                w.next().write_sequence(|w| w.next().write_oid(&yasna_oid(oid)));
+            }
+        })
+    })
+}
+
+/// Detached SignedData over `data`, one SignerInfo per signer, with `caps`
+/// and the key preference for `encryption_cert` as signed attributes.
+pub(crate) fn sign_loaded(
+    data: &[u8],
+    loaded: &[LoadedSigner],
+    caps: &[u8],
+    encryption_cert: Option<&X509>,
+    extra_certs: &[X509],
+) -> Result<Vec<u8>> {
     let _ = openssl::error::ErrorStack::get();
     let len = c_int::try_from(data.len())
         .map_err(|_| SmimeError::InvalidArgument("message too large".into()))?;
@@ -409,7 +463,7 @@ fn sign_signers(
             return Err(ossl_failed(SmimeError::Internal("CMS_sign_ex".into())));
         }
         let cms = CmsContentInfo::from_ptr(raw);
-        for (_, alg, digest, cert, key) in &loaded {
+        for LoadedSigner { alg, digest, cert, key } in loaded {
             let key_param = if *alg == SignAlg::RsaPss {
                 CMS_KEY_PARAM
             } else {
@@ -430,8 +484,8 @@ fn sign_signers(
             }
             // CMS_NOSMIMECAP keeps OpenSSL's own list (which offers 3DES and
             // RC2) out; ours lists only what Scomm writes and reads.
-            add_signed_attribute(si, &capabilities_attribute(bundle))?;
-            if let Some(cert) = &encryption_cert {
+            add_signed_attribute(si, caps)?;
+            if let Some(cert) = encryption_cert {
                 for attr in key_preference_attributes(cert)? {
                     add_signed_attribute(si, &attr)?;
                 }
@@ -447,12 +501,12 @@ fn sign_signers(
                 }
             }
         }
-        if let Some(cert) = &encryption_cert {
+        if let Some(cert) = encryption_cert {
             if CMS_add1_cert(cms.as_ptr(), cert.as_ptr()) != 1 {
                 return Err(ossl_failed(SmimeError::Internal("certificates".into())));
             }
         }
-        for cert in &extra_certs {
+        for cert in extra_certs {
             if CMS_add1_cert(cms.as_ptr(), cert.as_ptr()) != 1 {
                 return Err(ossl_failed(SmimeError::Internal("certificates".into())));
             }

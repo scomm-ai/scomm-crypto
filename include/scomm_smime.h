@@ -228,6 +228,34 @@ int32_t scomm_smime_verify_detached_with_details_v2(const uint8_t *data, size_t 
 
 int32_t scomm_smime_add_intermediates_v1(const uint8_t *pem, size_t pem_len, size_t *count_out);
 
+/* ABI 18: keys in the Windows certificate store, named by store ("My") and
+   certificate SHA-256 hex. No private key or handle crosses this boundary.
+   winstore_list_v1 writes a JSON array of e-mail certificates with a private
+   key (properties only, never prompts). winstore_changed_v1 returns 1 when
+   the store may have changed since the last call. recipients_v1 lists an
+   enveloped message's recipient identifiers (any platform).
+   winstore_sign_v1 request: {store, cert, encryption_cert?, chain_pem?,
+   interactive}; writes DER SignedData (detached) and the micalg.
+   winstore_decrypt_v1 request: {store, candidates, interactive}; writes the
+   plaintext and {format, algorithm, candidate}. New codes: 14 authorization
+   required (silent call), 15 cancelled by the user, 16 key unavailable,
+   17 access denied. Store calls return 5 on other platforms. */
+int32_t scomm_smime_winstore_list_v1(const uint8_t *store, size_t store_len,
+    uint8_t **json_out, size_t *json_len);
+
+int32_t scomm_smime_winstore_changed_v1(const uint8_t *store, size_t store_len);
+
+int32_t scomm_smime_recipients_v1(const uint8_t *message, size_t message_len,
+    uint8_t **json_out, size_t *json_len);
+
+int32_t scomm_smime_winstore_sign_v1(const uint8_t *data, size_t data_len,
+    const uint8_t *request, size_t request_len, uint8_t **out, size_t *out_len,
+    uint8_t **micalg_out, size_t *micalg_len);
+
+int32_t scomm_smime_winstore_decrypt_v1(const uint8_t *message, size_t message_len,
+    const uint8_t *request, size_t request_len, uint8_t **plaintext_out, size_t *plaintext_len,
+    uint8_t **details_out, size_t *details_len);
+
 #ifdef __cplusplus
 }
 #endif

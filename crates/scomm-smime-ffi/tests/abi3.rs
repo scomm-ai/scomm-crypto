@@ -65,8 +65,8 @@ fn pqc_key_for(userid: &[u8]) -> (Vec<u8>, Vec<u8>) {
 const DATA: &[u8] = b"abi 3 data";
 
 #[test]
-fn abi_is_17_and_every_symbol_is_linked() {
-    assert_eq!(scomm_smime_abi_version(), 17);
+fn abi_is_18_and_every_symbol_is_linked() {
+    assert_eq!(scomm_smime_abi_version(), 18);
     assert_ne!(link_anchor(), 0);
 }
 
@@ -668,4 +668,35 @@ fn hybrid_signature_through_the_abi() {
     assert_eq!(v["validity"], "valid");
     assert_eq!(v["email_match"], true);
     assert!(v["pq_signer_cert_pem"].as_str().unwrap().contains("BEGIN CERTIFICATE"));
+}
+
+/// ABI 18: a store that does not exist is "key unavailable" (16) on
+/// Windows and "unsupported" (5) elsewhere; nothing is created.
+#[test]
+fn winstore_list_of_a_missing_store() {
+    let store = b"ScommNoSuchStore-abi17";
+    let (mut out, mut len) = (ptr::null_mut(), 0usize);
+    let code = unsafe { scomm_smime_winstore_list_v1(store.as_ptr(), store.len(), &mut out, &mut len) };
+    assert_eq!(code, if cfg!(windows) { 16 } else { 5 });
+    assert!(out.is_null());
+}
+
+/// ABI 18: malformed requests are invalid arguments, not crashes.
+#[test]
+fn winstore_sign_rejects_a_bad_request() {
+    let request = b"{not json";
+    let (mut out, mut len, mut mic, mut mlen) = (ptr::null_mut(), 0usize, ptr::null_mut(), 0usize);
+    let code = unsafe {
+        scomm_smime_winstore_sign_v1(
+            DATA.as_ptr(),
+            DATA.len(),
+            request.as_ptr(),
+            request.len(),
+            &mut out,
+            &mut len,
+            &mut mic,
+            &mut mlen,
+        )
+    };
+    assert_eq!(code, 1);
 }

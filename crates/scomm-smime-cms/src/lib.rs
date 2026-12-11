@@ -16,6 +16,7 @@ mod reader;
 mod revocation;
 mod signed;
 mod trust;
+pub mod winstore;
 
 pub use attached::split_attached;
 pub use certinfo::{cert_info, CertInfo};

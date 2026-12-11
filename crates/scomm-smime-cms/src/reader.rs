@@ -194,3 +194,21 @@ pub(crate) fn decrypt(
         bad_key.unwrap_or(SmimeError::WrongPrivateKey)
     })
 }
+
+/// Opens a standard enveloped message with one key a provider holds and its
+/// certificate (`add-windows-certificate-store-keys` D1). `Ok(None)` when
+/// no recipient names the certificate or the key could not open it; the
+/// provider's own status says which.
+pub(crate) fn decrypt_with_pkey(
+    der: &[u8],
+    key: &openssl::pkey::PKeyRef<openssl::pkey::Private>,
+    cert: &X509,
+) -> Result<Option<Vec<u8>>> {
+    let cms =
+        CmsContentInfo::from_der(der).map_err(|_| ossl_failed(SmimeError::MalformedMessage))?;
+    if unsafe { CMS_decrypt_set1_pkey(cms.as_ptr(), foreign_types::ForeignTypeRef::as_ptr(key), cert.as_ptr()) } != 1 {
+        let _ = ErrorStack::get();
+        return Ok(None);
+    }
+    unsafe { release_plaintext(&cms) }.map(Some)
+}
