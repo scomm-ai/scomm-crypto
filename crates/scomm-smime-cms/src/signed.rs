@@ -507,8 +507,12 @@ pub(crate) fn sign_loaded_at(
             // RC2) out; ours lists only what Scomm writes and reads.
             add_signed_attribute(si, caps)?;
             if let Some(t) = signing_time {
-                let time = openssl::asn1::Asn1Time::from_unix(t)
-                    .map_err(|_| SmimeError::InvalidArgument("signing time".into()))?;
+                // time_t is 32 bits on some targets (armv7, i686).
+                let time = t
+                    .try_into()
+                    .ok()
+                    .and_then(|t| openssl::asn1::Asn1Time::from_unix(t).ok())
+                    .ok_or_else(|| SmimeError::InvalidArgument("signing time".into()))?;
                 let p = time.as_ptr();
                 if CMS_signed_add1_attr_by_NID(
                     si,
