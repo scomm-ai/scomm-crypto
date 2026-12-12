@@ -1,6 +1,9 @@
 //! Operating-system key stores: Windows certificate store (secMail0 openspec
 //! `add-windows-certificate-store-keys` tasks 2.7 to 2.9) and macOS Keychain
-//! (`add-macos-keychain-keys` tasks 1.6 and 1.7).
+//! (`add-macos-keychain-keys` tasks 1.6 and 1.7, and the parity tests
+//! shared with Windows: expired certificate, OpenSSL AuthEnvelopedData, a
+//! hybrid Vault recipient beside the store key, nested mail and the Sent
+//! copy).
 //!
 //! Each Windows test makes its own CurrentUser store (`ScommTest…`) and
 //! per-run, non-exportable keys, and deletes both afterwards. Each macOS
@@ -386,6 +389,8 @@ mod keychain {
             value_callbacks: *const Opaque,
         ) -> CFTypeRef;
         fn CFRelease(cf: CFTypeRef);
+        fn SecCertificateCreateWithData(alloc: CFTypeRef, data: CFTypeRef) -> CFTypeRef;
+        fn SecCertificateAddToKeychain(cert: CFTypeRef, keychain: CFTypeRef) -> i32;
         static kSecImportExportPassphrase: CFTypeRef;
         static kSecImportExportKeychain: CFTypeRef;
         static kCFTypeDictionaryKeyCallBacks: Opaque;
@@ -475,6 +480,20 @@ mod keychain {
 
         pub fn key(&self, cert: &X509) -> String {
             hex(&openssl::sha::sha256(&cert.to_der().unwrap()))
+        }
+
+        /// Adds `cert` alone, without its private key.
+        pub fn add_cert_only(&self, cert: &X509) {
+            let der = cert.to_der().unwrap();
+            unsafe {
+                let data = CFDataCreate(std::ptr::null(), der.as_ptr(), der.len() as isize);
+                let c = SecCertificateCreateWithData(std::ptr::null(), data);
+                CFRelease(data);
+                assert!(!c.is_null(), "certificate");
+                let st = SecCertificateAddToKeychain(c, self.handle);
+                CFRelease(c);
+                assert_eq!(st, 0, "certificate added");
+            }
         }
     }
 
@@ -912,83 +931,76 @@ fn inaccessible_key_is_unavailable() {
     ));
 }
 
-/// Expired certificates still decrypt old mail (design D7).
-#[cfg(windows)]
-#[test]
-fn expired_encryption_certificate_still_decrypts() {
-    let store = TestStore::new("Expired");
-    let key = rsa_key();
-    let now = std::time::SystemTime::now()
+/// Unix seconds now.
+#[cfg(any(windows, target_os = "macos"))]
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .as_secs() as i64;
-    let cert = cert_valid(
-        &key,
-        "expired@example.com",
-        true,
-        now - 400 * 86_400,
-        now - 86_400,
-    );
-    store.add(&key, &cert, Ksp::Cng);
-    let message = envelope_to(&cert);
-    let (result, _) =
-        store_decrypt(&message, &store.name, &[store.key(&cert)], false).expect("decrypt");
-    assert_eq!(result.plaintext, BODY);
+        .as_secs() as i64
 }
 
-/// The test keys are non-exportable: Windows refuses to export them, and
-/// signing and decryption work anyway.
-#[cfg(windows)]
-#[test]
-fn export_attempt_fails_while_the_key_still_works() {
-    let store = TestStore::new("NoExport");
-    let key = ec_key(Nid::X9_62_PRIME256V1);
-    let cert = cert_for(&key, "noexport@example.com", false);
-    store.add(&key, &cert, Ksp::Cng);
-    assert!(!store.export_succeeds(&cert), "Windows exported the key");
-    let sha = store.key(&cert);
-    let k = StoreKey {
-        store: &store.name,
-        cert_sha256: &sha,
-    };
-    let (signature, _) = store_sign(BODY, &k, None, None, false).expect("sign");
-    assert_verifies(&signature, &cert);
-    let (result, _) =
-        store_decrypt(&envelope_to(&cert), &store.name, &[sha.clone()], false).expect("decrypt");
-    assert_eq!(result.plaintext, BODY);
+/// A certificate that expired yesterday.
+#[cfg(any(windows, target_os = "macos"))]
+fn expired_cert(key: &PKey<Private>, email: &str) -> X509 {
+    let now = now_secs();
+    cert_valid(key, email, true, now - 400 * 86_400, now - 86_400)
 }
 
-/// AuthEnvelopedData (AES-256-GCM) written by OpenSSL opens with a Windows
-/// key and reports the authenticated format.
-#[cfg(windows)]
-#[test]
-fn openssl_auth_enveloped_data_opens() {
-    let store = TestStore::new("Gcm");
-    let key = rsa_key();
-    let cert = cert_for(&key, "gcm@example.com", true);
-    store.add(&key, &cert, Ksp::Cng);
+/// A key placed in a test store or keychain: where it is, which
+/// certificate, and whether calls may show a dialog (Windows tests run
+/// silent; Keychain keys are used only interactively, design M4).
+#[cfg(any(windows, target_os = "macos"))]
+struct Placed<'a> {
+    store: &'a str,
+    sha: String,
+    interactive: bool,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl Placed<'_> {
+    fn sign(&self, content: &[u8]) -> (Vec<u8>, &'static str) {
+        let k = StoreKey {
+            store: self.store,
+            cert_sha256: &self.sha,
+        };
+        store_sign(content, &k, None, None, self.interactive).expect("sign")
+    }
+
+    fn open(&self, message: &[u8]) -> DecryptResult {
+        store_decrypt(message, self.store, &[self.sha.clone()], self.interactive)
+            .expect("decrypt")
+            .0
+    }
+}
+
+/// OpenSSL's EnvelopedData opens: expired certificates still decrypt old
+/// mail (design D7).
+#[cfg(any(windows, target_os = "macos"))]
+fn opens_openssl_envelope(placed: &Placed, cert: &X509) {
+    assert_eq!(placed.open(&envelope_to(cert)).plaintext, BODY);
+}
+
+/// AuthEnvelopedData (AES-256-GCM) written by OpenSSL opens and reports the
+/// authenticated format.
+#[cfg(any(windows, target_os = "macos"))]
+fn opens_openssl_auth_enveloped_data(placed: &Placed, cert: &X509) {
     let mut certs = Stack::new().unwrap();
     certs.push(cert.clone()).unwrap();
     let message = CmsContentInfo::encrypt(&certs, BODY, Cipher::aes_256_gcm(), CMSOptions::BINARY)
         .unwrap()
         .to_der()
         .unwrap();
-    let (result, _) =
-        store_decrypt(&message, &store.name, &[store.key(&cert)], false).expect("decrypt");
+    let result = placed.open(&message);
     assert_eq!(result.plaintext, BODY);
     assert_eq!(result.format, FORMAT_F1);
 }
 
-/// One message to a Windows certificate and to a Vault key with a
+/// One message to the store certificate and to a Vault key with a
 /// post-quantum hybrid (KEKRI) entry: each opens it with its own key.
-#[cfg(windows)]
-#[test]
-fn windows_recipient_beside_a_hybrid_vault_recipient() {
+#[cfg(any(windows, target_os = "macos"))]
+fn opens_beside_a_hybrid_vault_recipient(placed: &Placed, cert: &X509) {
     use scomm_smime_core::SmimeProvider;
-    let store = TestStore::new("Hybrid");
-    let key = rsa_key();
-    let cert = cert_for(&key, "hybridwin@example.com", true);
-    store.add(&key, &cert, Ksp::Cng);
     let engine = crate::CmsSmime::new();
     let vault = engine
         .generate_key(&GenerateKeyOptions {
@@ -1008,9 +1020,7 @@ fn windows_recipient_beside_a_hybrid_vault_recipient() {
         .unwrap();
     let ids: Value = serde_json::from_str(&recipients(&message).unwrap()).unwrap();
     assert!(ids.as_array().unwrap().len() >= 2, "both recipients");
-    let (result, _) =
-        store_decrypt(&message, &store.name, &[store.key(&cert)], false).expect("Windows key");
-    assert_eq!(result.plaintext, BODY);
+    assert_eq!(placed.open(&message).plaintext, BODY);
     assert_eq!(
         engine
             .decrypt(&message, &vault.secret, None)
@@ -1021,29 +1031,18 @@ fn windows_recipient_beside_a_hybrid_vault_recipient() {
 }
 
 /// Signed-then-encrypted mail with an attachment, as compose writes it: the
-/// Windows key signs, the message is encrypted to the recipient and to the
-/// sender's own Windows certificate (the Sent copy), and the sender opens
-/// it and verifies the inner signature.
-#[cfg(windows)]
-#[test]
-fn nested_signed_and_encrypted_mail_with_attachment() {
+/// store key signs, the message is encrypted to the recipient and to the
+/// sender's own certificate (the Sent copy), and the sender opens it and
+/// verifies the inner signature.
+#[cfg(any(windows, target_os = "macos"))]
+fn nested_mail_round_trip(placed: &Placed, cert: &X509) {
     use scomm_smime_core::SmimeProvider;
-    let store = TestStore::new("Nested");
-    let key = ec_key(Nid::X9_62_PRIME256V1);
-    let cert = cert_for(&key, "nested@example.com", false);
-    store.add(&key, &cert, Ksp::Cng);
-    let sha = store.key(&cert);
-    let k = StoreKey {
-        store: &store.name,
-        cert_sha256: &sha,
-    };
-
     let inner = b"Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n--m\r\n\
 Content-Type: text/plain\r\n\r\nsee attached\r\n--m\r\n\
 Content-Type: application/octet-stream\r\n\
 Content-Disposition: attachment; filename=\"a.bin\"\r\n\
 Content-Transfer-Encoding: base64\r\n\r\nAAECAwQFBgcICQ==\r\n--m--\r\n";
-    let (signature, micalg) = store_sign(inner, &k, None, None, false).expect("sign");
+    let (signature, micalg) = placed.sign(inner);
     use base64::Engine as _;
     let sig_b64 = base64::engine::general_purpose::STANDARD.encode(&signature);
     let mut signed = format!(
@@ -1069,10 +1068,144 @@ Content-Transfer-Encoding: base64\r\n\r\n{sig_b64}\r\n--s--\r\n"
             &EncryptOptions { armored: false },
         )
         .unwrap();
-    let (opened, _) = store_decrypt(&message, &store.name, &[sha.clone()], false).expect("decrypt");
-    assert_eq!(opened.plaintext, signed);
+    assert_eq!(placed.open(&message).plaintext, signed);
     // The inner layer is intact: its signature verifies over the inner part.
-    assert_verifies_over(&signature, &cert, inner);
+    assert_verifies_over(&signature, cert, inner);
+}
+
+/// A Windows store test: `key` and `cert` in a fresh store, used silently.
+#[cfg(windows)]
+fn in_store(tag: &str, key: &PKey<Private>, cert: &X509, run: impl FnOnce(&Placed)) {
+    let store = TestStore::new(tag);
+    store.add(key, cert, Ksp::Cng);
+    run(&Placed {
+        store: &store.name,
+        sha: store.key(cert),
+        interactive: false,
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn expired_encryption_certificate_still_decrypts() {
+    let key = rsa_key();
+    let cert = expired_cert(&key, "expired@example.com");
+    in_store("Expired", &key, &cert, |p| opens_openssl_envelope(p, &cert));
+}
+
+/// The test keys are non-exportable: Windows refuses to export them, and
+/// signing and decryption work anyway.
+#[cfg(windows)]
+#[test]
+fn export_attempt_fails_while_the_key_still_works() {
+    let store = TestStore::new("NoExport");
+    let key = ec_key(Nid::X9_62_PRIME256V1);
+    let cert = cert_for(&key, "noexport@example.com", false);
+    store.add(&key, &cert, Ksp::Cng);
+    assert!(!store.export_succeeds(&cert), "Windows exported the key");
+    let sha = store.key(&cert);
+    let k = StoreKey {
+        store: &store.name,
+        cert_sha256: &sha,
+    };
+    let (signature, _) = store_sign(BODY, &k, None, None, false).expect("sign");
+    assert_verifies(&signature, &cert);
+    let (result, _) =
+        store_decrypt(&envelope_to(&cert), &store.name, &[sha.clone()], false).expect("decrypt");
+    assert_eq!(result.plaintext, BODY);
+}
+
+#[cfg(windows)]
+#[test]
+fn openssl_auth_enveloped_data_opens() {
+    let key = rsa_key();
+    let cert = cert_for(&key, "gcm@example.com", true);
+    in_store("Gcm", &key, &cert, |p| {
+        opens_openssl_auth_enveloped_data(p, &cert)
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_recipient_beside_a_hybrid_vault_recipient() {
+    let key = rsa_key();
+    let cert = cert_for(&key, "hybridwin@example.com", true);
+    in_store("Hybrid", &key, &cert, |p| {
+        opens_beside_a_hybrid_vault_recipient(p, &cert)
+    });
+}
+
+#[cfg(windows)]
+#[test]
+fn nested_signed_and_encrypted_mail_with_attachment() {
+    let key = ec_key(Nid::X9_62_PRIME256V1);
+    let cert = cert_for(&key, "nested@example.com", false);
+    in_store("Nested", &key, &cert, |p| nested_mail_round_trip(p, &cert));
+}
+
+/// A macOS test: `key` and its certificate in a fresh keychain, used
+/// interactively (a dialog cannot appear: the test keychain is unlocked and
+/// interaction is turned off for the test process).
+#[cfg(target_os = "macos")]
+fn in_keychain(tag: &str, key: &PKey<Private>, cert: &X509, run: impl FnOnce(&Placed)) {
+    let kc = TestKeychain::new(tag);
+    kc.add(key, cert);
+    run(&Placed {
+        store: &kc.path,
+        sha: kc.key(cert),
+        interactive: true,
+    });
+}
+
+/// A certificate without a private key is not an identity: not listed.
+#[cfg(target_os = "macos")]
+#[test]
+fn keychain_certificate_without_a_key_is_not_listed() {
+    let kc = TestKeychain::new("KcNoKey");
+    let key = rsa_key();
+    kc.add_cert_only(&cert_for(&key, "kcnokey@example.com", true));
+    let listed: Value = serde_json::from_str(&store_list(&kc.path).unwrap()).unwrap();
+    assert!(listed.as_array().unwrap().is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn keychain_expired_encryption_certificate_still_decrypts() {
+    let key = rsa_key();
+    let cert = expired_cert(&key, "kcexpired@example.com");
+    in_keychain("KcExpired", &key, &cert, |p| {
+        opens_openssl_envelope(p, &cert)
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn keychain_openssl_auth_enveloped_data_opens() {
+    let key = rsa_key();
+    let cert = cert_for(&key, "kcgcm@example.com", true);
+    in_keychain("KcGcm", &key, &cert, |p| {
+        opens_openssl_auth_enveloped_data(p, &cert)
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn keychain_recipient_beside_a_hybrid_vault_recipient() {
+    let key = rsa_key();
+    let cert = cert_for(&key, "kchybrid@example.com", true);
+    in_keychain("KcHybrid", &key, &cert, |p| {
+        opens_beside_a_hybrid_vault_recipient(p, &cert)
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn keychain_nested_signed_and_encrypted_mail_with_attachment() {
+    let key = ec_key(Nid::X9_62_PRIME256V1);
+    let cert = cert_for(&key, "kcnested@example.com", false);
+    in_keychain("KcNested", &key, &cert, |p| {
+        nested_mail_round_trip(p, &cert)
+    });
 }
 
 /// Task 6.7: timings for the record. Run with
