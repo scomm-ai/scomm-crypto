@@ -16,6 +16,7 @@ mod reader;
 mod revocation;
 mod signed;
 mod trust;
+pub mod extkey;
 pub mod winstore;
 
 pub use attached::split_attached;

@@ -12,9 +12,12 @@
 #ifndef SCOMM_OSKEYS_H
 #define SCOMM_OSKEYS_H
 
-#if defined(_WIN32) || defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
+#if defined(_WIN32) || defined(__APPLE__) || defined(__linux__)
 #define SCOMM_OSKEYS 1
-#if defined(__linux__)
+#if defined(__ANDROID__)
+/* Android: external keys only (add-android-keychain-keys); no store. */
+#define SCOMM_OSKEYS_EXT_ONLY 1
+#elif defined(__linux__)
 /* PKCS #11 tokens (add-linux-pkcs11-keys). */
 #define SCOMM_OSKEYS_PKCS11 1
 #endif
@@ -55,6 +58,8 @@
 #define SW_UNSUPPORTED 8
 #define SW_FAILED 9
 #define SW_STORE_UNAVAILABLE 10
+/* An external key met an operation it has no answer for (extkeys.c). */
+#define SW_NEEDS_EXTERNAL 11
 
 #define SW_RSA 1
 #define SW_EC 2
@@ -78,6 +83,8 @@ typedef struct SW_KEY_ {
     int type;
     int has_private;
     int silent;
+    /* Answered from outside (extkeys.c), not by the platform backend. */
+    int external;
     /* The backend's key; freed by sw_backend_key_free when owned. */
     void *native;
     int owns_native;
@@ -114,5 +121,18 @@ int sw_backend_ecdsa_sign(SW_KEY *k, const unsigned char *tbs, size_t tbslen,
 /* Raw ECDH shared secret Z (big-endian, field length) with `peer`. */
 int sw_backend_ecdh_raw(SW_KEY *k, const SW_KEY *peer, unsigned char *z, size_t zlen);
 
-#endif /* _WIN32 || __APPLE__ || Linux */
+/* External keys (extkeys.c), same contract as the backend calls. */
+void sw_ext_key_free(void *native);
+int sw_ext_rsa_sign(SW_KEY *k, int mdnid, int pad, int saltlen,
+    const unsigned char *tbs, size_t tbslen, unsigned char *sig, size_t *siglen);
+int sw_ext_rsa_decrypt(SW_KEY *k, int pad, int oaep_md, const unsigned char *label,
+    size_t labellen, const unsigned char *in, size_t inlen, unsigned char *out,
+    size_t *outlen);
+int sw_ext_ecdsa_sign(SW_KEY *k, const unsigned char *tbs, size_t tbslen,
+    unsigned char *sig, size_t *siglen);
+int sw_ext_ecdh_raw(SW_KEY *k, const SW_KEY *peer, unsigned char *z, size_t zlen);
+/* A DigestInfo for an RSA PKCS #1 v1.5 signature over `md` (OPENSSL_free). */
+int sw_digest_info(int mdnid, const unsigned char *md, size_t mdlen, unsigned char **der);
+
+#endif /* _WIN32 || __APPLE__ || Linux || Android */
 #endif /* SCOMM_OSKEYS_H */

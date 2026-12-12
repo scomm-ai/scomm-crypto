@@ -65,8 +65,8 @@ fn pqc_key_for(userid: &[u8]) -> (Vec<u8>, Vec<u8>) {
 const DATA: &[u8] = b"abi 3 data";
 
 #[test]
-fn abi_is_21_and_every_symbol_is_linked() {
-    assert_eq!(scomm_smime_abi_version(), 21);
+fn abi_is_22_and_every_symbol_is_linked() {
+    assert_eq!(scomm_smime_abi_version(), 22);
     assert_ne!(link_anchor(), 0);
 }
 
@@ -742,4 +742,75 @@ fn pkcs11_calls_answer_on_linux_only() {
         scomm_smime_pkcs11_logout_v1(store.as_ptr(), store.len(), cert.as_ptr(), cert.len())
     };
     assert_eq!(code, if cfg!(target_os = "linux") { 16 } else { 5 });
+}
+
+/// ABI 22: an external key's first pass asks for its signature; bad input
+/// is refused before any work.
+#[test]
+fn extkey_first_pass_asks_for_the_signature() {
+    use openssl::ec::{EcGroup, EcKey};
+    use openssl::pkey::PKey;
+    let key = PKey::from_ec_key(
+        EcKey::generate(&EcGroup::from_curve_name(openssl::nid::Nid::X9_62_PRIME256V1).unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    let mut b = openssl::x509::X509::builder().unwrap();
+    b.set_pubkey(&key).unwrap();
+    b.set_not_before(&openssl::asn1::Asn1Time::days_from_now(0).unwrap()).unwrap();
+    b.set_not_after(&openssl::asn1::Asn1Time::days_from_now(1).unwrap()).unwrap();
+    b.sign(&key, openssl::hash::MessageDigest::sha256()).unwrap();
+    let der = b.build().to_der().unwrap();
+    let data = b"hello";
+    let (mut out, mut len) = (ptr::null_mut(), 0usize);
+    let code = unsafe {
+        scomm_smime_extkey_sign_v1(
+            der.as_ptr(),
+            der.len(),
+            data.as_ptr(),
+            data.len(),
+            1_800_000_000,
+            ptr::null(),
+            0,
+            &mut out,
+            &mut len,
+        )
+    };
+    assert_eq!(code, 0);
+    let json: serde_json::Value =
+        serde_json::from_slice(unsafe { std::slice::from_raw_parts(out, len) }).unwrap();
+    unsafe { scomm_smime_buffer_free(out, len) };
+    assert_eq!(json["done"], false);
+    assert_eq!(json["requests"][0]["op"], "sign-ecdsa");
+
+    // A certificate naming no address is not an e-mail identity.
+    let storage = b"Android";
+    let code = unsafe {
+        scomm_smime_extkey_describe_v1(
+            der.as_ptr(),
+            der.len(),
+            storage.as_ptr(),
+            storage.len(),
+            &mut out,
+            &mut len,
+        )
+    };
+    assert_eq!(code, 0);
+    assert_eq!(unsafe { std::slice::from_raw_parts(out, len) }, b"null");
+    unsafe { scomm_smime_buffer_free(out, len) };
+
+    let bad = b"not json";
+    let code = unsafe {
+        scomm_smime_extkey_decrypt_v1(
+            der.as_ptr(),
+            der.len(),
+            data.as_ptr(),
+            data.len(),
+            bad.as_ptr(),
+            bad.len(),
+            &mut out,
+            &mut len,
+        )
+    };
+    assert_ne!(code, 0);
 }

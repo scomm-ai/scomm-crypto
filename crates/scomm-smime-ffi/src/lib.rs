@@ -1545,7 +1545,7 @@ pub extern "C" fn scomm_smime_max_plaintext_len() -> usize {
 /// Referenced by `libscomm_openpgp` so the linker keeps these CMS exports
 /// in the one client library.
 pub fn link_anchor() -> usize {
-    let exports: [*const (); 58] = [
+    let exports: [*const (); 61] = [
         scomm_smime_buffer_free as *const (),
         scomm_smime_last_error as *const (),
         scomm_smime_inspect as *const (),
@@ -1604,6 +1604,9 @@ pub fn link_anchor() -> usize {
         scomm_smime_pkcs11_decrypt_v1 as *const (),
         scomm_smime_pkcs11_login_v1 as *const (),
         scomm_smime_pkcs11_logout_v1 as *const (),
+        scomm_smime_extkey_sign_v1 as *const (),
+        scomm_smime_extkey_decrypt_v1 as *const (),
+        scomm_smime_extkey_describe_v1 as *const (),
     ];
     exports
         .iter()
@@ -2129,6 +2132,159 @@ pub unsafe extern "C" fn scomm_smime_pkcs11_logout_v1(
         let cert = String::from_utf8(cert)
             .map_err(|_| SmimeError::InvalidArgument("certificate hash".into()))?;
         scomm_smime_cms::winstore::store_logout(&store, &cert)?;
+        Ok(0)
+    })
+}
+
+/// External-key answers as JSON: `[{"op", "input", "output"}]`, base64.
+fn ext_answers(json: &[u8]) -> Result<Vec<scomm_smime_cms::extkey::ExtAnswer>> {
+    use base64::Engine as _;
+    use scomm_smime_cms::extkey::{ExtAnswer, ExtOp};
+    if json.is_empty() {
+        return Ok(Vec::new());
+    }
+    let bad = || SmimeError::InvalidArgument("answers".into());
+    let value: serde_json::Value = serde_json::from_slice(json).map_err(|_| bad())?;
+    let b64 = |v: &serde_json::Value| {
+        v.as_str()
+            .and_then(|t| base64::engine::general_purpose::STANDARD.decode(t).ok())
+            .ok_or_else(bad)
+    };
+    value
+        .as_array()
+        .ok_or_else(bad)?
+        .iter()
+        .map(|a| {
+            Ok(ExtAnswer {
+                op: a["op"]
+                    .as_str()
+                    .and_then(ExtOp::from_name)
+                    .ok_or_else(bad)?,
+                input: b64(&a["input"])?,
+                output: b64(&a["output"])?,
+            })
+        })
+        .collect()
+}
+
+fn ext_requests_json(requests: &[scomm_smime_cms::extkey::ExtRequest]) -> serde_json::Value {
+    use base64::Engine as _;
+    serde_json::json!({
+        "done": false,
+        "requests": requests
+            .iter()
+            .map(|r| serde_json::json!({
+                "op": r.op.name(),
+                "input": base64::engine::general_purpose::STANDARD.encode(&r.input),
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// ABI 22. Signs `data` (detached S/MIME) with the external key of the
+/// certificate `cert` (DER), using `signing_time` (Unix seconds) for the
+/// signingTime attribute in every pass (secMail0 `add-android-keychain-keys`
+/// K1, K2). `answers` is JSON (`[{"op", "input", "output"}]`, base64), empty
+/// on the first pass. `json_out` is `{"done": true, "signature", "micalg"}`
+/// or `{"done": false, "requests": [{"op", "input"}]}`: perform the requests
+/// with the key and call again with them added to the answers.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_extkey_sign_v1(
+    cert: *const u8,
+    cert_len: usize,
+    data: *const u8,
+    data_len: usize,
+    signing_time: i64,
+    answers: *const u8,
+    answers_len: usize,
+    json_out: *mut *mut u8,
+    json_len: *mut usize,
+) -> i32 {
+    let cert = read_slice(cert, cert_len).to_vec();
+    let data = read_slice(data, data_len).to_vec();
+    let answers = read_slice(answers, answers_len).to_vec();
+    *json_out = ptr::null_mut();
+    *json_len = 0;
+    run(|| {
+        use base64::Engine as _;
+        use scomm_smime_cms::extkey::{ext_sign, ExtOutcome};
+        clear_error();
+        let answers = ext_answers(&answers)?;
+        let value = match ext_sign(&data, &cert, signing_time, &answers)? {
+            ExtOutcome::Done((signature, micalg)) => serde_json::json!({
+                "done": true,
+                "signature": base64::engine::general_purpose::STANDARD.encode(signature),
+                "micalg": micalg,
+            }),
+            ExtOutcome::Needs(r) => ext_requests_json(&r),
+        };
+        unsafe { write_buf(value.to_string().as_bytes(), json_out, json_len) };
+        Ok(0)
+    })
+}
+
+/// ABI 22. Opens `message` (S/MIME EnvelopedData or AuthEnvelopedData DER)
+/// with the external key of the certificate `cert` (DER). Answers and
+/// `json_out` as [scomm_smime_extkey_sign_v1]; done is `{"done": true,
+/// "plaintext", "format", "algorithm"}`.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_extkey_decrypt_v1(
+    cert: *const u8,
+    cert_len: usize,
+    message: *const u8,
+    message_len: usize,
+    answers: *const u8,
+    answers_len: usize,
+    json_out: *mut *mut u8,
+    json_len: *mut usize,
+) -> i32 {
+    let cert = read_slice(cert, cert_len).to_vec();
+    let message = read_slice(message, message_len).to_vec();
+    let answers = read_slice(answers, answers_len).to_vec();
+    *json_out = ptr::null_mut();
+    *json_len = 0;
+    run(|| {
+        use base64::Engine as _;
+        use scomm_smime_cms::extkey::{ext_decrypt, ExtOutcome};
+        clear_error();
+        let answers = ext_answers(&answers)?;
+        let value = match ext_decrypt(&message, &cert, &answers)? {
+            ExtOutcome::Done(r) => serde_json::json!({
+                "done": true,
+                "plaintext": base64::engine::general_purpose::STANDARD.encode(&r.plaintext),
+                "format": r.format,
+                "algorithm": r.algorithm,
+            }),
+            ExtOutcome::Needs(r) => ext_requests_json(&r),
+        };
+        unsafe { write_buf(value.to_string().as_bytes(), json_out, json_len) };
+        Ok(0)
+    })
+}
+
+/// ABI 22. The descriptor JSON object for the certificate `cert` (DER) of
+/// an external key held in `storage` (UTF-8, for example "Android"), as a
+/// store listing would give it, with `interaction` `user_pick`; `null` when
+/// it is not a usable e-mail identity.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_extkey_describe_v1(
+    cert: *const u8,
+    cert_len: usize,
+    storage: *const u8,
+    storage_len: usize,
+    json_out: *mut *mut u8,
+    json_len: *mut usize,
+) -> i32 {
+    let cert = read_slice(cert, cert_len).to_vec();
+    let storage = read_slice(storage, storage_len).to_vec();
+    *json_out = ptr::null_mut();
+    *json_len = 0;
+    run(|| {
+        clear_error();
+        let storage = String::from_utf8(storage)
+            .map_err(|_| SmimeError::InvalidArgument("storage".into()))?;
+        let text = scomm_smime_cms::extkey::ext_describe(&cert, &storage);
+        unsafe { write_buf(text.as_bytes(), json_out, json_len) };
         Ok(0)
     })
 }

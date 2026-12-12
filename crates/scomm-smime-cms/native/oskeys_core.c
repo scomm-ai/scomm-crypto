@@ -16,8 +16,10 @@
 #else
 #include <pthread.h>
 #define SW_TLS _Thread_local
-#ifdef __APPLE__
+#if defined(__APPLE__)
 #define SW_PROVIDER_NAME "scommmac"
+#elif defined(__ANDROID__)
+#define SW_PROVIDER_NAME "scommext"
 #else
 #define SW_PROVIDER_NAME "scommp11"
 #endif
@@ -75,14 +77,35 @@ void scomm_sw_key_release(SW_KEY *k)
 {
     if (k == NULL || SW_REF_DEC(&k->refs) > 0)
         return;
-    if (k->owns_native && k->native != NULL)
-        sw_backend_key_free(k->native);
+    if (k->owns_native && k->native != NULL) {
+        if (k->external)
+            sw_ext_key_free(k->native);
+        else
+            sw_backend_key_free(k->native);
+    }
     if (k->src != NULL)
         scomm_sw_key_release(k->src);
     BN_free(k->n);
     BN_free(k->e);
     OPENSSL_free(k->pub);
     OPENSSL_free(k);
+}
+
+int sw_digest_info(int mdnid, const unsigned char *md, size_t mdlen, unsigned char **der)
+{
+    X509_SIG *di = X509_SIG_new();
+    X509_ALGOR *alg = NULL;
+    ASN1_OCTET_STRING *dig = NULL;
+    int len = 0;
+    *der = NULL;
+    if (di == NULL)
+        return 0;
+    X509_SIG_getm(di, &alg, &dig);
+    if (!X509_ALGOR_set0(alg, OBJ_nid2obj(mdnid), V_ASN1_NULL, NULL)
+        || !ASN1_OCTET_STRING_set(dig, md, (int)mdlen) || (len = i2d_X509_SIG(di, der)) <= 0)
+        len = 0;
+    X509_SIG_free(di);
+    return len;
 }
 
 int sw_field_len(int nid)
@@ -277,6 +300,7 @@ static void sw_key_adopt(SW_KEY *dst, SW_KEY *src)
     dst->native = src->native;
     dst->owns_native = 0; /* src keeps ownership of the native key */
     dst->silent = src->silent;
+    dst->external = src->external;
     dst->bits = src->bits;
     dst->curve_nid = src->curve_nid;
     dst->n = src->n != NULL ? BN_dup(src->n) : NULL;
@@ -784,12 +808,15 @@ static int sig_sign(void *vc, unsigned char *sig, size_t *siglen, size_t sigsize
         return 0;
     *siglen = sigsize;
     if (c->key->type == SW_EC)
-        return sw_backend_ecdsa_sign(c->key, tbs, tbslen, sig, siglen);
+        return c->key->external ? sw_ext_ecdsa_sign(c->key, tbs, tbslen, sig, siglen)
+                                : sw_backend_ecdsa_sign(c->key, tbs, tbslen, sig, siglen);
     mdnid = sig_mdnid_for(c, tbslen);
     if (mdnid == NID_sha1 || mdnid == 0)
         return sw_fail(SW_UNSUPPORTED, 0); /* no SHA-1 for new signatures */
     salt = c->saltlen == -1 ? (int)tbslen
         : c->saltlen == -2 ? (int)max - (int)tbslen - 2 : c->saltlen;
+    if (c->key->external)
+        return sw_ext_rsa_sign(c->key, mdnid, c->pad, salt, tbs, tbslen, sig, siglen);
     return sw_backend_rsa_sign(c->key, mdnid, c->pad, salt, tbs, tbslen, sig, siglen);
 }
 
@@ -1025,6 +1052,9 @@ static int asym_decrypt(void *vc, unsigned char *out, size_t *outlen, size_t out
     if (c->pad == SW_PAD_OAEP && c->mgf1_md != 0 && c->mgf1_md != c->oaep_md)
         return sw_fail(SW_UNSUPPORTED, 0); /* CNG uses one digest for both */
     *outlen = outsize;
+    if (c->key->external)
+        return sw_ext_rsa_decrypt(c->key, c->pad, c->oaep_md, c->label, c->labellen, in, inlen,
+            out, outlen);
     return sw_backend_rsa_decrypt(c->key, c->pad, c->oaep_md, c->label, c->labellen, in, inlen, out,
         outlen);
 }
@@ -1219,7 +1249,8 @@ static int kex_derive(void *vc, unsigned char *secret, size_t *secretlen, size_t
         *secretlen = c->x963 ? c->kdf_outlen : (size_t)fl;
         return 1;
     }
-    if (!sw_backend_ecdh_raw(c->key, c->peer, z, sizeof(z)))
+    if (!(c->key->external ? sw_ext_ecdh_raw(c->key, c->peer, z, sizeof(z))
+                           : sw_backend_ecdh_raw(c->key, c->peer, z, sizeof(z))))
         return 0;
     if (!c->x963) {
         if (outlen < (size_t)fl)

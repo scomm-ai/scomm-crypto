@@ -61,4 +61,7 @@ pub use types::*;
 /// 21: keys on PKCS #11 tokens on Linux: `scomm_smime_pkcs11_list_v1`,
 ///     `_changed_v1`, `_sign_v1`, `_decrypt_v1`, `_login_v1`, `_logout_v1`
 ///     (secMail0 openspec `add-linux-pkcs11-keys`).
-pub const ABI_VERSION: u32 = 21;
+/// 22: external keys, answered in passes by the app (Android KeyChain):
+///     `scomm_smime_extkey_sign_v1`, `_decrypt_v1`, `_describe_v1` (secMail0 openspec
+///     `add-android-keychain-keys`).
+pub const ABI_VERSION: u32 = 22;

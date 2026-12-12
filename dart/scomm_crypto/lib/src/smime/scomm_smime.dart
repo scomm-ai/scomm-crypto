@@ -76,6 +76,10 @@ const int scommSmimeAbiAppleKeychain = 20;
 /// [ScommSmime.pkcs11Login], [ScommSmime.pkcs11Logout]).
 const int scommSmimeAbiPkcs11 = 21;
 
+/// ABI 22: external keys answered in passes (Android KeyChain;
+/// [ScommSmime.extkeySign], [ScommSmime.extkeyDecrypt]).
+const int scommSmimeAbiExternalKeys = 22;
+
 /// [ScommSmimeException.code] (ABI 18): a silent call needs the user (PIN,
 /// smart card, consent).
 const int scommSmimeAuthorizationRequired = 14;
@@ -136,6 +140,64 @@ typedef _LogoutD = int Function(
   int,
   ffi.Pointer<ffi.Uint8>,
   int,
+);
+typedef _ExtSignN = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Int64,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _ExtSignD = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _ExtDecryptN = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _ExtDecryptD = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _ExtDescribeN = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _ExtDescribeD = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
 );
 typedef _LoginN = ffi.Int32 Function(
   ffi.Pointer<ffi.Uint8>,
@@ -2049,6 +2111,24 @@ class ScommSmime {
               'scomm_smime_pkcs11_decrypt_v1',
             )
           : null;
+  late final _ExtSignD? _extkeySign =
+      _lib.providesSymbol('scomm_smime_extkey_sign_v1')
+          ? _lib.lookupFunction<_ExtSignN, _ExtSignD>(
+              'scomm_smime_extkey_sign_v1',
+            )
+          : null;
+  late final _ExtDescribeD? _extkeyDescribe =
+      _lib.providesSymbol('scomm_smime_extkey_describe_v1')
+          ? _lib.lookupFunction<_ExtDescribeN, _ExtDescribeD>(
+              'scomm_smime_extkey_describe_v1',
+            )
+          : null;
+  late final _ExtDecryptD? _extkeyDecrypt =
+      _lib.providesSymbol('scomm_smime_extkey_decrypt_v1')
+          ? _lib.lookupFunction<_ExtDecryptN, _ExtDecryptD>(
+              'scomm_smime_extkey_decrypt_v1',
+            )
+          : null;
   late final _LoginD? _pkcs11Login =
       _lib.providesSymbol('scomm_smime_pkcs11_login_v1')
           ? _lib.lookupFunction<_LoginN, _LoginD>(
@@ -2153,6 +2233,96 @@ class ScommSmime {
           p.asTypedList(pinLen).fillRange(0, pinLen, 0);
           malloc.free(p);
         }
+      }
+      return (jsonDecode(utf8.decode(_take(out.value, outLen.value))) as Map)
+          .cast<String, Object?>();
+    });
+  }
+
+  /// Whether this library answers external keys (ABI 22).
+  bool get supportsExternalKeys => _extkeySign != null;
+
+  /// One pass of signing [data] (detached S/MIME) with the external key of
+  /// [certDer] at [signingTime] (Unix seconds, the same in every pass).
+  /// [answers] are `{op, input, output}` maps (base64), empty first.
+  /// Returns `{done: true, signature, micalg}` or `{done: false, requests:
+  /// [{op, input}]}`.
+  Map<String, Object?> extkeySign({
+    required List<int> certDer,
+    required List<int> data,
+    required int signingTime,
+    List<Map<String, String>> answers = const [],
+  }) {
+    final f = _needs(_extkeySign, scommSmimeAbiExternalKeys);
+    return using((arena) {
+      final c = _copy(arena, certDer);
+      final d = _copy(arena, data);
+      final a = _copy(
+        arena,
+        answers.isEmpty ? const <int>[] : utf8.encode(jsonEncode(answers)),
+      );
+      final out = arena<ffi.Pointer<ffi.Uint8>>();
+      final outLen = arena<ffi.Size>();
+      final code = f(
+        c.ptr,
+        c.len,
+        d.ptr,
+        d.len,
+        signingTime,
+        a.ptr,
+        a.len,
+        out,
+        outLen,
+      );
+      if (code != 0) {
+        throw ScommSmimeException(code, _readLastError());
+      }
+      return (jsonDecode(utf8.decode(_take(out.value, outLen.value))) as Map)
+          .cast<String, Object?>();
+    });
+  }
+
+  /// The store-listing descriptor for an external key's [certDer] held in
+  /// [storage], or null when it is not a usable e-mail identity.
+  Map<String, Object?>? extkeyDescribe({
+    required List<int> certDer,
+    required String storage,
+  }) {
+    final f = _needs(_extkeyDescribe, scommSmimeAbiExternalKeys);
+    return using((arena) {
+      final c = _copy(arena, certDer);
+      final s = _copy(arena, utf8.encode(storage));
+      final out = arena<ffi.Pointer<ffi.Uint8>>();
+      final outLen = arena<ffi.Size>();
+      final code = f(c.ptr, c.len, s.ptr, s.len, out, outLen);
+      if (code != 0) {
+        throw ScommSmimeException(code, _readLastError());
+      }
+      final v = jsonDecode(utf8.decode(_take(out.value, outLen.value)));
+      return v is Map ? v.cast<String, Object?>() : null;
+    });
+  }
+
+  /// One pass of opening [message] with the external key of [certDer].
+  /// As [extkeySign]; done is `{done: true, plaintext, format, algorithm}`.
+  Map<String, Object?> extkeyDecrypt({
+    required List<int> certDer,
+    required List<int> message,
+    List<Map<String, String>> answers = const [],
+  }) {
+    final f = _needs(_extkeyDecrypt, scommSmimeAbiExternalKeys);
+    return using((arena) {
+      final c = _copy(arena, certDer);
+      final m = _copy(arena, message);
+      final a = _copy(
+        arena,
+        answers.isEmpty ? const <int>[] : utf8.encode(jsonEncode(answers)),
+      );
+      final out = arena<ffi.Pointer<ffi.Uint8>>();
+      final outLen = arena<ffi.Size>();
+      final code = f(c.ptr, c.len, m.ptr, m.len, a.ptr, a.len, out, outLen);
+      if (code != 0) {
+        throw ScommSmimeException(code, _readLastError());
       }
       return (jsonDecode(utf8.decode(_take(out.value, outLen.value))) as Map)
           .cast<String, Object?>();

@@ -175,7 +175,6 @@ pub fn recipients(message: &[u8]) -> Result<String> {
     Ok(Value::Array(out).to_string())
 }
 
-#[cfg_attr(not(oskeys), allow(dead_code))]
 /// Descriptor fields for one store certificate, or `None` when it is not a
 /// usable e-mail identity (design D4).
 pub(crate) fn describe(der: &[u8], storage: &str, cng: bool) -> Option<Value> {

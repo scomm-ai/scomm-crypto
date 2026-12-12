@@ -2,10 +2,11 @@
 //! provider (`oskeys_core.c`) with the Windows backend (`winkeys.c`) on
 //! Windows, the Apple backend (`mackeys.c`) on macOS and iOS, or the
 //! PKCS #11 backend (`p11keys.c`, modules loaded with dlopen) on Linux.
-//! Other targets (Android) compile nothing here and link no platform
-//! libraries.
+//! Every one of them also gets external keys (`extkeys.c`); Android gets
+//! only those (no store) and links no platform libraries.
 //!
-//! Sets `cfg(oskeys)` where a backend is built.
+//! Sets `cfg(oskeys)` where a store backend is built and `cfg(extkeys)`
+//! wherever the provider is.
 
 fn main() {
     for f in [
@@ -15,24 +16,31 @@ fn main() {
         "mackeys.c",
         "p11keys.c",
         "pkcs11_min.h",
+        "extkeys.c",
     ] {
         println!("cargo:rerun-if-changed=native/{f}");
     }
     println!("cargo:rustc-check-cfg=cfg(oskeys)");
+    println!("cargo:rustc-check-cfg=cfg(extkeys)");
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let backend = match os.as_str() {
-        "windows" => "native/winkeys.c",
-        "macos" | "ios" => "native/mackeys.c",
-        "linux" => "native/p11keys.c",
+        "windows" => Some("native/winkeys.c"),
+        "macos" | "ios" => Some("native/mackeys.c"),
+        "linux" => Some("native/p11keys.c"),
+        "android" => None,
         _ => return,
     };
-    println!("cargo:rustc-cfg=oskeys");
+    if backend.is_some() {
+        println!("cargo:rustc-cfg=oskeys");
+    }
+    println!("cargo:rustc-cfg=extkeys");
     let include =
         std::env::var("DEP_OPENSSL_INCLUDE").expect("openssl-sys exports its include directory");
     let mut build = cc::Build::new();
     build
         .file("native/oskeys_core.c")
-        .file(backend)
+        .file("native/extkeys.c")
+        .files(backend)
         .include(include)
         .warnings(true);
     if os == "macos" {
@@ -45,6 +53,8 @@ fn main() {
         for lib in ["crypt32", "ncrypt", "user32"] {
             println!("cargo:rustc-link-lib={lib}");
         }
+    } else if os == "android" {
+        // Nothing: external keys need only OpenSSL.
     } else if os == "linux" {
         // dlopen and dlsym (part of libc on current glibc).
         println!("cargo:rustc-link-lib=dl");

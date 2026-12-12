@@ -315,6 +315,27 @@ int32_t scomm_smime_pkcs11_login_v1(const uint8_t *store, size_t store_len,
 int32_t scomm_smime_pkcs11_logout_v1(const uint8_t *store, size_t store_len,
     const uint8_t *cert, size_t cert_len);
 
+/* ABI 22: external keys (Android KeyChain), answered in passes. `cert` is
+ * the certificate DER; `answers` is JSON [{"op","input","output"}] (base64),
+ * empty on the first pass. `json_out` is {"done":true,...} or
+ * {"done":false,"requests":[{"op","input"}]}: perform the requests with the
+ * key and call again with them added. Ops: sign-rsa-pkcs1 (DigestInfo),
+ * sign-ecdsa (digest; DER signature), decrypt-rsa-pkcs1,
+ * decrypt-rsa-oaep-sha256, ecdh (peer's uncompressed point; Z).
+ * Signing uses `signing_time` (Unix seconds) in every pass. */
+int32_t scomm_smime_extkey_sign_v1(const uint8_t *cert, size_t cert_len, const uint8_t *data,
+    size_t data_len, int64_t signing_time, const uint8_t *answers, size_t answers_len,
+    uint8_t **json_out, size_t *json_len);
+
+int32_t scomm_smime_extkey_decrypt_v1(const uint8_t *cert, size_t cert_len,
+    const uint8_t *message, size_t message_len, const uint8_t *answers, size_t answers_len,
+    uint8_t **json_out, size_t *json_len);
+
+/* The store-listing descriptor (JSON object, or null) for an external key's
+ * certificate held in `storage`; interaction is "user_pick". */
+int32_t scomm_smime_extkey_describe_v1(const uint8_t *cert, size_t cert_len,
+    const uint8_t *storage, size_t storage_len, uint8_t **json_out, size_t *json_len);
+
 #ifdef __cplusplus
 }
 #endif

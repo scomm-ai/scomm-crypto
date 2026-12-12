@@ -67,6 +67,13 @@ extern "C" {
     fn CMS_get1_certs(cms: *mut ffi::CMS_ContentInfo) -> *mut ffi::stack_st_X509;
     fn CMS_add1_cert(cms: *mut ffi::CMS_ContentInfo, cert: *mut ffi::X509) -> c_int;
     fn CMS_signed_add1_attr(si: *mut c_void, attr: *mut c_void) -> c_int;
+    fn CMS_signed_add1_attr_by_NID(
+        si: *mut c_void,
+        nid: c_int,
+        attrtype: c_int,
+        bytes: *const c_void,
+        len: c_int,
+    ) -> c_int;
     fn CMS_signed_get_attr_by_OBJ(
         si: *const c_void,
         obj: *const ffi::ASN1_OBJECT,
@@ -445,6 +452,20 @@ pub(crate) fn sign_loaded(
     encryption_cert: Option<&X509>,
     extra_certs: &[X509],
 ) -> Result<Vec<u8>> {
+    sign_loaded_at(data, loaded, caps, encryption_cert, extra_certs, None)
+}
+
+/// [sign_loaded] with the signingTime attribute set to `signing_time` (Unix
+/// seconds) instead of now: external keys sign in two passes over the same
+/// signed attributes (secMail0 `add-android-keychain-keys` K2).
+pub(crate) fn sign_loaded_at(
+    data: &[u8],
+    loaded: &[LoadedSigner],
+    caps: &[u8],
+    encryption_cert: Option<&X509>,
+    extra_certs: &[X509],
+    signing_time: Option<i64>,
+) -> Result<Vec<u8>> {
     let _ = openssl::error::ErrorStack::get();
     let len = c_int::try_from(data.len())
         .map_err(|_| SmimeError::InvalidArgument("message too large".into()))?;
@@ -485,6 +506,21 @@ pub(crate) fn sign_loaded(
             // CMS_NOSMIMECAP keeps OpenSSL's own list (which offers 3DES and
             // RC2) out; ours lists only what Scomm writes and reads.
             add_signed_attribute(si, caps)?;
+            if let Some(t) = signing_time {
+                let time = openssl::asn1::Asn1Time::from_unix(t)
+                    .map_err(|_| SmimeError::InvalidArgument("signing time".into()))?;
+                let p = time.as_ptr();
+                if CMS_signed_add1_attr_by_NID(
+                    si,
+                    ffi::NID_pkcs9_signingTime,
+                    ffi::ASN1_STRING_type(p as *const ffi::ASN1_STRING),
+                    p as *const c_void,
+                    -1,
+                ) != 1
+                {
+                    return Err(ossl_failed(SmimeError::Internal("signing time".into())));
+                }
+            }
             if let Some(cert) = encryption_cert {
                 for attr in key_preference_attributes(cert)? {
                     add_signed_attribute(si, &attr)?;
