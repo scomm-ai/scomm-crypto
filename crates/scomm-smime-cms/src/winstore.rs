@@ -175,7 +175,7 @@ pub fn recipients(message: &[u8]) -> Result<String> {
     Ok(Value::Array(out).to_string())
 }
 
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(oskeys), allow(dead_code))]
 /// Descriptor fields for one store certificate, or `None` when it is not a
 /// usable e-mail identity (design D4).
 pub(crate) fn describe(der: &[u8], storage: &str, cng: bool) -> Option<Value> {
@@ -245,17 +245,23 @@ pub(crate) fn describe(der: &[u8], storage: &str, cng: bool) -> Option<Value> {
     let serial = cert.serial_number().to_bn().ok()?.to_vec();
     let issuer_der = cert.issuer_name().to_der().ok()?;
     let lower = storage.to_ascii_lowercase();
-    let hardware = if lower.contains("smart card") || lower.contains("platform crypto") {
+    // An iOS token is a smart card or security key (add-apple-device-certificates A7).
+    let hardware = if lower.contains("smart card")
+        || lower.contains("platform crypto")
+        || lower == "ios token"
+    {
         Some(true)
     } else {
         None
     };
-    // A Keychain key may show the access dialog on first use (design M3).
-    let interaction = if lower.contains("smart card") || lower == "macos keychain" {
-        "may_prompt"
-    } else {
-        "silent"
-    };
+    // A Keychain key may show the access dialog on first use (design M3);
+    // an iOS token asks for its PIN.
+    let interaction =
+        if lower.contains("smart card") || lower == "macos keychain" || lower.starts_with("ios ") {
+            "may_prompt"
+        } else {
+            "silent"
+        };
     let dn = |name: &openssl::x509::X509NameRef| -> String {
         name.entries()
             .filter_map(|e| {
@@ -301,7 +307,7 @@ extern "C" {
     fn X509_get_extended_key_usage(x: *mut ffi::X509) -> u32;
 }
 
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(oskeys), allow(dead_code))]
 /// Decodes a 64-digit hex SHA-256.
 fn sha256_bytes(hex_str: &str) -> Result<[u8; 32]> {
     let s = hex_str.trim();
@@ -324,7 +330,7 @@ pub struct StoreKey<'a> {
     pub cert_sha256: &'a str,
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(oskeys)]
 mod native {
     use std::ffi::{c_char, c_int, c_long, c_ulong, c_void};
 
@@ -357,7 +363,12 @@ mod native {
         fn scomm_sw_store_changed(name: *const u16) -> c_int;
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_os = "ios")]
+    extern "C" {
+        pub fn scomm_mk_set_managed_identities(identities: *const c_void) -> c_int;
+    }
+
+    #[cfg(target_vendor = "apple")]
     extern "C" {
         fn scomm_mk_list(path: *const c_char, cb: ListCb, user: *mut c_void) -> c_int;
         fn scomm_mk_open_key(path: *const c_char, sha256: *const u8, silent: c_int) -> *mut SwKey;
@@ -369,14 +380,16 @@ mod native {
     pub const PLATFORM: &str = "Windows";
     #[cfg(target_os = "macos")]
     pub const PLATFORM: &str = "macOS";
+    #[cfg(target_os = "ios")]
+    pub const PLATFORM: &str = "iOS";
 
     /// The store name as the backend takes it: UTF-16 on Windows, a C
-    /// string on macOS (a name with a NUL names no store).
+    /// string on Apple platforms (a name with a NUL names no store).
     #[cfg(windows)]
     fn name(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     fn name(s: &str) -> std::ffi::CString {
         std::ffi::CString::new(s).unwrap_or_default()
     }
@@ -385,7 +398,7 @@ mod native {
         let n = name(store);
         #[cfg(windows)]
         return scomm_sw_list(n.as_ptr(), cb, user);
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         return scomm_mk_list(n.as_ptr(), cb, user);
     }
 
@@ -393,7 +406,7 @@ mod native {
         let n = name(store);
         #[cfg(windows)]
         return scomm_sw_open_key(n.as_ptr(), sha256.as_ptr(), silent as c_int);
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         return scomm_mk_open_key(n.as_ptr(), sha256.as_ptr(), silent as c_int);
     }
 
@@ -401,13 +414,13 @@ mod native {
         let n = name(store);
         #[cfg(windows)]
         return unsafe { scomm_sw_store_changed(n.as_ptr()) == 1 };
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         return unsafe { scomm_mk_store_changed(n.as_ptr()) == 1 };
     }
 }
 
 /// Maps the native layer's last status to an engine error.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(oskeys)]
 fn last_error(default: SmimeError) -> SmimeError {
     let mut hr: std::ffi::c_long = 0;
     let status = unsafe { native::scomm_sw_last_status(&mut hr) };
@@ -426,7 +439,7 @@ fn last_error(default: SmimeError) -> SmimeError {
 
 /// The certificates in `store` that have a private key and can protect
 /// e-mail, as a JSON array of descriptors.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(oskeys)]
 pub fn store_list(store: &str) -> Result<String> {
     unsafe extern "C" fn collect(
         user: *mut std::ffi::c_void,
@@ -461,14 +474,14 @@ pub fn store_list(store: &str) -> Result<String> {
 }
 
 /// Whether the store may have changed since the last call.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(oskeys)]
 pub fn store_changed(store: &str) -> bool {
     native::changed(store)
 }
 
 /// An OS key as an OpenSSL key, plus its certificate. The key keeps the
 /// native handle alive until it is dropped.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(oskeys)]
 fn open(
     key: &StoreKey,
     silent: bool,
@@ -501,7 +514,7 @@ fn open(
 }
 
 /// The store certificate with this hash, read through the listing path.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(oskeys)]
 fn find_certificate(key: &StoreKey) -> Result<X509> {
     unsafe extern "C" fn pick(
         user: *mut std::ffi::c_void,
@@ -535,7 +548,7 @@ fn find_certificate(key: &StoreKey) -> Result<X509> {
 /// RFC 8551 micalg of the digest used. `encryption` names the certificate
 /// to advertise for replies (the same one when `None`); `chain_pem` adds CA
 /// intermediates the app already holds.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(oskeys)]
 pub fn store_sign(
     data: &[u8],
     key: &StoreKey,
@@ -600,7 +613,7 @@ pub fn store_sign(
 /// Opens `message` with the first of `candidates` (certificate hashes in
 /// `store`, in order) that works. Returns the result and the index of the
 /// candidate used. Only standard RSA and EC recipients apply.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(oskeys)]
 pub fn store_decrypt(
     message: &[u8],
     store: &str,
@@ -681,17 +694,43 @@ pub fn store_decrypt(
     Err(first_error.unwrap_or(SmimeError::WrongPrivateKey))
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+/// iOS: replaces the identities device management gave the app with the
+/// `SecIdentityRef` values in the `CFArrayRef` `identities` (null clears
+/// them). Held in memory only (add-apple-device-certificates A5).
+///
+/// # Safety
+/// `identities` is null or a valid `CFArrayRef`.
+#[cfg(target_os = "ios")]
+pub unsafe fn set_managed_identities(identities: *const std::ffi::c_void) -> Result<()> {
+    native::scomm_sw_clear_status();
+    if native::scomm_mk_set_managed_identities(identities) != 1 {
+        return Err(last_error(SmimeError::InvalidArgument("identities".into())));
+    }
+    Ok(())
+}
+
+/// Managed identities exist on iOS only.
+///
+/// # Safety
+/// Nothing is read.
+#[cfg(not(target_os = "ios"))]
+pub unsafe fn set_managed_identities(_identities: *const std::ffi::c_void) -> Result<()> {
+    Err(SmimeError::UnsupportedAlgorithm(
+        "managed identities".into(),
+    ))
+}
+
+#[cfg(not(oskeys))]
 pub fn store_list(_store: &str) -> Result<String> {
     Err(SmimeError::UnsupportedAlgorithm("OS key store".into()))
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(oskeys))]
 pub fn store_changed(_store: &str) -> bool {
     false
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(oskeys))]
 pub fn store_sign(
     _data: &[u8],
     _key: &StoreKey,
@@ -702,7 +741,7 @@ pub fn store_sign(
     Err(SmimeError::UnsupportedAlgorithm("OS key store".into()))
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(oskeys))]
 pub fn store_decrypt(
     _message: &[u8],
     _store: &str,

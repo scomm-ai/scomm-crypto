@@ -1,10 +1,15 @@
 /*
- * macOS backend for operating-system keys (secMail0 openspec
- * `add-macos-keychain-keys`, design M2 to M5).
+ * Apple backend for operating-system keys (secMail0 openspec
+ * `add-macos-keychain-keys`, design M2 to M5; `add-apple-device-certificates`
+ * A4 and A5 for iOS).
  *
- * - Read-only listing of identities in the user's keychain search list
- *   (System keychains and CryptoTokenKit tokens excluded), or in one
+ * - macOS: read-only listing of identities in the user's keychain search
+ *   list (System keychains and CryptoTokenKit tokens excluded), or in one
  *   keychain file named by path (tests).
+ * - iOS: read-only listing of CryptoTokenKit token identities (smart cards,
+ *   security keys) and of the identities device management gave the app
+ *   (held in memory only, set by scomm_mk_set_managed_identities), or of one
+ *   access group named "group:<name>" (tests).
  * - The private-key operations behind the "scommmac" OpenSSL provider
  *   (oskeys_core.c): SecKeyCreateSignature, SecKeyCreateDecryptedData and
  *   SecKeyCopyKeyExchangeResult.
@@ -20,10 +25,18 @@
 #include "oskeys.h"
 
 #include <pthread.h>
+#include <TargetConditionals.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
 
+#if TARGET_OS_OSX
 #define MK_STORAGE "macOS Keychain"
+#else
+/* Storage names on iOS; the engine reports a token as hardware. */
+#define MK_STORAGE_TOKEN "iOS token"
+#define MK_STORAGE_MANAGED "iOS managed"
+#define MK_STORAGE_GROUP "iOS keychain"
+#endif
 
 #define M(k) ((SecKeyRef)(k)->native)
 
@@ -71,6 +84,7 @@ static int mk_fail_error(CFErrorRef err)
 /* Keychain access                                                     */
 /* ------------------------------------------------------------------ */
 
+#if TARGET_OS_OSX
 /* A keychain outside the user's own: never read (design M3). */
 static int mk_system_path(const char *path)
 {
@@ -131,7 +145,69 @@ static CFArrayRef mk_search_list(const char *path)
     CFRelease(all);
     return out;
 }
+#endif /* TARGET_OS_OSX */
 
+#if !TARGET_OS_OSX
+/* Identities device management gave the app (A5): memory only. */
+static pthread_mutex_t mk_managed_lock = PTHREAD_MUTEX_INITIALIZER;
+static CFArrayRef mk_managed;
+
+/*
+ * Replaces the managed identities with the SecIdentityRef values in
+ * `identities` (NULL or empty clears them). Retains them for the process;
+ * never writes them anywhere. Returns 1, or 0 for a bad argument.
+ */
+int scomm_mk_set_managed_identities(CFArrayRef identities)
+{
+    CFMutableArrayRef kept = NULL;
+    CFIndex i;
+
+    if (identities != NULL) {
+        if (CFGetTypeID(identities) != CFArrayGetTypeID())
+            return sw_fail(SW_BAD_ARGUMENT, 0);
+        kept = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+        if (kept == NULL)
+            return sw_fail(SW_FAILED, 0);
+        for (i = 0; i < CFArrayGetCount(identities); i++) {
+            CFTypeRef v = CFArrayGetValueAtIndex(identities, i);
+            if (v != NULL && CFGetTypeID(v) == SecIdentityGetTypeID())
+                CFArrayAppendValue(kept, v);
+        }
+        if (CFArrayGetCount(kept) == 0) {
+            CFRelease(kept);
+            kept = NULL;
+        }
+    }
+    pthread_mutex_lock(&mk_managed_lock);
+    if (mk_managed != NULL)
+        CFRelease(mk_managed);
+    mk_managed = kept;
+    pthread_mutex_unlock(&mk_managed_lock);
+    return 1;
+}
+
+/* A copy of the managed identities, or NULL. */
+static CFArrayRef mk_managed_copy(void)
+{
+    CFArrayRef out = NULL;
+    pthread_mutex_lock(&mk_managed_lock);
+    if (mk_managed != NULL)
+        out = CFArrayCreateCopy(NULL, mk_managed);
+    pthread_mutex_unlock(&mk_managed_lock);
+    return out;
+}
+
+/* The dictionary shape SecItemCopyMatching returns, for a managed identity. */
+static CFDictionaryRef mk_managed_entry(CFTypeRef identity)
+{
+    const void *keys[] = { kSecValueRef };
+    const void *values[] = { identity };
+    return CFDictionaryCreate(NULL, keys, values, 1, &kCFTypeDictionaryKeyCallBacks,
+        &kCFTypeDictionaryValueCallBacks);
+}
+#endif /* !TARGET_OS_OSX */
+
+#if TARGET_OS_OSX
 /*
  * Every identity in the search list, as dictionaries with kSecValueRef and
  * attributes. Token identities are dropped by the caller. NULL when none.
@@ -176,6 +252,97 @@ static CFArrayRef mk_identities(const char *path)
     }
     return (CFArrayRef)result;
 }
+#else
+/*
+ * The token identities (or, for "group:<name>", that access group's) and
+ * then the managed identities, as dictionaries with kSecValueRef. NULL
+ * when none.
+ */
+static CFArrayRef mk_identities(const char *path)
+{
+    CFMutableArrayRef out;
+    CFMutableDictionaryRef q;
+    CFStringRef group = NULL;
+    CFTypeRef result = NULL;
+    CFArrayRef managed;
+    OSStatus st;
+    int is_group = path != NULL && strncmp(path, "group:", 6) == 0;
+
+    if (path != NULL && path[0] != '\0' && !is_group) {
+        sw_fail(SW_STORE_UNAVAILABLE, 0);
+        return NULL;
+    }
+    out = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+    q = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks,
+        &kCFTypeDictionaryValueCallBacks);
+    if (is_group)
+        group = CFStringCreateWithCString(NULL, path + 6, kCFStringEncodingUTF8);
+    if (out == NULL || q == NULL || (is_group && group == NULL)) {
+        if (out != NULL)
+            CFRelease(out);
+        if (q != NULL)
+            CFRelease(q);
+        if (group != NULL)
+            CFRelease(group);
+        sw_fail(SW_FAILED, 0);
+        return NULL;
+    }
+    CFDictionarySetValue(q, kSecClass, kSecClassIdentity);
+    CFDictionarySetValue(q, kSecMatchLimit, kSecMatchLimitAll);
+    CFDictionarySetValue(q, kSecReturnRef, kCFBooleanTrue);
+    CFDictionarySetValue(q, kSecReturnAttributes, kCFBooleanTrue);
+    CFDictionarySetValue(q, kSecAttrAccessGroup, is_group ? group : kSecAttrAccessGroupToken);
+    st = SecItemCopyMatching(q, &result);
+    CFRelease(q);
+    if (group != NULL)
+        CFRelease(group);
+    if (st == errSecSuccess && result != NULL && CFGetTypeID(result) == CFArrayGetTypeID())
+        CFArrayAppendArray(out, (CFArrayRef)result,
+            CFRangeMake(0, CFArrayGetCount((CFArrayRef)result)));
+    if (result != NULL)
+        CFRelease(result);
+    /* No token entitlement or no token: still list the managed identities. */
+    if (st != errSecSuccess && st != errSecItemNotFound && st != errSecMissingEntitlement) {
+        CFRelease(out);
+        mk_fail_status(st);
+        return NULL;
+    }
+    if (!is_group && (managed = mk_managed_copy()) != NULL) {
+        CFIndex i;
+        for (i = 0; i < CFArrayGetCount(managed); i++) {
+            CFDictionaryRef e = mk_managed_entry(CFArrayGetValueAtIndex(managed, i));
+            if (e != NULL) {
+                CFArrayAppendValue(out, e);
+                CFRelease(e);
+            }
+        }
+        CFRelease(managed);
+    }
+    if (CFArrayGetCount(out) == 0) {
+        CFRelease(out);
+        return NULL;
+    }
+    return out;
+}
+#endif
+
+/* The storage name of entry `i` for descriptors. */
+static const char *mk_storage_at(CFArrayRef items, CFIndex i, const char *path)
+{
+#if TARGET_OS_OSX
+    (void)items;
+    (void)i;
+    (void)path;
+    return MK_STORAGE;
+#else
+    CFDictionaryRef d = (CFDictionaryRef)CFArrayGetValueAtIndex(items, i);
+    if (path != NULL && strncmp(path, "group:", 6) == 0)
+        return MK_STORAGE_GROUP;
+    if (CFDictionaryContainsKey(d, kSecAttrTokenID))
+        return MK_STORAGE_TOKEN;
+    return MK_STORAGE_MANAGED;
+#endif
+}
 
 /* The identity of entry `i`, or NULL for a token identity or a bad entry. */
 static SecIdentityRef mk_identity_at(CFArrayRef items, CFIndex i)
@@ -184,9 +351,11 @@ static SecIdentityRef mk_identity_at(CFArrayRef items, CFIndex i)
     CFTypeRef v;
     if (d == NULL || CFGetTypeID(d) != CFDictionaryGetTypeID())
         return NULL;
-    /* Smart cards and other CryptoTokenKit tokens are out of scope. */
+#if TARGET_OS_OSX
+    /* Smart cards and other CryptoTokenKit tokens are out of scope on macOS. */
     if (CFDictionaryContainsKey(d, kSecAttrTokenID))
         return NULL;
+#endif
     v = CFDictionaryGetValue(d, kSecValueRef);
     if (v == NULL || CFGetTypeID(v) != SecIdentityGetTypeID())
         return NULL;
@@ -207,7 +376,8 @@ static CFDataRef mk_cert_der(SecIdentityRef id)
 
 /*
  * Calls cb for every identity in the keychain at `path` (NULL or empty: the
- * user's keychains). Reads certificates only: never uses a key.
+ * user's keychains on macOS; tokens and managed identities on iOS). Reads
+ * certificates only: never uses a key.
  */
 int scomm_mk_list(const char *path, sw_list_cb cb, void *user)
 {
@@ -227,7 +397,8 @@ int scomm_mk_list(const char *path, sw_list_cb cb, void *user)
         der = mk_cert_der(id);
         if (der == NULL)
             continue;
-        cb(user, CFDataGetBytePtr(der), (size_t)CFDataGetLength(der), MK_STORAGE, 0, 0);
+        cb(user, CFDataGetBytePtr(der), (size_t)CFDataGetLength(der),
+            mk_storage_at(items, i, path), 0, 0);
         CFRelease(der);
     }
     CFRelease(items);

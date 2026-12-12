@@ -84,6 +84,18 @@ jobs:
           key: cargo-keychain-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - run: cargo test --locked -p scomm-smime-cms --lib winstore -- --nocapture
       - run: cargo test --locked -p scomm-smime-ffi --test abi3
+      # The Apple backend's iOS code (add-apple-device-certificates A4).
+      - name: Build for the iOS simulator
+        run: |
+          rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+          export IPHONEOS_DEPLOYMENT_TARGET=14.0
+          SDKROOT="$(xcrun --sdk iphonesimulator --show-sdk-path)" cargo build --locked --target aarch64-apple-ios-sim -p scomm-openpgp-ffi
+          SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)" cargo build --locked --target aarch64-apple-ios -p scomm-openpgp-ffi
+          for lib in target/aarch64-apple-ios-sim/debug/libscomm_crypto.dylib target/aarch64-apple-ios/debug/libscomm_crypto.dylib; do
+            nm -gU "$lib" | grep -q _scomm_smime_keychain_set_managed_v1
+            nm -u "$lib" | grep -q _SecItemCopyMatching
+            if nm -u "$lib" | grep -E '_SecKeychainOpen|_SecItemExport|_SecKeyCopyExternalRepresentation'; then exit 1; fi
+          done
 
   dart:
     runs-on: ubuntu-latest

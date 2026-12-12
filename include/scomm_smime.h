@@ -275,6 +275,15 @@ int32_t scomm_smime_keychain_decrypt_v1(const uint8_t *message, size_t message_l
     const uint8_t *request, size_t request_len, uint8_t **plaintext_out, size_t *plaintext_len,
     uint8_t **details_out, size_t *details_len);
 
+/* ABI 20: the keychain calls above also answer on iOS. There store is empty
+   for CryptoTokenKit token identities (smart cards, security keys) followed
+   by the managed identities; tests pass "group:<access group>". Descriptors
+   say storage "iOS token" (hardware), "iOS managed" or "iOS keychain".
+   scomm_smime_keychain_set_managed_v1 replaces the managed identities with
+   the SecIdentityRef values in identities, a CFArrayRef (NULL clears them);
+   they stay in memory only. It returns 0, or 5 off iOS. */
+int32_t scomm_smime_keychain_set_managed_v1(const void *identities);
+
 #ifdef __cplusplus
 }
 #endif

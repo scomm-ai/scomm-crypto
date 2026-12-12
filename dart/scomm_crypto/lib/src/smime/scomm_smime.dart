@@ -66,6 +66,11 @@ const int scommSmimeAbiWindowsStore = 18;
 /// [ScommSmime.keychainSign], [ScommSmime.keychainDecrypt]).
 const int scommSmimeAbiMacKeychain = 19;
 
+/// ABI 20: the Keychain calls also answer on iOS (token identities and
+/// identities device management gave the app). On iOS the store argument
+/// is empty; tests pass `group:<access group>`.
+const int scommSmimeAbiAppleKeychain = 20;
+
 /// [ScommSmimeException.code] (ABI 18): a silent call needs the user (PIN,
 /// smart card, consent).
 const int scommSmimeAuthorizationRequired = 14;

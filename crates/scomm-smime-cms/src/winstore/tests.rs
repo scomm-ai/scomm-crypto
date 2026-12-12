@@ -1344,4 +1344,16 @@ fn no_keychain_export_or_writes() {
     // Only the public key of the peer is ever built from data.
     assert_eq!(c.matches("SecKeyCreateWithData(").count(), 1);
     assert!(c.contains("kSecAttrKeyClassPublic"));
+    // iOS (add-apple-device-certificates A4, A5): tokens are read through
+    // their access group; managed identities stay in memory, never on disk.
+    assert!(c.contains("kSecAttrAccessGroupToken"));
+    for word in [
+        "fopen",
+        "open(",
+        "CFWriteStream",
+        "CFPropertyListWrite",
+        "NSUserDefaults",
+    ] {
+        assert!(!c.contains(word), "mackeys.c uses {word}");
+    }
 }

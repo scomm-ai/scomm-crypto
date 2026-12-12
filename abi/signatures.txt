@@ -81,6 +81,7 @@ i32 scomm_smime_inspect_public_envelope_v1(u8 c*, usize, u32, u32, u8 * *, usize
 i32 scomm_smime_keychain_changed_v1(u8 c*, usize)
 i32 scomm_smime_keychain_decrypt_v1(u8 c*, usize, u8 c*, usize, u8 * *, usize *, u8 * *, usize *)
 i32 scomm_smime_keychain_list_v1(u8 c*, usize, u8 * *, usize *)
+i32 scomm_smime_keychain_set_managed_v1(void c*)
 i32 scomm_smime_keychain_sign_v1(u8 c*, usize, u8 c*, usize, u8 * *, usize *, u8 * *, usize *)
 i32 scomm_smime_last_error(u8 * *, usize *)
 usize scomm_smime_max_plaintext_len()

@@ -55,4 +55,7 @@ pub use types::*;
 /// 19: keys in the macOS Keychain: `scomm_smime_keychain_list_v1`,
 ///     `_changed_v1`, `_sign_v1`, `_decrypt_v1` (secMail0 openspec
 ///     `add-macos-keychain-keys`).
-pub const ABI_VERSION: u32 = 19;
+/// 20: the Keychain calls answer on iOS too (token identities, and managed
+///     identities set by `scomm_smime_keychain_set_managed_v1`; secMail0
+///     openspec `add-apple-device-certificates`).
+pub const ABI_VERSION: u32 = 20;

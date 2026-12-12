@@ -1545,7 +1545,7 @@ pub extern "C" fn scomm_smime_max_plaintext_len() -> usize {
 /// Referenced by `libscomm_openpgp` so the linker keeps these CMS exports
 /// in the one client library.
 pub fn link_anchor() -> usize {
-    let exports: [*const (); 51] = [
+    let exports: [*const (); 52] = [
         scomm_smime_buffer_free as *const (),
         scomm_smime_last_error as *const (),
         scomm_smime_inspect as *const (),
@@ -1597,6 +1597,7 @@ pub fn link_anchor() -> usize {
         scomm_smime_keychain_changed_v1 as *const (),
         scomm_smime_keychain_sign_v1 as *const (),
         scomm_smime_keychain_decrypt_v1 as *const (),
+        scomm_smime_keychain_set_managed_v1 as *const (),
     ];
     exports
         .iter()
@@ -1643,7 +1644,7 @@ impl OsStore {
     fn available(self) -> bool {
         match self {
             OsStore::Windows => cfg!(windows),
-            OsStore::MacKeychain => cfg!(target_os = "macos"),
+            OsStore::MacKeychain => cfg!(target_vendor = "apple"),
         }
     }
 
@@ -1654,7 +1655,7 @@ impl OsStore {
         Err(SmimeError::UnsupportedAlgorithm(
             match self {
                 OsStore::Windows => "Windows certificate store",
-                OsStore::MacKeychain => "macOS Keychain",
+                OsStore::MacKeychain => "Apple Keychain",
             }
             .into(),
         ))
@@ -1905,6 +1906,22 @@ pub unsafe extern "C" fn scomm_smime_keychain_list_v1(
     json_len: *mut usize,
 ) -> i32 {
     os_store_list(OsStore::MacKeychain, store, store_len, json_out, json_len)
+}
+
+/// ABI 20. iOS: replaces the identities device management gave the app
+/// with the `SecIdentityRef` values in `identities`, a `CFArrayRef` (null
+/// clears them). Held in memory for the process, never written anywhere;
+/// listed by [scomm_smime_keychain_list_v1] after the token identities.
+/// Called from Swift. Unsupported (5) on other platforms.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_keychain_set_managed_v1(
+    identities: *const std::ffi::c_void,
+) -> i32 {
+    run(|| {
+        clear_error();
+        scomm_smime_cms::winstore::set_managed_identities(identities)?;
+        Ok(0)
+    })
 }
 
 /// ABI 19. 1 when the listed Keychain identities may have changed since the

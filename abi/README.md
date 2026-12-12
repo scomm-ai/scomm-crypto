@@ -19,13 +19,16 @@ PKCS#1 v1.5 key transport per recipient). S/MIME ABI 18 adds the Windows certifi
 `scomm_smime_recipients_v1`, and error codes 14 to 17 (secMail0 openspec
 `add-windows-certificate-store-keys`). S/MIME ABI 19 adds the macOS Keychain
 calls (`scomm_smime_keychain_list_v1`, `_changed_v1`, `_sign_v1`,
-`_decrypt_v1`; secMail0 openspec `add-macos-keychain-keys`).
+`_decrypt_v1`; secMail0 openspec `add-macos-keychain-keys`). S/MIME ABI 20 makes
+the Keychain calls answer on iOS (CryptoTokenKit tokens and managed
+identities) and adds `scomm_smime_keychain_set_managed_v1`, called from Swift
+(secMail0 openspec `add-apple-device-certificates`).
 
 | File | Source | Content |
 |---|---|---|
-| `exports.txt` | `dumpbin /exports`, `nm -D` | The 112 `scomm_*` symbols of the built library |
+| `exports.txt` | `dumpbin /exports`, `nm -D` | The 113 `scomm_*` symbols of the built library |
 | `signatures.txt` | `crates/*-ffi/src` | Every `extern "C"` export, normalised |
-| `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (82) |
+| `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (83) |
 | `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (109) |
 | `crosscheck.txt` | all three | Exports not in a header (28) or not bound in Dart (3) |
 | `error-codes.tsv` | `crates/*-core/src/error.rs` | Every error code per family. Codes 12 and 13 mean different things in the two families. |

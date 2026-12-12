@@ -1,18 +1,22 @@
 //! Builds the operating-system key glue in `native/`: the shared OpenSSL
 //! provider (`oskeys_core.c`) with the Windows backend (`winkeys.c`) on
-//! Windows, or the macOS backend (`mackeys.c`) on macOS. Other targets
-//! compile nothing here and link no platform libraries.
+//! Windows, or the Apple backend (`mackeys.c`) on macOS and iOS. Other
+//! targets compile nothing here and link no platform libraries.
+//!
+//! Sets `cfg(oskeys)` where a backend is built.
 
 fn main() {
     for f in ["oskeys.h", "oskeys_core.c", "winkeys.c", "mackeys.c"] {
         println!("cargo:rerun-if-changed=native/{f}");
     }
+    println!("cargo:rustc-check-cfg=cfg(oskeys)");
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let backend = match os.as_str() {
         "windows" => "native/winkeys.c",
-        "macos" => "native/mackeys.c",
+        "macos" | "ios" => "native/mackeys.c",
         _ => return,
     };
+    println!("cargo:rustc-cfg=oskeys");
     let include =
         std::env::var("DEP_OPENSSL_INCLUDE").expect("openssl-sys exports its include directory");
     let mut build = cc::Build::new();

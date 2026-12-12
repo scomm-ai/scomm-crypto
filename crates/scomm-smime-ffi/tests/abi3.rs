@@ -65,8 +65,8 @@ fn pqc_key_for(userid: &[u8]) -> (Vec<u8>, Vec<u8>) {
 const DATA: &[u8] = b"abi 3 data";
 
 #[test]
-fn abi_is_19_and_every_symbol_is_linked() {
-    assert_eq!(scomm_smime_abi_version(), 19);
+fn abi_is_20_and_every_symbol_is_linked() {
+    assert_eq!(scomm_smime_abi_version(), 20);
     assert_ne!(link_anchor(), 0);
 }
 
@@ -718,4 +718,12 @@ fn keychain_calls_answer_on_macos_only() {
     } else {
         assert_eq!(unsafe { scomm_smime_keychain_changed_v1(path.as_ptr(), path.len()) }, 0);
     }
+}
+
+/// ABI 20: managed identities exist on iOS only; clearing them there is
+/// allowed with null.
+#[test]
+fn managed_identities_are_ios_only() {
+    let code = unsafe { scomm_smime_keychain_set_managed_v1(ptr::null()) };
+    assert_eq!(code, if cfg!(target_os = "ios") { 0 } else { 5 });
 }
