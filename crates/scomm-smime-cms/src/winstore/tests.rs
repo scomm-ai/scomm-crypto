@@ -30,6 +30,21 @@ use super::*;
 const BODY: &[u8] = b"Content-Type: text/plain\r\n\r\nhello from the store\r\n";
 
 fn cert_for(key: &PKey<Private>, email: &str, rsa: bool) -> X509 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    cert_valid(key, email, rsa, now - 60, now + 2 * 86_400)
+}
+
+/// As [cert_for], valid from `not_before` to `not_after` (Unix seconds).
+fn cert_valid(
+    key: &PKey<Private>,
+    email: &str,
+    rsa: bool,
+    not_before: i64,
+    not_after: i64,
+) -> X509 {
     let mut name = X509Name::builder().unwrap();
     name.append_entry_by_text("CN", email).unwrap();
     let name = name.build();
@@ -42,9 +57,9 @@ fn cert_for(key: &PKey<Private>, email: &str, rsa: bool) -> X509 {
     b.set_subject_name(&name).unwrap();
     b.set_issuer_name(&name).unwrap();
     b.set_pubkey(key).unwrap();
-    b.set_not_before(&Asn1Time::days_from_now(0).unwrap())
+    b.set_not_before(&Asn1Time::from_unix(not_before).unwrap())
         .unwrap();
-    b.set_not_after(&Asn1Time::days_from_now(2).unwrap())
+    b.set_not_after(&Asn1Time::from_unix(not_after).unwrap())
         .unwrap();
     let mut ku = KeyUsage::new();
     ku.critical().digital_signature();
@@ -155,6 +170,108 @@ mod store {
 
         pub fn key(&self, cert: &X509) -> String {
             hex(&openssl::sha::sha256(&cert.to_der().unwrap()))
+        }
+
+        /// Adds `cert` with no private key association.
+        pub fn add_cert_only(&self, cert: &X509) {
+            let der = cert.to_der().unwrap();
+            let ok = unsafe {
+                wc::CertAddEncodedCertificateToStore(
+                    self.handle,
+                    wc::X509_ASN_ENCODING,
+                    der.as_ptr(),
+                    der.len() as u32,
+                    wc::CERT_STORE_ADD_REPLACE_EXISTING,
+                    std::ptr::null_mut(),
+                )
+            };
+            assert!(ok != 0, "add certificate");
+        }
+
+        /// Adds `cert` linked to a CNG key container that does not exist.
+        pub fn add_dangling(&self, cert: &X509) {
+            let der = cert.to_der().unwrap();
+            let container = wide(&format!("{}-missing", self.name));
+            let provider = wide("Microsoft Software Key Storage Provider");
+            unsafe {
+                let mut ctx: *mut wc::CERT_CONTEXT = std::ptr::null_mut();
+                assert!(
+                    wc::CertAddEncodedCertificateToStore(
+                        self.handle,
+                        wc::X509_ASN_ENCODING,
+                        der.as_ptr(),
+                        der.len() as u32,
+                        wc::CERT_STORE_ADD_REPLACE_EXISTING,
+                        &mut ctx,
+                    ) != 0
+                );
+                let info = wc::CRYPT_KEY_PROV_INFO {
+                    pwszContainerName: container.as_ptr() as *mut u16,
+                    pwszProvName: provider.as_ptr() as *mut u16,
+                    dwProvType: 0,
+                    dwFlags: 0,
+                    cProvParam: 0,
+                    rgProvParam: std::ptr::null_mut(),
+                    dwKeySpec: 0,
+                };
+                assert!(
+                    wc::CertSetCertificateContextProperty(
+                        ctx,
+                        wc::CERT_KEY_PROV_INFO_PROP_ID,
+                        0,
+                        (&info as *const wc::CRYPT_KEY_PROV_INFO).cast(),
+                    ) != 0
+                );
+                wc::CertFreeCertificateContext(ctx);
+            }
+        }
+
+        /// Tries to export the CNG private key behind `cert` as PKCS #8.
+        /// True when Windows hands out key material.
+        pub fn export_succeeds(&self, cert: &X509) -> bool {
+            let der = cert.to_der().unwrap();
+            unsafe {
+                let mut ctx = wc::CertEnumCertificatesInStore(self.handle, std::ptr::null());
+                while !ctx.is_null() {
+                    let c = &*ctx;
+                    let mine =
+                        std::slice::from_raw_parts(c.pbCertEncoded, c.cbCertEncoded as usize);
+                    if mine == der.as_slice() {
+                        break;
+                    }
+                    ctx = wc::CertEnumCertificatesInStore(self.handle, ctx);
+                }
+                assert!(!ctx.is_null(), "certificate in the test store");
+                let mut key: wc::HCRYPTPROV_OR_NCRYPT_KEY_HANDLE = 0;
+                let mut spec = 0u32;
+                let mut free = 0;
+                let ok = wc::CryptAcquireCertificatePrivateKey(
+                    ctx,
+                    wc::CRYPT_ACQUIRE_ONLY_NCRYPT_KEY_FLAG | wc::CRYPT_ACQUIRE_SILENT_FLAG,
+                    std::ptr::null(),
+                    &mut key,
+                    &mut spec,
+                    &mut free,
+                );
+                wc::CertFreeCertificateContext(ctx);
+                assert!(ok != 0, "acquire test key");
+                let blob = wide("PKCS8_PRIVATEKEY");
+                let mut len = 0u32;
+                let st = wc::NCryptExportKey(
+                    key,
+                    0,
+                    blob.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    0,
+                    &mut len,
+                    0,
+                );
+                if free != 0 {
+                    wc::NCryptFreeObject(key);
+                }
+                st == 0 && len > 0
+            }
         }
     }
 
@@ -385,6 +502,11 @@ fn ec_key(nid: Nid) -> PKey<Private> {
 
 /// OpenSSL's own verifier accepts the detached signature, signed by `cert`.
 fn assert_verifies(signature: &[u8], cert: &X509) {
+    assert_verifies_over(signature, cert, BODY);
+}
+
+/// As [assert_verifies] over `content`.
+fn assert_verifies_over(signature: &[u8], cert: &X509, content: &[u8]) {
     let mut cms = CmsContentInfo::from_der(signature).unwrap();
     let mut certs = Stack::new().unwrap();
     certs.push(cert.clone()).unwrap();
@@ -392,7 +514,7 @@ fn assert_verifies(signature: &[u8], cert: &X509) {
     cms.verify(
         Some(&certs),
         None,
-        Some(BODY),
+        Some(content),
         Some(&mut out),
         CMSOptions::NO_SIGNER_CERT_VERIFY | CMSOptions::BINARY,
     )
@@ -752,6 +874,257 @@ fn keychain_change_follows_the_identity_set() {
     kc.add(&key, &cert_for(&key, "kcwatch@example.com", false));
     assert!(store_changed(&kc.path), "new identity");
     assert!(!store_changed(&kc.path), "settled");
+}
+
+/// D4: a certificate without a private key is not listed.
+#[cfg(windows)]
+#[test]
+fn certificate_without_a_key_is_not_listed() {
+    let store = TestStore::new("NoKey");
+    let key = rsa_key();
+    let cert = cert_for(&key, "nokey@example.com", true);
+    store.add_cert_only(&cert);
+    let listed: Value = serde_json::from_str(&store_list(&store.name).unwrap()).unwrap();
+    assert!(listed.as_array().unwrap().is_empty());
+}
+
+/// A certificate whose key container is gone is listed (Windows says it has
+/// a key) but cannot sign: "key unavailable", not a crash or a prompt.
+#[cfg(windows)]
+#[test]
+fn inaccessible_key_is_unavailable() {
+    let store = TestStore::new("Dangling");
+    let key = rsa_key();
+    let cert = cert_for(&key, "dangling@example.com", true);
+    store.add_dangling(&cert);
+    let sha = store.key(&cert);
+    let k = StoreKey {
+        store: &store.name,
+        cert_sha256: &sha,
+    };
+    assert!(matches!(
+        store_sign(BODY, &k, None, None, false),
+        Err(SmimeError::KeyUnavailable(_))
+    ));
+    assert!(matches!(
+        store_decrypt(&envelope_to(&cert), &store.name, &[sha.clone()], false),
+        Err(SmimeError::KeyUnavailable(_))
+    ));
+}
+
+/// Expired certificates still decrypt old mail (design D7).
+#[cfg(windows)]
+#[test]
+fn expired_encryption_certificate_still_decrypts() {
+    let store = TestStore::new("Expired");
+    let key = rsa_key();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let cert = cert_valid(
+        &key,
+        "expired@example.com",
+        true,
+        now - 400 * 86_400,
+        now - 86_400,
+    );
+    store.add(&key, &cert, Ksp::Cng);
+    let message = envelope_to(&cert);
+    let (result, _) =
+        store_decrypt(&message, &store.name, &[store.key(&cert)], false).expect("decrypt");
+    assert_eq!(result.plaintext, BODY);
+}
+
+/// The test keys are non-exportable: Windows refuses to export them, and
+/// signing and decryption work anyway.
+#[cfg(windows)]
+#[test]
+fn export_attempt_fails_while_the_key_still_works() {
+    let store = TestStore::new("NoExport");
+    let key = ec_key(Nid::X9_62_PRIME256V1);
+    let cert = cert_for(&key, "noexport@example.com", false);
+    store.add(&key, &cert, Ksp::Cng);
+    assert!(!store.export_succeeds(&cert), "Windows exported the key");
+    let sha = store.key(&cert);
+    let k = StoreKey {
+        store: &store.name,
+        cert_sha256: &sha,
+    };
+    let (signature, _) = store_sign(BODY, &k, None, None, false).expect("sign");
+    assert_verifies(&signature, &cert);
+    let (result, _) =
+        store_decrypt(&envelope_to(&cert), &store.name, &[sha.clone()], false).expect("decrypt");
+    assert_eq!(result.plaintext, BODY);
+}
+
+/// AuthEnvelopedData (AES-256-GCM) written by OpenSSL opens with a Windows
+/// key and reports the authenticated format.
+#[cfg(windows)]
+#[test]
+fn openssl_auth_enveloped_data_opens() {
+    let store = TestStore::new("Gcm");
+    let key = rsa_key();
+    let cert = cert_for(&key, "gcm@example.com", true);
+    store.add(&key, &cert, Ksp::Cng);
+    let mut certs = Stack::new().unwrap();
+    certs.push(cert.clone()).unwrap();
+    let message = CmsContentInfo::encrypt(&certs, BODY, Cipher::aes_256_gcm(), CMSOptions::BINARY)
+        .unwrap()
+        .to_der()
+        .unwrap();
+    let (result, _) =
+        store_decrypt(&message, &store.name, &[store.key(&cert)], false).expect("decrypt");
+    assert_eq!(result.plaintext, BODY);
+    assert_eq!(result.format, FORMAT_F1);
+}
+
+/// One message to a Windows certificate and to a Vault key with a
+/// post-quantum hybrid (KEKRI) entry: each opens it with its own key.
+#[cfg(windows)]
+#[test]
+fn windows_recipient_beside_a_hybrid_vault_recipient() {
+    use scomm_smime_core::SmimeProvider;
+    let store = TestStore::new("Hybrid");
+    let key = rsa_key();
+    let cert = cert_for(&key, "hybridwin@example.com", true);
+    store.add(&key, &cert, Ksp::Cng);
+    let engine = crate::CmsSmime::new();
+    let vault = engine
+        .generate_key(&GenerateKeyOptions {
+            userid: "Vault <hybridvault@example.com>".into(),
+            passphrase: None,
+            profile: KeyProfile::PqcCms,
+            validity_years: None,
+        })
+        .unwrap();
+    let pem = cert.to_pem().unwrap();
+    let message = engine
+        .encrypt(
+            BODY,
+            &[&pem, &vault.public],
+            &EncryptOptions { armored: false },
+        )
+        .unwrap();
+    let ids: Value = serde_json::from_str(&recipients(&message).unwrap()).unwrap();
+    assert!(ids.as_array().unwrap().len() >= 2, "both recipients");
+    let (result, _) =
+        store_decrypt(&message, &store.name, &[store.key(&cert)], false).expect("Windows key");
+    assert_eq!(result.plaintext, BODY);
+    assert_eq!(
+        engine
+            .decrypt(&message, &vault.secret, None)
+            .unwrap()
+            .plaintext,
+        BODY
+    );
+}
+
+/// Signed-then-encrypted mail with an attachment, as compose writes it: the
+/// Windows key signs, the message is encrypted to the recipient and to the
+/// sender's own Windows certificate (the Sent copy), and the sender opens
+/// it and verifies the inner signature.
+#[cfg(windows)]
+#[test]
+fn nested_signed_and_encrypted_mail_with_attachment() {
+    use scomm_smime_core::SmimeProvider;
+    let store = TestStore::new("Nested");
+    let key = ec_key(Nid::X9_62_PRIME256V1);
+    let cert = cert_for(&key, "nested@example.com", false);
+    store.add(&key, &cert, Ksp::Cng);
+    let sha = store.key(&cert);
+    let k = StoreKey {
+        store: &store.name,
+        cert_sha256: &sha,
+    };
+
+    let inner = b"Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n--m\r\n\
+Content-Type: text/plain\r\n\r\nsee attached\r\n--m\r\n\
+Content-Type: application/octet-stream\r\n\
+Content-Disposition: attachment; filename=\"a.bin\"\r\n\
+Content-Transfer-Encoding: base64\r\n\r\nAAECAwQFBgcICQ==\r\n--m--\r\n";
+    let (signature, micalg) = store_sign(inner, &k, None, None, false).expect("sign");
+    use base64::Engine as _;
+    let sig_b64 = base64::engine::general_purpose::STANDARD.encode(&signature);
+    let mut signed = format!(
+        "Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\"; \
+micalg={micalg}; boundary=\"s\"\r\n\r\n--s\r\n"
+    )
+    .into_bytes();
+    signed.extend_from_slice(inner);
+    signed.extend_from_slice(
+        format!(
+            "\r\n--s\r\nContent-Type: application/pkcs7-signature; name=smime.p7s\r\n\
+Content-Transfer-Encoding: base64\r\n\r\n{sig_b64}\r\n--s--\r\n"
+        )
+        .as_bytes(),
+    );
+
+    let other = rsa_key();
+    let recipient = cert_for(&other, "reader@example.com", true);
+    let message = crate::CmsSmime::new()
+        .encrypt(
+            &signed,
+            &[&recipient.to_pem().unwrap(), &cert.to_pem().unwrap()],
+            &EncryptOptions { armored: false },
+        )
+        .unwrap();
+    let (opened, _) = store_decrypt(&message, &store.name, &[sha.clone()], false).expect("decrypt");
+    assert_eq!(opened.plaintext, signed);
+    // The inner layer is intact: its signature verifies over the inner part.
+    assert_verifies_over(&signature, &cert, inner);
+}
+
+/// Task 6.7: timings for the record. Run with
+/// `cargo test -p scomm-smime-cms --lib winstore::tests::timings -- --ignored --nocapture`.
+#[cfg(windows)]
+#[test]
+#[ignore]
+fn timings() {
+    use std::time::Instant;
+    for (label, key, rsa) in [
+        ("RSA-2048", rsa_key(), true),
+        ("P-256", ec_key(Nid::X9_62_PRIME256V1), false),
+    ] {
+        let store = TestStore::new("Timing");
+        let cert = cert_for(&key, "timing@example.com", rsa);
+        store.add(&key, &cert, Ksp::Cng);
+        let sha = store.key(&cert);
+        let k = StoreKey {
+            store: &store.name,
+            cert_sha256: &sha,
+        };
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        let t = Instant::now();
+        let _ = store_list(&store.name).unwrap();
+        let list = ms(t);
+        let _ = store_sign(BODY, &k, None, None, false).unwrap();
+        let t = Instant::now();
+        let _ = store_sign(BODY, &k, None, None, false).unwrap();
+        let sign = ms(t);
+        let small = envelope_to(&cert);
+        let t = Instant::now();
+        let _ = store_decrypt(&small, &store.name, &[sha.clone()], false).unwrap();
+        let decrypt = ms(t);
+        let big_body = vec![b'x'; 25 * 1024 * 1024];
+        let mut certs = Stack::new().unwrap();
+        certs.push(cert.clone()).unwrap();
+        let big =
+            CmsContentInfo::encrypt(&certs, &big_body, Cipher::aes_256_cbc(), CMSOptions::BINARY)
+                .unwrap()
+                .to_der()
+                .unwrap();
+        let t = Instant::now();
+        let _ = store_decrypt(&big, &store.name, &[sha.clone()], false).unwrap();
+        let big_ms = ms(t);
+        let t = Instant::now();
+        let _ = store_sign(&big_body, &k, None, None, false).unwrap();
+        let big_sign = ms(t);
+        println!(
+            "TIMING {label}: list {list:.1} ms, sign {sign:.1} ms, decrypt {decrypt:.1} ms, \
+decrypt 25 MiB {big_ms:.1} ms, sign 25 MiB {big_sign:.1} ms"
+        );
+    }
 }
 
 /// Task 2.8: the library never exports, copies, writes or deletes Windows
