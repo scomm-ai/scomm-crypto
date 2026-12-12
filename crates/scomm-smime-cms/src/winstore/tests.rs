@@ -1515,6 +1515,15 @@ fn listed_entry(store: &str, sha: &str) -> Option<Value> {
 }
 
 #[cfg(target_os = "linux")]
+fn entry_algorithm(cert: &X509) -> String {
+    format!(
+        "{:?} {}",
+        cert.public_key().unwrap().id(),
+        cert.public_key().unwrap().bits()
+    )
+}
+
+#[cfg(target_os = "linux")]
 fn sha_hex(cert: &X509) -> String {
     hex(&cert.digest(MessageDigest::sha256()).unwrap())
 }
@@ -1591,16 +1600,20 @@ fn pkcs11_token_suite() {
         let (signature, micalg) = store_sign(BODY, &k, None, None, !silent_ok).expect("sign");
         assert!(micalg.starts_with("sha-"));
         assert_verifies(&signature, cert);
-        let (result, used) = store_decrypt(
-            &envelope_to(cert),
-            store,
-            &["00".repeat(32), sha.clone()],
-            false,
-        )
-        .expect("decrypt");
-        assert_eq!(used, 1);
+        let (result, used) = store_decrypt(&envelope_to(cert), store, &[sha.clone()], false)
+            .unwrap_or_else(|e| panic!("decrypt {}: {e:?}", entry_algorithm(cert)));
+        assert_eq!(used, 0);
         assert_eq!(result.plaintext, BODY);
     }
+    // An unknown candidate before the right one is skipped.
+    let (_, used) = store_decrypt(
+        &envelope_to(&rsa_cert),
+        store,
+        &["00".repeat(32), rsa_sha.clone()],
+        false,
+    )
+    .expect("decrypt after an unknown candidate");
+    assert_eq!(used, 1);
 
     // The engine's own RSA-OAEP envelope.
     {
