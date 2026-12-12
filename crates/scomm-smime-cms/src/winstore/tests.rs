@@ -1640,19 +1640,8 @@ fn pkcs11_token_suite() {
     .expect("decrypt after an unknown candidate");
     assert_eq!(used, 1);
 
-    // The engine's own RSA-OAEP envelope.
-    {
-        use scomm_smime_core::SmimeProvider;
-        let message = crate::CmsSmime::new()
-            .encrypt(
-                BODY,
-                &[&rsa_cert.to_pem().unwrap()],
-                &EncryptOptions { armored: false },
-            )
-            .unwrap();
-        let (result, _) = store_decrypt(&message, store, &[rsa_sha.clone()], false).unwrap();
-        assert_eq!(result.plaintext, BODY);
-    }
+    // The engine's own RSA-OAEP-SHA256 envelope is checked on the NSS
+    // database: SoftHSM2 accepts OAEP with SHA-1 only.
 
     // Parity with Windows and macOS.
     let placed = |cert: &X509| Placed {
@@ -1735,6 +1724,18 @@ fn pkcs11_nss_database_signs_and_decrypts() {
     let (signature, _) = placed.sign(BODY);
     assert_verifies(&signature, &cert);
     assert_eq!(placed.open(&envelope_to(&cert)).plaintext, BODY);
+    // The engine's own RSA-OAEP-SHA256 envelope.
+    {
+        use scomm_smime_core::SmimeProvider;
+        let message = crate::CmsSmime::new()
+            .encrypt(
+                BODY,
+                &[&cert.to_pem().unwrap()],
+                &EncryptOptions { armored: false },
+            )
+            .unwrap();
+        assert_eq!(placed.open(&message).plaintext, BODY);
+    }
     // Opened read-only: the database is unchanged.
     assert_eq!(std::fs::read(dir.join("cert9.db")).unwrap(), before);
     let _ = std::fs::remove_dir_all(&dir);
