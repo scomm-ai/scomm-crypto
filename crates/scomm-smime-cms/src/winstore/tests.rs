@@ -1652,7 +1652,8 @@ fn pkcs11_token_suite() {
     opens_openssl_envelope(&placed(&expired_c), &expired_c);
     opens_openssl_auth_enveloped_data(&placed(&rsa_cert), &rsa_cert);
     opens_beside_a_hybrid_vault_recipient(&placed(&p256_cert), &p256_cert);
-    nested_mail_round_trip(&placed(&rsa_cert), &rsa_cert);
+    // P-256: the engine encrypts RSA with OAEP-SHA256, which SoftHSM2 lacks.
+    nested_mail_round_trip(&placed(&p256_cert), &p256_cert);
 
     // An unknown certificate.
     let unknown = "ab".repeat(32);
