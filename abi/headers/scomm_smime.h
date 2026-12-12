@@ -284,6 +284,37 @@ int32_t scomm_smime_keychain_decrypt_v1(const uint8_t *message, size_t message_l
    they stay in memory only. It returns 0, or 5 off iOS. */
 int32_t scomm_smime_keychain_set_managed_v1(const void *identities);
 
+/* ABI 21: keys on PKCS #11 tokens (Linux only; 5 elsewhere). Same requests,
+   results and codes as the winstore calls. store is empty for p11-kit's
+   modules and, outside the Flatpak, the user's NSS database (read-only);
+   tests pass "module:<path>" or "nssdb:<dir>". Descriptors add "key"
+   ("present", or "after_login" while the token hides private objects);
+   "interaction" is "silent", "needs_pin" or "pin_pad". A token that needs a
+   login this process has not done returns 14, interactive or not: log in
+   with scomm_smime_pkcs11_login_v1 (cert is the certificate's SHA-256 in
+   hex; pin_pad 1 uses the reader's PIN pad) and try again. Login JSON:
+   {"logged_in":true}, or false with "reason" ("pin_incorrect",
+   "pin_locked"), "count_low" and "final_try". */
+int32_t scomm_smime_pkcs11_list_v1(const uint8_t *store, size_t store_len,
+    uint8_t **json_out, size_t *json_len);
+
+int32_t scomm_smime_pkcs11_changed_v1(const uint8_t *store, size_t store_len);
+
+int32_t scomm_smime_pkcs11_sign_v1(const uint8_t *data, size_t data_len,
+    const uint8_t *request, size_t request_len, uint8_t **out, size_t *out_len,
+    uint8_t **micalg_out, size_t *micalg_len);
+
+int32_t scomm_smime_pkcs11_decrypt_v1(const uint8_t *message, size_t message_len,
+    const uint8_t *request, size_t request_len, uint8_t **plaintext_out, size_t *plaintext_len,
+    uint8_t **details_out, size_t *details_len);
+
+int32_t scomm_smime_pkcs11_login_v1(const uint8_t *store, size_t store_len,
+    const uint8_t *cert, size_t cert_len, const uint8_t *pin, size_t pin_len, int32_t pin_pad,
+    uint8_t **json_out, size_t *json_len);
+
+int32_t scomm_smime_pkcs11_logout_v1(const uint8_t *store, size_t store_len,
+    const uint8_t *cert, size_t cert_len);
+
 #ifdef __cplusplus
 }
 #endif

@@ -5,14 +5,19 @@
  *
  * oskeys_core.c holds the built-in OpenSSL provider that exposes a key the
  * app cannot read as an EVP_PKEY; a backend per platform (winkeys.c on
- * Windows, mackeys.c on macOS) performs the private-key operations.
+ * Windows, mackeys.c on macOS and iOS, p11keys.c with PKCS #11 tokens on
+ * Linux) performs the private-key operations.
  * Never: key export, serialization of private keys, writes to any store.
  */
 #ifndef SCOMM_OSKEYS_H
 #define SCOMM_OSKEYS_H
 
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
 #define SCOMM_OSKEYS 1
+#if defined(__linux__)
+/* PKCS #11 tokens (add-linux-pkcs11-keys). */
+#define SCOMM_OSKEYS_PKCS11 1
+#endif
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -109,5 +114,5 @@ int sw_backend_ecdsa_sign(SW_KEY *k, const unsigned char *tbs, size_t tbslen,
 /* Raw ECDH shared secret Z (big-endian, field length) with `peer`. */
 int sw_backend_ecdh_raw(SW_KEY *k, const SW_KEY *peer, unsigned char *z, size_t zlen);
 
-#endif /* _WIN32 || __APPLE__ */
+#endif /* _WIN32 || __APPLE__ || Linux */
 #endif /* SCOMM_OSKEYS_H */

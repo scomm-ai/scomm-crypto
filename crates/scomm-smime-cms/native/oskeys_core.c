@@ -16,7 +16,11 @@
 #else
 #include <pthread.h>
 #define SW_TLS _Thread_local
+#ifdef __APPLE__
 #define SW_PROVIDER_NAME "scommmac"
+#else
+#define SW_PROVIDER_NAME "scommp11"
+#endif
 #endif
 
 static SW_TLS int sw_status = SW_OK;

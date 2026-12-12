@@ -71,6 +71,11 @@ const int scommSmimeAbiMacKeychain = 19;
 /// is empty; tests pass `group:<access group>`.
 const int scommSmimeAbiAppleKeychain = 20;
 
+/// ABI 21: keys on PKCS #11 tokens on Linux ([ScommSmime.pkcs11List],
+/// [ScommSmime.pkcs11Sign], [ScommSmime.pkcs11Decrypt],
+/// [ScommSmime.pkcs11Login], [ScommSmime.pkcs11Logout]).
+const int scommSmimeAbiPkcs11 = 21;
+
 /// [ScommSmimeException.code] (ABI 18): a silent call needs the user (PIN,
 /// smart card, consent).
 const int scommSmimeAuthorizationRequired = 14;
@@ -116,6 +121,40 @@ typedef _JsonOutN = ffi.Int32 Function(
 );
 typedef _JsonOutD = int Function(
   ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _LogoutN = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+);
+typedef _LogoutD = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+);
+typedef _LoginN = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Int32,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _LoginD = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
   int,
   ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
   ffi.Pointer<ffi.Size>,
@@ -1987,6 +2026,151 @@ class ScommSmime {
 
   /// Whether this engine has the ABI 19 macOS Keychain calls.
   bool get supportsMacKeychain => _keychainList != null;
+
+  late final _JsonOutD? _pkcs11List =
+      _lib.providesSymbol('scomm_smime_pkcs11_list_v1')
+          ? _lib.lookupFunction<_JsonOutN, _JsonOutD>(
+              'scomm_smime_pkcs11_list_v1',
+            )
+          : null;
+  late final _StoreChangedD? _pkcs11Changed =
+      _lib.providesSymbol('scomm_smime_pkcs11_changed_v1')
+          ? _lib.lookupFunction<_StoreChangedN, _StoreChangedD>(
+              'scomm_smime_pkcs11_changed_v1',
+            )
+          : null;
+  late final _TwoOutD? _pkcs11Sign = _lib
+          .providesSymbol('scomm_smime_pkcs11_sign_v1')
+      ? _lib.lookupFunction<_TwoOutN, _TwoOutD>('scomm_smime_pkcs11_sign_v1')
+      : null;
+  late final _TwoOutD? _pkcs11Decrypt =
+      _lib.providesSymbol('scomm_smime_pkcs11_decrypt_v1')
+          ? _lib.lookupFunction<_TwoOutN, _TwoOutD>(
+              'scomm_smime_pkcs11_decrypt_v1',
+            )
+          : null;
+  late final _LoginD? _pkcs11Login =
+      _lib.providesSymbol('scomm_smime_pkcs11_login_v1')
+          ? _lib.lookupFunction<_LoginN, _LoginD>(
+              'scomm_smime_pkcs11_login_v1',
+            )
+          : null;
+  late final _LogoutD? _pkcs11Logout =
+      _lib.providesSymbol('scomm_smime_pkcs11_logout_v1')
+          ? _lib.lookupFunction<_LogoutN, _LogoutD>(
+              'scomm_smime_pkcs11_logout_v1',
+            )
+          : null;
+
+  /// Whether this engine has the ABI 21 PKCS #11 calls (they answer on
+  /// Linux only).
+  bool get supportsPkcs11 => _pkcs11List != null;
+
+  /// Certificates on PKCS #11 tokens (ABI 21, Linux only), in the shape of
+  /// [windowsStoreList] plus `key` (`present`, or `after_login` while the
+  /// token hides private objects); `interaction` is `silent`, `needs_pin`
+  /// or `pin_pad`. [store] is for tests: `module:<path>` or `nssdb:<dir>`.
+  /// Never logs in and never uses a key.
+  List<Map<String, Object?>> pkcs11List({String store = ''}) =>
+      _storeList(_needs(_pkcs11List, scommSmimeAbiPkcs11), store);
+
+  /// Whether tokens, certificates or login states may have changed since
+  /// the last call (true on the first call).
+  bool pkcs11Changed({String store = ''}) =>
+      _storeChanged(_pkcs11Changed, store);
+
+  /// As [windowsStoreSign] with a token key. A token that needs a login
+  /// this process has not done fails with [scommSmimeAuthorizationRequired]
+  /// even when [interactive]: call [pkcs11Login] and try again.
+  ({Uint8List signature, String micalg}) pkcs11Sign({
+    required List<int> data,
+    required String certSha256,
+    String? encryptionCertSha256,
+    String? chainPem,
+    bool interactive = false,
+    String store = '',
+  }) =>
+      _storeSign(
+        _needs(_pkcs11Sign, scommSmimeAbiPkcs11),
+        data: data,
+        certSha256: certSha256,
+        encryptionCertSha256: encryptionCertSha256,
+        chainPem: chainPem,
+        interactive: interactive,
+        store: store,
+      );
+
+  /// As [windowsStoreDecrypt] with token keys; see [pkcs11Sign] for login.
+  ({Uint8List plaintext, String format, int candidate}) pkcs11Decrypt({
+    required List<int> message,
+    required List<String> candidates,
+    bool interactive = false,
+    String store = '',
+  }) =>
+      _storeDecrypt(
+        _needs(_pkcs11Decrypt, scommSmimeAbiPkcs11),
+        message: message,
+        candidates: candidates,
+        interactive: interactive,
+        store: store,
+      );
+
+  /// Logs in to the token holding [certSha256] with [pin] (null: the
+  /// reader's PIN pad). The native copy of the PIN is zeroed before this
+  /// returns; the caller zeroes [pin]. Returns `logged_in`, and when false
+  /// `reason` (`pin_incorrect`, `pin_locked`), `count_low`, `final_try`.
+  Map<String, Object?> pkcs11Login({
+    required String certSha256,
+    Uint8List? pin,
+    String store = '',
+  }) {
+    final f = _needs(_pkcs11Login, scommSmimeAbiPkcs11);
+    return using((arena) {
+      final s = _copy(arena, utf8.encode(store));
+      final c = _copy(arena, utf8.encode(certSha256));
+      final out = arena<ffi.Pointer<ffi.Uint8>>();
+      final outLen = arena<ffi.Size>();
+      final pinLen = pin?.length ?? 0;
+      final p = pinLen == 0 ? ffi.nullptr : malloc<ffi.Uint8>(pinLen);
+      try {
+        if (pinLen != 0) p.asTypedList(pinLen).setAll(0, pin!);
+        final code = f(
+          s.ptr,
+          s.len,
+          c.ptr,
+          c.len,
+          p.cast(),
+          pinLen,
+          pin == null ? 1 : 0,
+          out,
+          outLen,
+        );
+        if (code != 0) {
+          throw ScommSmimeException(code, _readLastError());
+        }
+      } finally {
+        if (pinLen != 0) {
+          p.asTypedList(pinLen).fillRange(0, pinLen, 0);
+          malloc.free(p);
+        }
+      }
+      return (jsonDecode(utf8.decode(_take(out.value, outLen.value))) as Map)
+          .cast<String, Object?>();
+    });
+  }
+
+  /// Logs out of the token holding [certSha256] ("Lock card").
+  void pkcs11Logout({required String certSha256, String store = ''}) {
+    final f = _needs(_pkcs11Logout, scommSmimeAbiPkcs11);
+    using((arena) {
+      final s = _copy(arena, utf8.encode(store));
+      final c = _copy(arena, utf8.encode(certSha256));
+      final code = f(s.ptr, s.len, c.ptr, c.len);
+      if (code != 0) {
+        throw ScommSmimeException(code, _readLastError());
+      }
+    });
+  }
 
   T _needs<T>(T? f, [int abi = scommSmimeAbiWindowsStore]) {
     if (f == null) {

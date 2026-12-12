@@ -65,8 +65,8 @@ fn pqc_key_for(userid: &[u8]) -> (Vec<u8>, Vec<u8>) {
 const DATA: &[u8] = b"abi 3 data";
 
 #[test]
-fn abi_is_20_and_every_symbol_is_linked() {
-    assert_eq!(scomm_smime_abi_version(), 20);
+fn abi_is_21_and_every_symbol_is_linked() {
+    assert_eq!(scomm_smime_abi_version(), 21);
     assert_ne!(link_anchor(), 0);
 }
 
@@ -726,4 +726,20 @@ fn keychain_calls_answer_on_macos_only() {
 fn managed_identities_are_ios_only() {
     let code = unsafe { scomm_smime_keychain_set_managed_v1(ptr::null()) };
     assert_eq!(code, if cfg!(target_os = "ios") { 0 } else { 5 });
+}
+
+/// ABI 21: PKCS #11 calls answer on Linux only; a store this backend does
+/// not know is "key unavailable" (16) there.
+#[test]
+fn pkcs11_calls_answer_on_linux_only() {
+    let (mut out, mut len) = (ptr::null_mut(), 0usize);
+    let store = b"nowhere:abi21";
+    let code = unsafe { scomm_smime_pkcs11_list_v1(store.as_ptr(), store.len(), &mut out, &mut len) };
+    assert_eq!(code, if cfg!(target_os = "linux") { 16 } else { 5 });
+    assert!(out.is_null());
+    let cert = "ab".repeat(32);
+    let code = unsafe {
+        scomm_smime_pkcs11_logout_v1(store.as_ptr(), store.len(), cert.as_ptr(), cert.len())
+    };
+    assert_eq!(code, if cfg!(target_os = "linux") { 16 } else { 5 });
 }

@@ -375,9 +375,26 @@ mod native {
         fn scomm_mk_store_changed(path: *const c_char) -> c_int;
     }
 
+    #[cfg(target_os = "linux")]
+    extern "C" {
+        fn scomm_pk_list(store: *const c_char, cb: ListCb, user: *mut c_void) -> c_int;
+        fn scomm_pk_open_key(store: *const c_char, sha256: *const u8, silent: c_int) -> *mut SwKey;
+        fn scomm_pk_store_changed(store: *const c_char) -> c_int;
+        pub fn scomm_pk_login(
+            store: *const c_char,
+            sha256: *const u8,
+            pin: *const u8,
+            pin_len: usize,
+            token_flags: *mut c_ulong,
+        ) -> c_int;
+        pub fn scomm_pk_logout(store: *const c_char, sha256: *const u8) -> c_int;
+    }
+
     /// The platform's name, for error details.
     #[cfg(windows)]
     pub const PLATFORM: &str = "Windows";
+    #[cfg(target_os = "linux")]
+    pub const PLATFORM: &str = "PKCS #11";
     #[cfg(target_os = "macos")]
     pub const PLATFORM: &str = "macOS";
     #[cfg(target_os = "ios")]
@@ -389,8 +406,8 @@ mod native {
     fn name(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
-    #[cfg(target_vendor = "apple")]
-    fn name(s: &str) -> std::ffi::CString {
+    #[cfg(not(windows))]
+    pub(super) fn name(s: &str) -> std::ffi::CString {
         std::ffi::CString::new(s).unwrap_or_default()
     }
 
@@ -400,6 +417,8 @@ mod native {
         return scomm_sw_list(n.as_ptr(), cb, user);
         #[cfg(target_vendor = "apple")]
         return scomm_mk_list(n.as_ptr(), cb, user);
+        #[cfg(target_os = "linux")]
+        return scomm_pk_list(n.as_ptr(), cb, user);
     }
 
     pub unsafe fn open_key(store: &str, sha256: &[u8; 32], silent: bool) -> *mut SwKey {
@@ -408,6 +427,8 @@ mod native {
         return scomm_sw_open_key(n.as_ptr(), sha256.as_ptr(), silent as c_int);
         #[cfg(target_vendor = "apple")]
         return scomm_mk_open_key(n.as_ptr(), sha256.as_ptr(), silent as c_int);
+        #[cfg(target_os = "linux")]
+        return scomm_pk_open_key(n.as_ptr(), sha256.as_ptr(), silent as c_int);
     }
 
     pub fn changed(store: &str) -> bool {
@@ -416,6 +437,8 @@ mod native {
         return unsafe { scomm_sw_store_changed(n.as_ptr()) == 1 };
         #[cfg(target_vendor = "apple")]
         return unsafe { scomm_mk_store_changed(n.as_ptr()) == 1 };
+        #[cfg(target_os = "linux")]
+        return unsafe { scomm_pk_store_changed(n.as_ptr()) == 1 };
     }
 }
 
@@ -447,7 +470,7 @@ pub fn store_list(store: &str) -> Result<String> {
         len: usize,
         provider: *const std::ffi::c_char,
         cng: std::ffi::c_int,
-        _keyspec: std::ffi::c_ulong,
+        keyspec: std::ffi::c_ulong,
     ) {
         let out = &mut *(user as *mut Vec<Value>);
         let der = std::slice::from_raw_parts(der, len);
@@ -458,7 +481,10 @@ pub fn store_list(store: &str) -> Result<String> {
                 .to_string_lossy()
                 .into_owned()
         };
-        if let Some(d) = describe(der, &storage, cng != 0) {
+        if let Some(mut d) = describe(der, &storage, cng != 0) {
+            if cfg!(target_os = "linux") {
+                pkcs11_fields(&mut d, keyspec as u64);
+            }
             out.push(d);
         }
     }
@@ -471,6 +497,100 @@ pub fn store_list(store: &str) -> Result<String> {
     }
     let _ = openssl::error::ErrorStack::get();
     Ok(Value::Array(found).to_string())
+}
+
+/// PKCS #11 descriptor fields from the backend's flags (add-linux-pkcs11-
+/// keys L2): `hardware` for a hardware slot; `interaction` `needs_pin`,
+/// `pin_pad` or `silent`; `key: "after_login"` while private objects are
+/// hidden.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn pkcs11_fields(d: &mut Value, flags: u64) {
+    const HARDWARE: u64 = 0x1;
+    const LOGIN_REQUIRED: u64 = 0x2;
+    const PIN_PAD: u64 = 0x4;
+    const AFTER_LOGIN: u64 = 0x8;
+    d["hardware"] = Value::Bool(flags & HARDWARE != 0);
+    d["interaction"] = Value::from(if flags & LOGIN_REQUIRED == 0 {
+        "silent"
+    } else if flags & PIN_PAD != 0 {
+        "pin_pad"
+    } else {
+        "needs_pin"
+    });
+    d["key"] = Value::from(if flags & AFTER_LOGIN != 0 {
+        "after_login"
+    } else {
+        "present"
+    });
+}
+
+/// Logs in to the token holding the certificate `cert_sha256` (hex) with
+/// `pin` (`None`: the reader's PIN pad). Linux only (add-linux-pkcs11-keys
+/// L3). The result is JSON: `{"logged_in":true}`, or `logged_in` false with
+/// `reason` `pin_incorrect` or `pin_locked` and the token's `count_low` and
+/// `final_try`. Other failures are errors.
+#[cfg(target_os = "linux")]
+pub fn store_login(store: &str, cert_sha256: &str, pin: Option<&[u8]>) -> Result<String> {
+    const PIN_INCORRECT: i64 = 0xA0;
+    const PIN_INVALID: i64 = 0xA1;
+    const PIN_LEN_RANGE: i64 = 0xA2;
+    const PIN_LOCKED: i64 = 0xA4;
+    const COUNT_LOW: u64 = 0x10000;
+    const FINAL_TRY: u64 = 0x20000;
+    let sha = sha256_bytes(cert_sha256)?;
+    let n = native::name(store);
+    let mut flags: std::ffi::c_ulong = 0;
+    let (ptr, len) = match pin {
+        Some(p) => (p.as_ptr(), p.len()),
+        None => (std::ptr::null(), 0),
+    };
+    unsafe {
+        native::scomm_sw_clear_status();
+        if native::scomm_pk_login(n.as_ptr(), sha.as_ptr(), ptr, len, &mut flags) == 1 {
+            return Ok(json!({ "logged_in": true }).to_string());
+        }
+        let mut code: std::ffi::c_long = 0;
+        let status = native::scomm_sw_last_status(&mut code);
+        let reason = match code as i64 {
+            PIN_INCORRECT | PIN_INVALID | PIN_LEN_RANGE if status == 6 => "pin_incorrect",
+            PIN_LOCKED if status == 6 => "pin_locked",
+            _ => return Err(last_error(SmimeError::KeyUnavailable("token".into()))),
+        };
+        let flags = flags as u64;
+        Ok(json!({
+            "logged_in": false,
+            "reason": reason,
+            "count_low": flags & COUNT_LOW != 0,
+            "final_try": flags & FINAL_TRY != 0,
+        })
+        .to_string())
+    }
+}
+
+/// Logs out of the token holding `cert_sha256` ("Lock card"). Linux only.
+#[cfg(target_os = "linux")]
+pub fn store_logout(store: &str, cert_sha256: &str) -> Result<()> {
+    let sha = sha256_bytes(cert_sha256)?;
+    let n = native::name(store);
+    unsafe {
+        native::scomm_sw_clear_status();
+        if native::scomm_pk_logout(n.as_ptr(), sha.as_ptr()) != 1 {
+            return Err(last_error(SmimeError::KeyUnavailable("token".into())));
+        }
+    }
+    Ok(())
+}
+
+/// PKCS #11 login exists on Linux only.
+#[cfg(not(target_os = "linux"))]
+pub fn store_login(_store: &str, _cert_sha256: &str, _pin: Option<&[u8]>) -> Result<String> {
+    Err(SmimeError::UnsupportedAlgorithm("PKCS #11".into()))
+}
+
+/// PKCS #11 logout exists on Linux only.
+#[cfg(not(target_os = "linux"))]
+pub fn store_logout(_store: &str, _cert_sha256: &str) -> Result<()> {
+    Err(SmimeError::UnsupportedAlgorithm("PKCS #11".into()))
 }
 
 /// Whether the store may have changed since the last call.

@@ -58,4 +58,7 @@ pub use types::*;
 /// 20: the Keychain calls answer on iOS too (token identities, and managed
 ///     identities set by `scomm_smime_keychain_set_managed_v1`; secMail0
 ///     openspec `add-apple-device-certificates`).
-pub const ABI_VERSION: u32 = 20;
+/// 21: keys on PKCS #11 tokens on Linux: `scomm_smime_pkcs11_list_v1`,
+///     `_changed_v1`, `_sign_v1`, `_decrypt_v1`, `_login_v1`, `_logout_v1`
+///     (secMail0 openspec `add-linux-pkcs11-keys`).
+pub const ABI_VERSION: u32 = 21;

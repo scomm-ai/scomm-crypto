@@ -22,15 +22,18 @@ calls (`scomm_smime_keychain_list_v1`, `_changed_v1`, `_sign_v1`,
 `_decrypt_v1`; secMail0 openspec `add-macos-keychain-keys`). S/MIME ABI 20 makes
 the Keychain calls answer on iOS (CryptoTokenKit tokens and managed
 identities) and adds `scomm_smime_keychain_set_managed_v1`, called from Swift
-(secMail0 openspec `add-apple-device-certificates`).
+(secMail0 openspec `add-apple-device-certificates`). S/MIME ABI 21 adds the PKCS #11 token
+calls on Linux (`scomm_smime_pkcs11_list_v1`, `_changed_v1`, `_sign_v1`,
+`_decrypt_v1`, `_login_v1`, `_logout_v1`; secMail0 openspec
+`add-linux-pkcs11-keys`).
 
 | File | Source | Content |
 |---|---|---|
-| `exports.txt` | `dumpbin /exports`, `nm -D` | The 113 `scomm_*` symbols of the built library |
+| `exports.txt` | `dumpbin /exports`, `nm -D` | The 119 `scomm_*` symbols of the built library |
 | `signatures.txt` | `crates/*-ffi/src` | Every `extern "C"` export, normalised |
-| `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (83) |
-| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (109) |
-| `crosscheck.txt` | all three | Exports not in a header (28) or not bound in Dart (3) |
+| `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (89) |
+| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (115) |
+| `crosscheck.txt` | all three | Exports not in a header (30) or not bound in Dart (4) |
 | `error-codes.tsv` | `crates/*-core/src/error.rs` | Every error code per family. Codes 12 and 13 mean different things in the two families. |
 | `headers/`, `headers.sha256` | `include/*.h` | The headers, byte for byte (LF) |
 

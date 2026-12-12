@@ -1,12 +1,21 @@
 //! Builds the operating-system key glue in `native/`: the shared OpenSSL
 //! provider (`oskeys_core.c`) with the Windows backend (`winkeys.c`) on
-//! Windows, or the Apple backend (`mackeys.c`) on macOS and iOS. Other
-//! targets compile nothing here and link no platform libraries.
+//! Windows, the Apple backend (`mackeys.c`) on macOS and iOS, or the
+//! PKCS #11 backend (`p11keys.c`, modules loaded with dlopen) on Linux.
+//! Other targets (Android) compile nothing here and link no platform
+//! libraries.
 //!
 //! Sets `cfg(oskeys)` where a backend is built.
 
 fn main() {
-    for f in ["oskeys.h", "oskeys_core.c", "winkeys.c", "mackeys.c"] {
+    for f in [
+        "oskeys.h",
+        "oskeys_core.c",
+        "winkeys.c",
+        "mackeys.c",
+        "p11keys.c",
+        "pkcs11_min.h",
+    ] {
         println!("cargo:rerun-if-changed=native/{f}");
     }
     println!("cargo:rustc-check-cfg=cfg(oskeys)");
@@ -14,6 +23,7 @@ fn main() {
     let backend = match os.as_str() {
         "windows" => "native/winkeys.c",
         "macos" | "ios" => "native/mackeys.c",
+        "linux" => "native/p11keys.c",
         _ => return,
     };
     println!("cargo:rustc-cfg=oskeys");
@@ -35,6 +45,9 @@ fn main() {
         for lib in ["crypt32", "ncrypt", "user32"] {
             println!("cargo:rustc-link-lib={lib}");
         }
+    } else if os == "linux" {
+        // dlopen and dlsym (part of libc on current glibc).
+        println!("cargo:rustc-link-lib=dl");
     } else {
         for fw in ["Security", "CoreFoundation"] {
             println!("cargo:rustc-link-lib=framework={fw}");

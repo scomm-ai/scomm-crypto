@@ -70,6 +70,26 @@ jobs:
   # Operating-system key stores on macOS (secMail0 openspec
   # add-macos-keychain-keys): the Keychain backend and its FFI calls. Tests
   # use throwaway keychain files; the runner's own keychains are untouched.
+  # PKCS #11 tokens (secMail0 add-linux-pkcs11-keys): SoftHSM2 tokens and an
+  # NSS database in temporary directories.
+  linux-pkcs11:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y softhsm2 opensc libnss3-tools
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-pkcs11-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo test --locked -p scomm-smime-cms --lib winstore -- --nocapture
+        env:
+          SCOMM_PKCS11_TESTS: "1"
+      - run: cargo test --locked -p scomm-smime-ffi --test abi3
+
   macos-keychain:
     runs-on: macos-latest
     steps:

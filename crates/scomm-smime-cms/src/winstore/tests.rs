@@ -5,6 +5,11 @@
 //! hybrid Vault recipient beside the store key, nested mail and the Sent
 //! copy).
 //!
+//! PKCS #11 on Linux (`add-linux-pkcs11-keys` task 1.8): SoftHSM2 tokens in
+//! a temporary directory (`SOFTHSM2_CONF`) and a temporary NSS database,
+//! when `SCOMM_PKCS11_TESTS` is set (CI installs SoftHSM2, OpenSC and the
+//! NSS tools); never the user's tokens or ~/.pki.
+//!
 //! Each Windows test makes its own CurrentUser store (`ScommTest…`) and
 //! per-run, non-exportable keys, and deletes both afterwards. Each macOS
 //! test makes its own keychain file in the temporary directory, names it by
@@ -932,7 +937,7 @@ fn inaccessible_key_is_unavailable() {
 }
 
 /// Unix seconds now.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -941,7 +946,7 @@ fn now_secs() -> i64 {
 }
 
 /// A certificate that expired yesterday.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn expired_cert(key: &PKey<Private>, email: &str) -> X509 {
     let now = now_secs();
     cert_valid(key, email, true, now - 400 * 86_400, now - 86_400)
@@ -950,14 +955,14 @@ fn expired_cert(key: &PKey<Private>, email: &str) -> X509 {
 /// A key placed in a test store or keychain: where it is, which
 /// certificate, and whether calls may show a dialog (Windows tests run
 /// silent; Keychain keys are used only interactively, design M4).
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 struct Placed<'a> {
     store: &'a str,
     sha: String,
     interactive: bool,
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 impl Placed<'_> {
     fn sign(&self, content: &[u8]) -> (Vec<u8>, &'static str) {
         let k = StoreKey {
@@ -976,14 +981,14 @@ impl Placed<'_> {
 
 /// OpenSSL's EnvelopedData opens: expired certificates still decrypt old
 /// mail (design D7).
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn opens_openssl_envelope(placed: &Placed, cert: &X509) {
     assert_eq!(placed.open(&envelope_to(cert)).plaintext, BODY);
 }
 
 /// AuthEnvelopedData (AES-256-GCM) written by OpenSSL opens and reports the
 /// authenticated format.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn opens_openssl_auth_enveloped_data(placed: &Placed, cert: &X509) {
     let mut certs = Stack::new().unwrap();
     certs.push(cert.clone()).unwrap();
@@ -998,7 +1003,7 @@ fn opens_openssl_auth_enveloped_data(placed: &Placed, cert: &X509) {
 
 /// One message to the store certificate and to a Vault key with a
 /// post-quantum hybrid (KEKRI) entry: each opens it with its own key.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn opens_beside_a_hybrid_vault_recipient(placed: &Placed, cert: &X509) {
     use scomm_smime_core::SmimeProvider;
     let engine = crate::CmsSmime::new();
@@ -1034,7 +1039,7 @@ fn opens_beside_a_hybrid_vault_recipient(placed: &Placed, cert: &X509) {
 /// store key signs, the message is encrypted to the recipient and to the
 /// sender's own certificate (the Sent copy), and the sender opens it and
 /// verifies the inner signature.
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn nested_mail_round_trip(placed: &Placed, cert: &X509) {
     use scomm_smime_core::SmimeProvider;
     let inner = b"Content-Type: multipart/mixed; boundary=\"m\"\r\n\r\n--m\r\n\
@@ -1356,4 +1361,376 @@ fn no_keychain_export_or_writes() {
     ] {
         assert!(!c.contains(word), "mackeys.c uses {word}");
     }
+}
+
+/// SoftHSM2 and NSS test fixtures (Linux).
+#[cfg(target_os = "linux")]
+mod token {
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    pub const PIN: &str = "4711";
+
+    /// None when PKCS #11 tests are not requested (no SoftHSM2 here).
+    pub fn enabled() -> bool {
+        std::env::var_os("SCOMM_PKCS11_TESTS").is_some()
+    }
+
+    pub fn dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("scomm-p11-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    pub fn run(cmd: &mut Command) {
+        let out = cmd.output().expect("tool runs");
+        assert!(
+            out.status.success(),
+            "{:?}: {}{}",
+            cmd,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn first_existing(paths: &[&str]) -> String {
+        paths
+            .iter()
+            .find(|p| Path::new(p).exists())
+            .unwrap_or_else(|| panic!("none of {paths:?}"))
+            .to_string()
+    }
+
+    /// One SoftHSM2 token for the process, made before the engine loads
+    /// the module (the token list is read at C_Initialize).
+    pub struct Token {
+        pub module: String,
+        pub store: String,
+        pub label: &'static str,
+        dir: PathBuf,
+    }
+
+    impl Token {
+        pub fn new() -> Token {
+            let dir = dir("softhsm");
+            let tokens = dir.join("tokens");
+            std::fs::create_dir_all(&tokens).unwrap();
+            let conf = dir.join("softhsm2.conf");
+            std::fs::write(
+                &conf,
+                format!(
+                    "directories.tokendir = {}\nobjectstore.backend = file\n",
+                    tokens.display()
+                ),
+            )
+            .unwrap();
+            std::env::set_var("SOFTHSM2_CONF", &conf);
+            let module = first_existing(&[
+                "/usr/lib/softhsm/libsofthsm2.so",
+                "/usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so",
+                "/usr/lib/aarch64-linux-gnu/softhsm/libsofthsm2.so",
+            ]);
+            let label = "ScommTest";
+            run(Command::new("softhsm2-util").args([
+                "--init-token",
+                "--free",
+                "--label",
+                label,
+                "--so-pin",
+                "12345678",
+                "--pin",
+                PIN,
+            ]));
+            Token {
+                store: format!("module:{module}"),
+                module,
+                label,
+                dir,
+            }
+        }
+
+        /// Imports `key` (private, hidden before login) and `cert` (public)
+        /// under CKA_ID `id` with the token's own tools; the engine never
+        /// writes.
+        pub fn add(
+            &self,
+            id: &str,
+            key: &openssl::pkey::PKey<openssl::pkey::Private>,
+            cert: &openssl::x509::X509,
+        ) {
+            let key_path = self.dir.join(format!("{id}.key.pem"));
+            let cert_path = self.dir.join(format!("{id}.cert.der"));
+            std::fs::write(&key_path, key.private_key_to_pem_pkcs8().unwrap()).unwrap();
+            std::fs::write(&cert_path, cert.to_der().unwrap()).unwrap();
+            run(Command::new("softhsm2-util").args([
+                "--import",
+                key_path.to_str().unwrap(),
+                "--token",
+                self.label,
+                "--label",
+                id,
+                "--id",
+                id,
+                "--pin",
+                PIN,
+            ]));
+            run(Command::new("pkcs11-tool").args([
+                "--module",
+                &self.module,
+                "--token-label",
+                self.label,
+                "--login",
+                "--pin",
+                PIN,
+                "--write-object",
+                cert_path.to_str().unwrap(),
+                "--type",
+                "cert",
+                "--id",
+                id,
+                "--label",
+                id,
+            ]));
+            let _ = std::fs::remove_file(key_path);
+        }
+    }
+
+    impl Drop for Token {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn listed_entry(store: &str, sha: &str) -> Option<Value> {
+    let listed: Value = serde_json::from_str(&store_list(store).unwrap()).unwrap();
+    listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["sha256"] == sha)
+        .cloned()
+}
+
+#[cfg(target_os = "linux")]
+fn sha_hex(cert: &X509) -> String {
+    hex(&cert.digest(MessageDigest::sha256()).unwrap())
+}
+
+/// The token scenarios in order: a token's login state is process-wide,
+/// so they share one test (add-linux-pkcs11-keys L2 to L5, L9).
+#[cfg(target_os = "linux")]
+#[test]
+fn pkcs11_token_suite() {
+    if !token::enabled() {
+        eprintln!("SCOMM_PKCS11_TESTS not set: PKCS #11 tests skipped");
+        return;
+    }
+    let t = token::Token::new();
+    let rsa = rsa_key();
+    let rsa_cert = cert_for(&rsa, "p11rsa@example.com", true);
+    let p256 = ec_key(Nid::X9_62_PRIME256V1);
+    let p256_cert = cert_for(&p256, "p11p256@example.com", false);
+    let p384 = ec_key(Nid::SECP384R1);
+    let p384_cert = cert_for(&p384, "p11p384@example.com", false);
+    let expired = rsa_key();
+    let expired_c = expired_cert(&expired, "p11old@example.com");
+    t.add("01", &rsa, &rsa_cert);
+    t.add("02", &p256, &p256_cert);
+    t.add("03", &p384, &p384_cert);
+    t.add("04", &expired, &expired_c);
+    let store = t.store.as_str();
+    let rsa_sha = sha_hex(&rsa_cert);
+
+    // Before login: listed for later, the key hidden; nothing is used.
+    let _ = store_changed(store);
+    let entry = listed_entry(store, &rsa_sha).expect("listed before login");
+    assert_eq!(entry["storage"], "ScommTest");
+    assert_eq!(entry["key"], "after_login");
+    assert_eq!(entry["interaction"], "needs_pin");
+    assert_eq!(entry["hardware"], false);
+    let k = StoreKey {
+        store,
+        cert_sha256: &rsa_sha,
+    };
+    for interactive in [false, true] {
+        assert!(matches!(
+            store_sign(BODY, &k, None, None, interactive),
+            Err(SmimeError::AuthorizationRequired)
+        ));
+    }
+    assert!(matches!(
+        store_decrypt(&envelope_to(&rsa_cert), store, &[rsa_sha.clone()], false),
+        Err(SmimeError::AuthorizationRequired)
+    ));
+
+    // A wrong PIN is reported, not retried.
+    let wrong: Value =
+        serde_json::from_str(&store_login(store, &rsa_sha, Some(b"0000")).unwrap()).unwrap();
+    assert_eq!(wrong["logged_in"], false);
+    assert_eq!(wrong["reason"], "pin_incorrect");
+
+    let ok: Value =
+        serde_json::from_str(&store_login(store, &rsa_sha, Some(token::PIN.as_bytes())).unwrap())
+            .unwrap();
+    assert_eq!(ok["logged_in"], true);
+    assert!(store_changed(store), "login shows the keys");
+    let entry = listed_entry(store, &rsa_sha).unwrap();
+    assert_eq!(entry["key"], "present");
+    assert_eq!(entry["interaction"], "silent");
+
+    // RSA, P-256, P-384: sign and decrypt (ECDH for EC), silent after login.
+    for (cert, silent_ok) in [(&rsa_cert, true), (&p256_cert, true), (&p384_cert, true)] {
+        let sha = sha_hex(cert);
+        let k = StoreKey {
+            store,
+            cert_sha256: &sha,
+        };
+        let (signature, micalg) = store_sign(BODY, &k, None, None, !silent_ok).expect("sign");
+        assert!(micalg.starts_with("sha-"));
+        assert_verifies(&signature, cert);
+        let (result, used) = store_decrypt(
+            &envelope_to(cert),
+            store,
+            &["00".repeat(32), sha.clone()],
+            false,
+        )
+        .expect("decrypt");
+        assert_eq!(used, 1);
+        assert_eq!(result.plaintext, BODY);
+    }
+
+    // The engine's own RSA-OAEP envelope.
+    {
+        use scomm_smime_core::SmimeProvider;
+        let message = crate::CmsSmime::new()
+            .encrypt(
+                BODY,
+                &[&rsa_cert.to_pem().unwrap()],
+                &EncryptOptions { armored: false },
+            )
+            .unwrap();
+        let (result, _) = store_decrypt(&message, store, &[rsa_sha.clone()], false).unwrap();
+        assert_eq!(result.plaintext, BODY);
+    }
+
+    // Parity with Windows and macOS.
+    let placed = |cert: &X509| Placed {
+        store,
+        sha: sha_hex(cert),
+        interactive: false,
+    };
+    opens_openssl_envelope(&placed(&expired_c), &expired_c);
+    opens_openssl_auth_enveloped_data(&placed(&rsa_cert), &rsa_cert);
+    opens_beside_a_hybrid_vault_recipient(&placed(&p256_cert), &p256_cert);
+    nested_mail_round_trip(&placed(&rsa_cert), &rsa_cert);
+
+    // An unknown certificate.
+    let unknown = "ab".repeat(32);
+    assert!(matches!(
+        store_sign(
+            BODY,
+            &StoreKey {
+                store,
+                cert_sha256: &unknown
+            },
+            None,
+            None,
+            true
+        ),
+        Err(SmimeError::KeyUnavailable(_))
+    ));
+
+    // "Lock card": keys need the PIN again.
+    store_logout(store, &rsa_sha).unwrap();
+    assert!(matches!(
+        store_sign(BODY, &k, None, None, false),
+        Err(SmimeError::AuthorizationRequired)
+    ));
+    assert_eq!(listed_entry(store, &rsa_sha).unwrap()["key"], "after_login");
+}
+
+/// The user's NSS database kind of module, read-only, with an empty key
+/// password: listed and used silently (design L6).
+#[cfg(target_os = "linux")]
+#[test]
+fn pkcs11_nss_database_signs_and_decrypts() {
+    use std::process::Command;
+    if !token::enabled() {
+        return;
+    }
+    let dir = token::dir("nssdb");
+    let db = format!("sql:{}", dir.display());
+    token::run(Command::new("certutil").args(["-N", "-d", &db, "--empty-password"]));
+    let key = rsa_key();
+    let cert = cert_for(&key, "p11nss@example.com", true);
+    let p12 = Pkcs12::builder()
+        .name("nss")
+        .pkey(&key)
+        .cert(&cert)
+        .build2("pw")
+        .unwrap()
+        .to_der()
+        .unwrap();
+    let p12_path = dir.join("id.p12");
+    std::fs::write(&p12_path, p12).unwrap();
+    token::run(Command::new("pk12util").args([
+        "-i",
+        p12_path.to_str().unwrap(),
+        "-d",
+        &db,
+        "-W",
+        "pw",
+    ]));
+    let before = std::fs::read(dir.join("cert9.db")).unwrap();
+    let store = format!("nssdb:{}", dir.display());
+    let sha = sha_hex(&cert);
+    let entry = listed_entry(&store, &sha).expect("listed");
+    assert_eq!(entry["key"], "present");
+    let placed = Placed {
+        store: &store,
+        sha: sha.clone(),
+        interactive: false,
+    };
+    let (signature, _) = placed.sign(BODY);
+    assert_verifies(&signature, &cert);
+    assert_eq!(placed.open(&envelope_to(&cert)).plaintext, BODY);
+    // Opened read-only: the database is unchanged.
+    assert_eq!(std::fs::read(dir.join("cert9.db")).unwrap(), before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Linux task 1.8: the PKCS #11 code never writes token objects, changes
+/// PINs or tokens, wraps keys or reads a private key's value; the one
+/// session object ECDH derives is destroyed (design L1).
+#[test]
+fn no_pkcs11_writes_or_key_reads() {
+    let c = include_str!("../../native/p11keys.c");
+    for word in [
+        "C_CreateObject",
+        "C_CopyObject",
+        "C_SetAttributeValue",
+        "C_GenerateKey",
+        "C_InitToken",
+        "C_InitPIN",
+        "C_SetPIN",
+        "C_WrapKey",
+        "C_UnwrapKey",
+        "unused_",
+        "fopen",
+        "syslog",
+        "printf(\"",
+    ] {
+        assert!(!c.contains(word), "p11keys.c uses {word}");
+    }
+    // One destroy: the derived session object, created with CKA_TOKEN false.
+    assert_eq!(c.matches("C_DestroyObject(").count(), 1);
+    assert!(c.contains("{ CKA_TOKEN, &no, sizeof(no) }"));
+    // CKA_VALUE is read from certificates and the derived secret only.
+    assert_eq!(c.matches("CKA_VALUE,").count(), 2);
+    // The NSS database is opened read-only, and never in the Flatpak.
+    assert!(c.contains("flags=readOnly"));
+    assert!(c.contains("FLATPAK_ID"));
 }

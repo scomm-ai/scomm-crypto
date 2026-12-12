@@ -1545,7 +1545,7 @@ pub extern "C" fn scomm_smime_max_plaintext_len() -> usize {
 /// Referenced by `libscomm_openpgp` so the linker keeps these CMS exports
 /// in the one client library.
 pub fn link_anchor() -> usize {
-    let exports: [*const (); 52] = [
+    let exports: [*const (); 58] = [
         scomm_smime_buffer_free as *const (),
         scomm_smime_last_error as *const (),
         scomm_smime_inspect as *const (),
@@ -1598,6 +1598,12 @@ pub fn link_anchor() -> usize {
         scomm_smime_keychain_sign_v1 as *const (),
         scomm_smime_keychain_decrypt_v1 as *const (),
         scomm_smime_keychain_set_managed_v1 as *const (),
+        scomm_smime_pkcs11_list_v1 as *const (),
+        scomm_smime_pkcs11_changed_v1 as *const (),
+        scomm_smime_pkcs11_sign_v1 as *const (),
+        scomm_smime_pkcs11_decrypt_v1 as *const (),
+        scomm_smime_pkcs11_login_v1 as *const (),
+        scomm_smime_pkcs11_logout_v1 as *const (),
     ];
     exports
         .iter()
@@ -1638,6 +1644,7 @@ struct WinStoreDecryptRequest {
 enum OsStore {
     Windows,
     MacKeychain,
+    Pkcs11,
 }
 
 impl OsStore {
@@ -1645,6 +1652,7 @@ impl OsStore {
         match self {
             OsStore::Windows => cfg!(windows),
             OsStore::MacKeychain => cfg!(target_vendor = "apple"),
+            OsStore::Pkcs11 => cfg!(target_os = "linux"),
         }
     }
 
@@ -1656,6 +1664,7 @@ impl OsStore {
             match self {
                 OsStore::Windows => "Windows certificate store",
                 OsStore::MacKeychain => "Apple Keychain",
+                OsStore::Pkcs11 => "PKCS #11",
             }
             .into(),
         ))
@@ -1984,4 +1993,142 @@ pub unsafe extern "C" fn scomm_smime_keychain_decrypt_v1(
         details_out,
         details_len,
     )
+}
+
+/// ABI 21. Certificates on PKCS #11 tokens (smart cards, security keys and,
+/// outside the Flatpak, the user's NSS database), as JSON descriptors in the
+/// shape of [scomm_smime_winstore_list_v1] plus `key` (`present` or
+/// `after_login`); `interaction` is `silent`, `needs_pin` or `pin_pad`.
+/// `store` is empty; tests pass `module:<path>` or `nssdb:<dir>`. Never
+/// logs in and never uses a key. Linux only (add-linux-pkcs11-keys).
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_pkcs11_list_v1(
+    store: *const u8,
+    store_len: usize,
+    json_out: *mut *mut u8,
+    json_len: *mut usize,
+) -> i32 {
+    os_store_list(OsStore::Pkcs11, store, store_len, json_out, json_len)
+}
+
+/// ABI 21. 1 when the tokens, their certificates or login states may have
+/// changed since the last call (and on the first call), else 0.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_pkcs11_changed_v1(store: *const u8, store_len: usize) -> i32 {
+    os_store_changed(OsStore::Pkcs11, store, store_len)
+}
+
+/// ABI 21. As [scomm_smime_winstore_sign_v1] with a token key. A token that
+/// needs a login this process has not done fails with 14, silent or not;
+/// the app then asks for the PIN and calls [scomm_smime_pkcs11_login_v1].
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_pkcs11_sign_v1(
+    data: *const u8,
+    data_len: usize,
+    request: *const u8,
+    request_len: usize,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    micalg_out: *mut *mut u8,
+    micalg_len: *mut usize,
+) -> i32 {
+    os_store_sign(
+        OsStore::Pkcs11,
+        data,
+        data_len,
+        request,
+        request_len,
+        out,
+        out_len,
+        micalg_out,
+        micalg_len,
+    )
+}
+
+/// ABI 21. As [scomm_smime_winstore_decrypt_v1] with token keys.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_pkcs11_decrypt_v1(
+    message: *const u8,
+    message_len: usize,
+    request: *const u8,
+    request_len: usize,
+    plaintext_out: *mut *mut u8,
+    plaintext_len: *mut usize,
+    details_out: *mut *mut u8,
+    details_len: *mut usize,
+) -> i32 {
+    os_store_decrypt(
+        OsStore::Pkcs11,
+        message,
+        message_len,
+        request,
+        request_len,
+        plaintext_out,
+        plaintext_len,
+        details_out,
+        details_len,
+    )
+}
+
+/// ABI 21. Logs in to the token holding the certificate whose SHA-256 is
+/// `cert` (hex) with the PIN bytes (`pin_pad` 1: the reader's PIN pad, no
+/// PIN passed). The engine does not keep the PIN, except one wiped copy for
+/// the next use of a key that asks for it on every use; the caller wipes
+/// its buffer. JSON: `{"logged_in":true}`, or `logged_in` false with
+/// `reason` (`pin_incorrect`, `pin_locked`), `count_low` and `final_try`.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_pkcs11_login_v1(
+    store: *const u8,
+    store_len: usize,
+    cert: *const u8,
+    cert_len: usize,
+    pin: *const u8,
+    pin_len: usize,
+    pin_pad: i32,
+    json_out: *mut *mut u8,
+    json_len: *mut usize,
+) -> i32 {
+    let store = read_slice(store, store_len).to_vec();
+    let cert = read_slice(cert, cert_len).to_vec();
+    let pin = if pin_pad != 0 {
+        None
+    } else {
+        Some(read_slice(pin, pin_len))
+    };
+    *json_out = ptr::null_mut();
+    *json_len = 0;
+    run(|| {
+        clear_error();
+        OsStore::Pkcs11.check()?;
+        let store = String::from_utf8(store)
+            .map_err(|_| SmimeError::InvalidArgument("store name".into()))?;
+        let cert = String::from_utf8(cert)
+            .map_err(|_| SmimeError::InvalidArgument("certificate hash".into()))?;
+        let text = scomm_smime_cms::winstore::store_login(&store, &cert, pin)?;
+        unsafe { write_buf(text.as_bytes(), json_out, json_len) };
+        Ok(0)
+    })
+}
+
+/// ABI 21. Logs out of the token holding the certificate `cert` (hex)
+/// ("Lock card").
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_pkcs11_logout_v1(
+    store: *const u8,
+    store_len: usize,
+    cert: *const u8,
+    cert_len: usize,
+) -> i32 {
+    let store = read_slice(store, store_len).to_vec();
+    let cert = read_slice(cert, cert_len).to_vec();
+    run(|| {
+        clear_error();
+        OsStore::Pkcs11.check()?;
+        let store = String::from_utf8(store)
+            .map_err(|_| SmimeError::InvalidArgument("store name".into()))?;
+        let cert = String::from_utf8(cert)
+            .map_err(|_| SmimeError::InvalidArgument("certificate hash".into()))?;
+        scomm_smime_cms::winstore::store_logout(&store, &cert)?;
+        Ok(0)
+    })
 }
