@@ -1463,18 +1463,43 @@ mod token {
             let cert_path = self.dir.join(format!("{id}.cert.der"));
             std::fs::write(&key_path, key.private_key_to_pem_pkcs8().unwrap()).unwrap();
             std::fs::write(&cert_path, cert.to_der().unwrap()).unwrap();
-            run(Command::new("softhsm2-util").args([
-                "--import",
-                key_path.to_str().unwrap(),
-                "--token",
-                self.label,
-                "--label",
-                id,
-                "--id",
-                id,
-                "--pin",
-                PIN,
-            ]));
+            if key.id() == openssl::pkey::Id::EC {
+                // softhsm2-util imports EC keys without CKA_DERIVE; cards
+                // allow ECDH on their key-management key.
+                run(Command::new("pkcs11-tool").args([
+                    "--module",
+                    &self.module,
+                    "--token-label",
+                    self.label,
+                    "--login",
+                    "--pin",
+                    PIN,
+                    "--write-object",
+                    key_path.to_str().unwrap(),
+                    "--type",
+                    "privkey",
+                    "--usage-sign",
+                    "--usage-derive",
+                    "--private",
+                    "--id",
+                    id,
+                    "--label",
+                    id,
+                ]));
+            } else {
+                run(Command::new("softhsm2-util").args([
+                    "--import",
+                    key_path.to_str().unwrap(),
+                    "--token",
+                    self.label,
+                    "--label",
+                    id,
+                    "--id",
+                    id,
+                    "--pin",
+                    PIN,
+                ]));
+            }
             run(Command::new("pkcs11-tool").args([
                 "--module",
                 &self.module,
