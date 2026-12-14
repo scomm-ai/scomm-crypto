@@ -1,0 +1,24 @@
+name: scomm_crypto_flutter
+description: Flutter integrations for scomm_crypto device certificates that need platform code (Android KeyChain, iOS managed identities). The native library itself comes with scomm_crypto.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ">=3.5.0 <4.0.0"
+  flutter: ">=3.24.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  # Resolved inside the same git checkout as this package.
+  scomm_crypto:
+    path: ../scomm_crypto
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: ai.scomm.crypto
+        pluginClass: ScommCryptoFlutterPlugin
+      ios:
+        pluginClass: ScommCryptoFlutterPlugin

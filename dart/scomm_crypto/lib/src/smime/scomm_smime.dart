@@ -80,6 +80,12 @@ const int scommSmimeAbiPkcs11 = 21;
 /// [ScommSmime.extkeySign], [ScommSmime.extkeyDecrypt]).
 const int scommSmimeAbiExternalKeys = 22;
 
+/// ABI 23: device-key hardening (secMail10 openspec
+/// `refactor-device-key-stores`): a PIN per PKCS #11 operation, binary
+/// external-key answers with the plaintext in its own buffer, and recipient
+/// certificates from the OS stores ([ScommSmime.osPublicCertificates]).
+const int scommSmimeAbiDeviceKeys = 23;
+
 /// [ScommSmimeException.code] (ABI 18): a silent call needs the user (PIN,
 /// smart card, consent).
 const int scommSmimeAuthorizationRequired = 14;
@@ -218,6 +224,56 @@ typedef _LoginD = int Function(
   ffi.Pointer<ffi.Uint8>,
   int,
   int,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _PinTwoOutN = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Int32,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _PinTwoOutD = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  int,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _ExtDecrypt2N = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _ExtDecrypt2D = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
   ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
   ffi.Pointer<ffi.Size>,
 );
@@ -2145,6 +2201,227 @@ class ScommSmime {
   /// Whether this engine has the ABI 21 PKCS #11 calls (they answer on
   /// Linux only).
   bool get supportsPkcs11 => _pkcs11List != null;
+
+  late final _PinTwoOutD? _pkcs11SignV2 =
+      _lib.providesSymbol('scomm_smime_pkcs11_sign_v2')
+          ? _lib.lookupFunction<_PinTwoOutN, _PinTwoOutD>(
+              'scomm_smime_pkcs11_sign_v2',
+            )
+          : null;
+  late final _PinTwoOutD? _pkcs11DecryptV2 =
+      _lib.providesSymbol('scomm_smime_pkcs11_decrypt_v2')
+          ? _lib.lookupFunction<_PinTwoOutN, _PinTwoOutD>(
+              'scomm_smime_pkcs11_decrypt_v2',
+            )
+          : null;
+  late final _ExtSignD? _extkeySignV2 =
+      _lib.providesSymbol('scomm_smime_extkey_sign_v2')
+          ? _lib.lookupFunction<_ExtSignN, _ExtSignD>(
+              'scomm_smime_extkey_sign_v2',
+            )
+          : null;
+  late final _ExtDecrypt2D? _extkeyDecryptV2 =
+      _lib.providesSymbol('scomm_smime_extkey_decrypt_v2')
+          ? _lib.lookupFunction<_ExtDecrypt2N, _ExtDecrypt2D>(
+              'scomm_smime_extkey_decrypt_v2',
+            )
+          : null;
+  late final _JsonOutD? _osPublic =
+      _lib.providesSymbol('scomm_smime_os_public_certificates_v1')
+          ? _lib.lookupFunction<_JsonOutN, _JsonOutD>(
+              'scomm_smime_os_public_certificates_v1',
+            )
+          : null;
+
+  /// Whether this library has the ABI 23 device-key calls.
+  bool get supportsDeviceKeysV2 => _pkcs11SignV2 != null;
+
+  /// Recipient certificates for [email] from the OS stores (ABI 23; Windows:
+  /// CurrentUser `AddressBook` and `My`), in the shape of [windowsStoreList]
+  /// without the key fields. Only certificates naming [email] that can
+  /// receive encrypted mail are given, expired ones included. None is
+  /// trusted for being there: check each with [checkCertificate].
+  List<Map<String, Object?>> osPublicCertificates(String email) {
+    final list = _jsonCall(
+      _needs(_osPublic, scommSmimeAbiDeviceKeys),
+      utf8.encode(email),
+    );
+    return [for (final e in list! as List) (e as Map).cast<String, Object?>()];
+  }
+
+  /// As [pkcs11Sign] with the PIN for this one signature, for a key that
+  /// asks for it on every use (ABI 23): [pin] bytes, or [pinPad] for the
+  /// reader's PIN pad. The native copy is wiped; the caller wipes [pin].
+  ({Uint8List signature, String micalg}) pkcs11SignWithPin({
+    required List<int> data,
+    required String certSha256,
+    Uint8List? pin,
+    bool pinPad = false,
+    String? encryptionCertSha256,
+    String? chainPem,
+    bool interactive = true,
+    String store = '',
+  }) {
+    final f = _needs(_pkcs11SignV2, scommSmimeAbiDeviceKeys);
+    final request = jsonEncode({
+      'store': store,
+      'cert': certSha256,
+      if (encryptionCertSha256 != null) 'encryption_cert': encryptionCertSha256,
+      if (chainPem != null) 'chain_pem': chainPem,
+      'interactive': interactive,
+    });
+    final (sig, mic) = _withPin(
+      pin,
+      pinPad,
+      (p, pl, mode, o1, l1, o2, l2, arena) {
+        final d = _copy(arena, data);
+        final r = _copy(arena, utf8.encode(request));
+        return f(d.ptr, d.len, r.ptr, r.len, p, pl, mode, o1, l1, o2, l2);
+      },
+    );
+    return (signature: Uint8List.fromList(sig), micalg: utf8.decode(mic));
+  }
+
+  /// As [pkcs11Decrypt] with the PIN for one key (ABI 23): [candidates]
+  /// then names exactly one certificate.
+  ({Uint8List plaintext, String format, int candidate}) pkcs11DecryptWithPin({
+    required List<int> message,
+    required List<String> candidates,
+    Uint8List? pin,
+    bool pinPad = false,
+    bool interactive = true,
+    String store = '',
+  }) {
+    final f = _needs(_pkcs11DecryptV2, scommSmimeAbiDeviceKeys);
+    final request = jsonEncode({
+      'store': store,
+      'candidates': candidates,
+      'interactive': interactive,
+    });
+    final (plain, det) = _withPin(
+      pin,
+      pinPad,
+      (p, pl, mode, o1, l1, o2, l2, arena) {
+        final m = _copy(arena, message);
+        final r = _copy(arena, utf8.encode(request));
+        return f(m.ptr, m.len, r.ptr, r.len, p, pl, mode, o1, l1, o2, l2);
+      },
+    );
+    final details = jsonDecode(utf8.decode(det)) as Map<String, Object?>;
+    return (
+      plaintext: Uint8List.fromList(plain),
+      format: details['format']! as String,
+      candidate: details['candidate']! as int,
+    );
+  }
+
+  /// Runs [call] with [pin] in native memory (or the PIN-pad mode) and wipes
+  /// that memory afterwards. Returns the two output buffers.
+  (List<int>, List<int>) _withPin(
+    Uint8List? pin,
+    bool pinPad,
+    int Function(
+      ffi.Pointer<ffi.Uint8> pin,
+      int pinLen,
+      int mode,
+      ffi.Pointer<ffi.Pointer<ffi.Uint8>> out1,
+      ffi.Pointer<ffi.Size> len1,
+      ffi.Pointer<ffi.Pointer<ffi.Uint8>> out2,
+      ffi.Pointer<ffi.Size> len2,
+      ffi.Allocator arena,
+    ) call,
+  ) =>
+      using((arena) {
+        final pinLen = pin?.length ?? 0;
+        final p = pinLen == 0 ? ffi.nullptr : malloc<ffi.Uint8>(pinLen);
+        final o1 = arena<ffi.Pointer<ffi.Uint8>>();
+        final l1 = arena<ffi.Size>();
+        final o2 = arena<ffi.Pointer<ffi.Uint8>>();
+        final l2 = arena<ffi.Size>();
+        try {
+          if (pinLen != 0) p.asTypedList(pinLen).setAll(0, pin!);
+          final mode = pinPad ? 2 : (pin != null ? 1 : 0);
+          final code = call(p.cast(), pinLen, mode, o1, l1, o2, l2, arena);
+          if (code != 0) {
+            throw ScommSmimeException(code, _readLastError());
+          }
+          return (_take(o1.value, l1.value), _take(o2.value, l2.value));
+        } finally {
+          if (pinLen != 0) {
+            p.asTypedList(pinLen).fillRange(0, pinLen, 0);
+            malloc.free(p);
+          }
+        }
+      });
+
+  /// One pass of an external-key signature with binary [answers] (ABI 23;
+  /// see [encodeExternalAnswers]). As [extkeySign] otherwise.
+  Map<String, Object?> extkeySignBinary({
+    required List<int> certDer,
+    required List<int> data,
+    required int signingTime,
+    required Uint8List answers,
+  }) {
+    final f = _needs(_extkeySignV2, scommSmimeAbiDeviceKeys);
+    return using((arena) {
+      final c = _copy(arena, certDer);
+      final d = _copy(arena, data);
+      final a = _copy(arena, answers);
+      final out = arena<ffi.Pointer<ffi.Uint8>>();
+      final outLen = arena<ffi.Size>();
+      try {
+        final code = f(
+            c.ptr, c.len, d.ptr, d.len, signingTime, a.ptr, a.len, out, outLen);
+        if (code != 0) {
+          throw ScommSmimeException(code, _readLastError());
+        }
+      } finally {
+        if (a.len != 0) a.ptr.asTypedList(a.len).fillRange(0, a.len, 0);
+      }
+      return (jsonDecode(utf8.decode(_take(out.value, outLen.value))) as Map)
+          .cast<String, Object?>();
+    });
+  }
+
+  /// One pass of opening [message] with the external key of [certDer] and
+  /// binary [answers] (ABI 23). The plaintext comes in its own buffer, never
+  /// in JSON; it is null until done. [json] is `{done: true, format,
+  /// algorithm}` or `{done: false, requests: [{op, input}]}`.
+  ({Map<String, Object?> json, Uint8List? plaintext}) extkeyDecryptBinary({
+    required List<int> certDer,
+    required List<int> message,
+    required Uint8List answers,
+  }) {
+    final f = _needs(_extkeyDecryptV2, scommSmimeAbiDeviceKeys);
+    return using((arena) {
+      final c = _copy(arena, certDer);
+      final m = _copy(arena, message);
+      final a = _copy(arena, answers);
+      final pt = arena<ffi.Pointer<ffi.Uint8>>();
+      final ptLen = arena<ffi.Size>();
+      final out = arena<ffi.Pointer<ffi.Uint8>>();
+      final outLen = arena<ffi.Size>();
+      try {
+        final code =
+            f(c.ptr, c.len, m.ptr, m.len, a.ptr, a.len, pt, ptLen, out, outLen);
+        if (code != 0) {
+          throw ScommSmimeException(code, _readLastError());
+        }
+      } finally {
+        // Answers carry content keys and shared secrets.
+        if (a.len != 0) a.ptr.asTypedList(a.len).fillRange(0, a.len, 0);
+      }
+      final json =
+          (jsonDecode(utf8.decode(_take(out.value, outLen.value))) as Map)
+              .cast<String, Object?>();
+      return (
+        json: json,
+        plaintext: json['done'] == true
+            ? Uint8List.fromList(_take(pt.value, ptLen.value))
+            : null,
+      );
+    });
+  }
 
   /// Certificates on PKCS #11 tokens (ABI 21, Linux only), in the shape of
   /// [windowsStoreList] plus `key` (`present`, or `after_login` while the
