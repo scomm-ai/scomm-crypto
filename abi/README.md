@@ -27,14 +27,19 @@ calls on Linux (`scomm_smime_pkcs11_list_v1`, `_changed_v1`, `_sign_v1`,
 `_decrypt_v1`, `_login_v1`, `_logout_v1`; secMail0 openspec
 `add-linux-pkcs11-keys`). S/MIME ABI 22 adds external keys answered in passes
 (`scomm_smime_extkey_sign_v1`, `_decrypt_v1`, `_describe_v1`; Android KeyChain, secMail0
-openspec `add-android-keychain-keys`).
+openspec `add-android-keychain-keys`). S/MIME ABI 23 adds PKCS #11 sign and
+decrypt with a PIN for one operation (`scomm_smime_pkcs11_sign_v2`,
+`_decrypt_v2`), binary external-key answers (`scomm_smime_extkey_sign_v2`,
+`_decrypt_v2`) and public recipient certificates from the Windows store
+(`scomm_smime_os_public_certificates_v1`; secMail10 openspec
+`refactor-device-key-stores`).
 
 | File | Source | Content |
 |---|---|---|
-| `exports.txt` | `dumpbin /exports`, `nm -D` | The 122 `scomm_*` symbols of the built library |
+| `exports.txt` | `dumpbin /exports`, `nm -D` | The 127 `scomm_*` symbols of the built library |
 | `signatures.txt` | `crates/*-ffi/src` | Every `extern "C"` export, normalised |
-| `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (92) |
-| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (118) |
+| `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (97) |
+| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (123) |
 | `crosscheck.txt` | all three | Exports not in a header (30) or not bound in Dart (4) |
 | `error-codes.tsv` | `crates/*-core/src/error.rs` | Every error code per family. Codes 12 and 13 mean different things in the two families. |
 | `headers/`, `headers.sha256` | `include/*.h` | The headers, byte for byte (LF) |

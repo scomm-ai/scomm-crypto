@@ -1,4 +1,4 @@
-rust exports: 122; in headers: 92; bound in Dart: 118
+rust exports: 127; in headers: 97; bound in Dart: 123
 NOT IN HEADER: scomm_openpgp_decrypt_split_v1
 NOT IN HEADER: scomm_openpgp_export_curve_secret
 NOT IN HEADER: scomm_openpgp_export_secret_v1
