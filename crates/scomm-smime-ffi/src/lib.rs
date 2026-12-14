@@ -246,7 +246,10 @@ pub unsafe extern "C" fn scomm_smime_buffer_free(ptr: *mut u8, len: usize) {
     if ptr.is_null() || len == 0 {
         return;
     }
-    drop(Box::from_raw(ptr::slice_from_raw_parts_mut(ptr, len)));
+    let mut buf = Box::from_raw(ptr::slice_from_raw_parts_mut(ptr, len));
+    // Buffers may hold plaintext or key material: wiped before they go (N4).
+    scomm_smime_cms::wipe(&mut buf);
+    drop(buf);
 }
 
 #[no_mangle]
@@ -1545,7 +1548,7 @@ pub extern "C" fn scomm_smime_max_plaintext_len() -> usize {
 /// Referenced by `libscomm_openpgp` so the linker keeps these CMS exports
 /// in the one client library.
 pub fn link_anchor() -> usize {
-    let exports: [*const (); 61] = [
+    let exports: [*const (); 66] = [
         scomm_smime_buffer_free as *const (),
         scomm_smime_last_error as *const (),
         scomm_smime_inspect as *const (),
@@ -1607,6 +1610,11 @@ pub fn link_anchor() -> usize {
         scomm_smime_extkey_sign_v1 as *const (),
         scomm_smime_extkey_decrypt_v1 as *const (),
         scomm_smime_extkey_describe_v1 as *const (),
+        scomm_smime_pkcs11_sign_v2 as *const (),
+        scomm_smime_pkcs11_decrypt_v2 as *const (),
+        scomm_smime_extkey_sign_v2 as *const (),
+        scomm_smime_extkey_decrypt_v2 as *const (),
+        scomm_smime_os_public_certificates_v1 as *const (),
     ];
     exports
         .iter()
@@ -1757,6 +1765,7 @@ pub unsafe extern "C" fn scomm_smime_recipients_v1(
 
 unsafe fn os_store_sign(
     os: OsStore,
+    pin: Option<scomm_smime_cms::winstore::OpPin>,
     data: *const u8,
     data_len: usize,
     request: *const u8,
@@ -1787,12 +1796,13 @@ unsafe fn os_store_sign(
                     store: &r.store,
                     cert_sha256: c,
                 });
-        let (sig, micalg) = scomm_smime_cms::winstore::store_sign(
+        let (sig, micalg) = scomm_smime_cms::winstore::store_sign_pin(
             &data,
             &key,
             encryption.as_ref(),
             r.chain_pem.as_deref(),
             r.interactive,
+            pin,
         )?;
         unsafe {
             write_buf(&sig, out, out_len);
@@ -1820,6 +1830,7 @@ pub unsafe extern "C" fn scomm_smime_winstore_sign_v1(
 ) -> i32 {
     os_store_sign(
         OsStore::Windows,
+        None,
         data,
         data_len,
         request,
@@ -1833,6 +1844,7 @@ pub unsafe extern "C" fn scomm_smime_winstore_sign_v1(
 
 unsafe fn os_store_decrypt(
     os: OsStore,
+    pin: Option<scomm_smime_cms::winstore::OpPin>,
     message: *const u8,
     message_len: usize,
     request: *const u8,
@@ -1852,11 +1864,12 @@ unsafe fn os_store_decrypt(
         clear_error();
         let r: WinStoreDecryptRequest = parse_request(&request)?;
         os.check()?;
-        let (result, index) = scomm_smime_cms::winstore::store_decrypt(
+        let (result, index) = scomm_smime_cms::winstore::store_decrypt_pin(
             &message,
             &r.store,
             &r.candidates,
             r.interactive,
+            pin,
         )?;
         let details = json!({
             "format": result.format,
@@ -1889,6 +1902,7 @@ pub unsafe extern "C" fn scomm_smime_winstore_decrypt_v1(
 ) -> i32 {
     os_store_decrypt(
         OsStore::Windows,
+        None,
         message,
         message_len,
         request,
@@ -1961,6 +1975,7 @@ pub unsafe extern "C" fn scomm_smime_keychain_sign_v1(
 ) -> i32 {
     os_store_sign(
         OsStore::MacKeychain,
+        None,
         data,
         data_len,
         request,
@@ -1987,6 +2002,7 @@ pub unsafe extern "C" fn scomm_smime_keychain_decrypt_v1(
 ) -> i32 {
     os_store_decrypt(
         OsStore::MacKeychain,
+        None,
         message,
         message_len,
         request,
@@ -2037,6 +2053,7 @@ pub unsafe extern "C" fn scomm_smime_pkcs11_sign_v1(
 ) -> i32 {
     os_store_sign(
         OsStore::Pkcs11,
+        None,
         data,
         data_len,
         request,
@@ -2062,6 +2079,122 @@ pub unsafe extern "C" fn scomm_smime_pkcs11_decrypt_v1(
 ) -> i32 {
     os_store_decrypt(
         OsStore::Pkcs11,
+        None,
+        message,
+        message_len,
+        request,
+        request_len,
+        plaintext_out,
+        plaintext_len,
+        details_out,
+        details_len,
+    )
+}
+
+/// ABI 23. Recipient certificates for `email` (UTF-8) from the OS stores
+/// (Windows: CurrentUser `AddressBook` and `My`), as a JSON array of
+/// descriptors. None is trusted for being there: check each one. 5
+/// (unsupported) on platforms not validated yet.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_os_public_certificates_v1(
+    email: *const u8,
+    email_len: usize,
+    json_out: *mut *mut u8,
+    json_len: *mut usize,
+) -> i32 {
+    let email = read_slice(email, email_len).to_vec();
+    *json_out = ptr::null_mut();
+    *json_len = 0;
+    run(|| {
+        clear_error();
+        let email =
+            String::from_utf8(email).map_err(|_| SmimeError::InvalidArgument("email".into()))?;
+        let text = scomm_smime_cms::winstore::store_public(&email)?;
+        unsafe { write_buf(text.as_bytes(), json_out, json_len) };
+        Ok(0)
+    })
+}
+
+/// The operation PIN of the v2 calls: `pin_mode` 0 none, 1 the `pin`
+/// bytes, 2 the reader's PIN pad. The bytes are borrowed for the call only.
+unsafe fn op_pin<'a>(
+    pin: *const u8,
+    pin_len: usize,
+    pin_mode: i32,
+) -> std::result::Result<Option<scomm_smime_cms::winstore::OpPin<'a>>, ()> {
+    use scomm_smime_cms::winstore::OpPin;
+    match pin_mode {
+        0 => Ok(None),
+        1 if !pin.is_null() => Ok(Some(OpPin::Entered(read_slice(pin, pin_len)))),
+        2 => Ok(Some(OpPin::PinPad)),
+        _ => Err(()),
+    }
+}
+
+/// ABI 23. As [scomm_smime_pkcs11_sign_v1], with the PIN for this one
+/// signature when the key asks for it on every use (`pin_mode` as in
+/// [op_pin]). The PIN is used once and never kept.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_pkcs11_sign_v2(
+    data: *const u8,
+    data_len: usize,
+    request: *const u8,
+    request_len: usize,
+    pin: *const u8,
+    pin_len: usize,
+    pin_mode: i32,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    micalg_out: *mut *mut u8,
+    micalg_len: *mut usize,
+) -> i32 {
+    let Ok(pin) = op_pin(pin, pin_len, pin_mode) else {
+        *out = ptr::null_mut();
+        *out_len = 0;
+        *micalg_out = ptr::null_mut();
+        *micalg_len = 0;
+        return run(|| Err(SmimeError::InvalidArgument("pin_mode".into())));
+    };
+    os_store_sign(
+        OsStore::Pkcs11,
+        pin,
+        data,
+        data_len,
+        request,
+        request_len,
+        out,
+        out_len,
+        micalg_out,
+        micalg_len,
+    )
+}
+
+/// ABI 23. As [scomm_smime_pkcs11_decrypt_v1], with the PIN for one key:
+/// `candidates` must then name exactly one certificate.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_pkcs11_decrypt_v2(
+    message: *const u8,
+    message_len: usize,
+    request: *const u8,
+    request_len: usize,
+    pin: *const u8,
+    pin_len: usize,
+    pin_mode: i32,
+    plaintext_out: *mut *mut u8,
+    plaintext_len: *mut usize,
+    details_out: *mut *mut u8,
+    details_len: *mut usize,
+) -> i32 {
+    let Ok(pin) = op_pin(pin, pin_len, pin_mode) else {
+        *plaintext_out = ptr::null_mut();
+        *plaintext_len = 0;
+        *details_out = ptr::null_mut();
+        *details_len = 0;
+        return run(|| Err(SmimeError::InvalidArgument("pin_mode".into())));
+    };
+    os_store_decrypt(
+        OsStore::Pkcs11,
+        pin,
         message,
         message_len,
         request,
@@ -2075,9 +2208,10 @@ pub unsafe extern "C" fn scomm_smime_pkcs11_decrypt_v1(
 
 /// ABI 21. Logs in to the token holding the certificate whose SHA-256 is
 /// `cert` (hex) with the PIN bytes (`pin_pad` 1: the reader's PIN pad, no
-/// PIN passed). The engine does not keep the PIN, except one wiped copy for
-/// the next use of a key that asks for it on every use; the caller wipes
-/// its buffer. JSON: `{"logged_in":true}`, or `logged_in` false with
+/// PIN passed). The engine never keeps the PIN (ABI 23): a key that asks
+/// for it on every use takes it with each operation through
+/// [scomm_smime_pkcs11_sign_v2] and [scomm_smime_pkcs11_decrypt_v2]. The
+/// caller wipes its buffer. JSON: `{"logged_in":true}`, or `logged_in` false with
 /// `reason` (`pin_incorrect`, `pin_locked`), `count_low` and `final_try`.
 #[no_mangle]
 pub unsafe extern "C" fn scomm_smime_pkcs11_login_v1(
@@ -2202,14 +2336,16 @@ pub unsafe extern "C" fn scomm_smime_extkey_sign_v1(
 ) -> i32 {
     let cert = read_slice(cert, cert_len).to_vec();
     let data = read_slice(data, data_len).to_vec();
-    let answers = read_slice(answers, answers_len).to_vec();
+    let mut answers = read_slice(answers, answers_len).to_vec();
     *json_out = ptr::null_mut();
     *json_len = 0;
     run(|| {
         use base64::Engine as _;
         use scomm_smime_cms::extkey::{ext_sign, ExtOutcome};
         clear_error();
-        let answers = ext_answers(&answers)?;
+        let parsed = ext_answers(&answers);
+        scomm_smime_cms::wipe(&mut answers);
+        let answers = parsed?;
         let value = match ext_sign(&data, &cert, signing_time, &answers)? {
             ExtOutcome::Done((signature, micalg)) => serde_json::json!({
                 "done": true,
@@ -2240,21 +2376,137 @@ pub unsafe extern "C" fn scomm_smime_extkey_decrypt_v1(
 ) -> i32 {
     let cert = read_slice(cert, cert_len).to_vec();
     let message = read_slice(message, message_len).to_vec();
-    let answers = read_slice(answers, answers_len).to_vec();
+    let mut answers = read_slice(answers, answers_len).to_vec();
     *json_out = ptr::null_mut();
     *json_len = 0;
     run(|| {
         use base64::Engine as _;
         use scomm_smime_cms::extkey::{ext_decrypt, ExtOutcome};
         clear_error();
-        let answers = ext_answers(&answers)?;
+        let parsed = ext_answers(&answers);
+        scomm_smime_cms::wipe(&mut answers);
+        let answers = parsed?;
         let value = match ext_decrypt(&message, &cert, &answers)? {
-            ExtOutcome::Done(r) => serde_json::json!({
+            ExtOutcome::Done(mut r) => {
+                let v = serde_json::json!({
+                    "done": true,
+                    "plaintext": base64::engine::general_purpose::STANDARD.encode(&r.plaintext),
+                    "format": r.format,
+                    "algorithm": r.algorithm,
+                });
+                scomm_smime_cms::wipe(&mut r.plaintext);
+                v
+            }
+            ExtOutcome::Needs(r) => ext_requests_json(&r),
+        };
+        unsafe { write_buf(value.to_string().as_bytes(), json_out, json_len) };
+        Ok(0)
+    })
+}
+
+/// External-key answers in binary (ABI 23), so no base64 or JSON copy of a
+/// content key or shared secret is made: records of `op` (1 byte, the
+/// SCOMM_EXT_* number), input length (u32 big-endian), input, output length
+/// (u32 big-endian), output. An empty output is allowed only for an RSA
+/// PKCS #1 v1.5 decryption the key refused as bad padding.
+fn ext_answers_bin(mut b: &[u8]) -> Result<Vec<scomm_smime_cms::extkey::ExtAnswer>> {
+    use scomm_smime_cms::extkey::{ExtAnswer, ExtOp};
+    let bad = || SmimeError::InvalidArgument("answers".into());
+    let take = |b: &mut &[u8], n: usize| -> Result<Vec<u8>> {
+        if b.len() < n {
+            return Err(bad());
+        }
+        let (h, t) = b.split_at(n);
+        *b = t;
+        Ok(h.to_vec())
+    };
+    let mut out = Vec::new();
+    while !b.is_empty() {
+        let op = ExtOp::from_code(i32::from(take(&mut b, 1)?[0])).ok_or_else(bad)?;
+        let n = u32::from_be_bytes(take(&mut b, 4)?.try_into().unwrap()) as usize;
+        let input = take(&mut b, n)?;
+        let n = u32::from_be_bytes(take(&mut b, 4)?.try_into().unwrap()) as usize;
+        let output = take(&mut b, n)?;
+        out.push(ExtAnswer { op, input, output });
+    }
+    Ok(out)
+}
+
+/// ABI 23. As [scomm_smime_extkey_sign_v1] with binary answers (see
+/// [ext_answers_bin]).
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_extkey_sign_v2(
+    cert: *const u8,
+    cert_len: usize,
+    data: *const u8,
+    data_len: usize,
+    signing_time: i64,
+    answers: *const u8,
+    answers_len: usize,
+    json_out: *mut *mut u8,
+    json_len: *mut usize,
+) -> i32 {
+    let cert = read_slice(cert, cert_len).to_vec();
+    let data = read_slice(data, data_len).to_vec();
+    let answers = read_slice(answers, answers_len);
+    *json_out = ptr::null_mut();
+    *json_len = 0;
+    run(|| {
+        use base64::Engine as _;
+        use scomm_smime_cms::extkey::{ext_sign, ExtOutcome};
+        clear_error();
+        let answers = ext_answers_bin(answers)?;
+        let value = match ext_sign(&data, &cert, signing_time, &answers)? {
+            ExtOutcome::Done((signature, micalg)) => serde_json::json!({
                 "done": true,
-                "plaintext": base64::engine::general_purpose::STANDARD.encode(&r.plaintext),
-                "format": r.format,
-                "algorithm": r.algorithm,
+                "signature": base64::engine::general_purpose::STANDARD.encode(signature),
+                "micalg": micalg,
             }),
+            ExtOutcome::Needs(r) => ext_requests_json(&r),
+        };
+        unsafe { write_buf(value.to_string().as_bytes(), json_out, json_len) };
+        Ok(0)
+    })
+}
+
+/// ABI 23. As [scomm_smime_extkey_decrypt_v1] with binary answers (see
+/// [ext_answers_bin]). The plaintext goes to its own buffer, never into
+/// JSON; `json_out` is `{"done": true, "format", "algorithm"}` or the
+/// requests. Free both with [scomm_smime_buffer_free], which wipes them.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_extkey_decrypt_v2(
+    cert: *const u8,
+    cert_len: usize,
+    message: *const u8,
+    message_len: usize,
+    answers: *const u8,
+    answers_len: usize,
+    plaintext_out: *mut *mut u8,
+    plaintext_len: *mut usize,
+    json_out: *mut *mut u8,
+    json_len: *mut usize,
+) -> i32 {
+    let cert = read_slice(cert, cert_len).to_vec();
+    let message = read_slice(message, message_len).to_vec();
+    let answers = read_slice(answers, answers_len);
+    *plaintext_out = ptr::null_mut();
+    *plaintext_len = 0;
+    *json_out = ptr::null_mut();
+    *json_len = 0;
+    run(|| {
+        use scomm_smime_cms::extkey::{ext_decrypt, ExtOutcome};
+        clear_error();
+        let answers = ext_answers_bin(answers)?;
+        let value = match ext_decrypt(&message, &cert, &answers)? {
+            ExtOutcome::Done(mut r) => {
+                unsafe { write_buf(&r.plaintext, plaintext_out, plaintext_len) };
+                scomm_smime_cms::wipe(&mut r.plaintext);
+                serde_json::json!({
+                    "done": true,
+                    "format": r.format,
+                    "algorithm": r.algorithm,
+                })
+            }
             ExtOutcome::Needs(r) => ext_requests_json(&r),
         };
         unsafe { write_buf(value.to_string().as_bytes(), json_out, json_len) };

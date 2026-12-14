@@ -25,8 +25,18 @@ pub struct ExtAnswer {
     pub op: ExtOp,
     pub input: Vec<u8>,
     /// The signature (RSA raw, ECDSA DER), the plaintext or the shared
-    /// secret Z.
+    /// secret Z. Empty only for an RSA PKCS #1 v1.5 decryption the key
+    /// refused as bad padding: the engine then continues with implicit
+    /// rejection, so the caller learns nothing about the padding (N1).
     pub output: Vec<u8>,
+}
+
+/// Content keys and shared secrets are wiped when the answer goes (N4).
+impl Drop for ExtAnswer {
+    fn drop(&mut self) {
+        crate::wipe(&mut self.input);
+        crate::wipe(&mut self.output);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +75,7 @@ impl ExtOp {
         .find(|o| o.name() == name)
     }
 
-    fn from_code(code: i32) -> Option<ExtOp> {
+    pub fn from_code(code: i32) -> Option<ExtOp> {
         [
             ExtOp::SignRsaPkcs1,
             ExtOp::SignEcdsa,
@@ -273,7 +283,11 @@ pub fn ext_sign(
         &[],
         Some(signing_time),
     ) {
-        Ok(der) => Ok(ExtOutcome::Done((der, micalg))),
+        Ok(der) => {
+            // N3: a wrong answer from outside never leaves as a signature.
+            crate::signed::check_own_signature(data, &der, &loaded.cert)?;
+            Ok(ExtOutcome::Done((der, micalg)))
+        }
         Err(e) => loaded.status(e).map(ExtOutcome::Needs),
     }
 }
@@ -321,10 +335,11 @@ pub fn ext_decrypt(
             }
             .to_string(),
         })),
-        Ok(None) => loaded
+        // A content failure is "this key does not open it" (N1), unless a
+        // request is pending or the key reported a real error.
+        Ok(None) | Err(_) => loaded
             .status(SmimeError::WrongPrivateKey)
             .map(ExtOutcome::Needs),
-        Err(e) => loaded.status(e).map(ExtOutcome::Needs),
     }
 }
 

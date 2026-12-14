@@ -66,7 +66,7 @@ const DATA: &[u8] = b"abi 3 data";
 
 #[test]
 fn abi_is_22_and_every_symbol_is_linked() {
-    assert_eq!(scomm_smime_abi_version(), 22);
+    assert_eq!(scomm_smime_abi_version(), 23);
     assert_ne!(link_anchor(), 0);
 }
 
@@ -813,4 +813,61 @@ fn extkey_first_pass_asks_for_the_signature() {
         )
     };
     assert_ne!(code, 0);
+}
+
+/// ABI 23: the new entry points refuse bad input before any work, and the
+/// PKCS #11 calls answer unsupported off Linux.
+#[test]
+fn abi23_inputs_are_checked() {
+    let (mut out, mut len) = (ptr::null_mut(), 0usize);
+    let (mut out2, mut len2) = (ptr::null_mut(), 0usize);
+    let request = br#"{"store":"","cert":"abab","interactive":false}"#;
+    let data = b"hello";
+
+    // An unknown PIN mode.
+    let code = unsafe {
+        scomm_smime_pkcs11_sign_v2(
+            data.as_ptr(), data.len(), request.as_ptr(), request.len(),
+            ptr::null(), 0, 7, &mut out, &mut len, &mut out2, &mut len2,
+        )
+    };
+    assert_eq!(code, 1);
+    assert!(out.is_null() && out2.is_null());
+    // Mode 1 without PIN bytes.
+    let code = unsafe {
+        scomm_smime_pkcs11_decrypt_v2(
+            data.as_ptr(), data.len(), request.as_ptr(), request.len(),
+            ptr::null(), 0, 1, &mut out, &mut len, &mut out2, &mut len2,
+        )
+    };
+    assert_eq!(code, 1);
+
+    // Binary answers cut short, or naming an unknown operation.
+    let cert = b"not a certificate";
+    for answers in [&[3u8, 0, 0][..], &[9u8, 0, 0, 0, 1, 7, 0, 0, 0, 0][..]] {
+        let code = unsafe {
+            scomm_smime_extkey_decrypt_v2(
+                cert.as_ptr(), cert.len(), data.as_ptr(), data.len(),
+                answers.as_ptr(), answers.len(), &mut out, &mut len, &mut out2, &mut len2,
+            )
+        };
+        assert_eq!(code, 1, "{answers:?}");
+        assert!(out.is_null() && out2.is_null());
+    }
+
+    let (code, bytes) = take(|o, l| unsafe {
+        let e = b"nobody-abi23@example.invalid";
+        scomm_smime_os_public_certificates_v1(e.as_ptr(), e.len(), o, l)
+    });
+    if cfg!(windows) {
+        assert_eq!(code, 0);
+        assert_eq!(json(&bytes), serde_json::json!([]));
+    } else {
+        assert_eq!(code, 5);
+    }
+    let (code, _) = take(|o, l| unsafe {
+        let e = b"not an address";
+        scomm_smime_os_public_certificates_v1(e.as_ptr(), e.len(), o, l)
+    });
+    assert_eq!(code, if cfg!(windows) { 1 } else { 5 });
 }

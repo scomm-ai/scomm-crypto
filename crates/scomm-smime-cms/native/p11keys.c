@@ -12,7 +12,10 @@
  *   already logged in for this process, and the key does not ask for the
  *   PIN on every use (CKA_ALWAYS_AUTHENTICATE). Otherwise it fails with
  *   SW_AUTH_REQUIRED without calling C_Login (design L4).
- * - The PIN is copied into a buffer that is wiped right after use.
+ * - The token PIN is passed to C_Login and never copied. A key that asks
+ *   for the PIN on every use gets it with the one operation it is for, in
+ *   that operation's key object, wiped on use and on free; no PIN is kept
+ *   between operations (refactor-device-key-stores N2).
  *
  * Never: key export, reading a private key's value, creating or changing
  * token objects (the one session object ECDH derives is destroyed at once),
@@ -44,6 +47,8 @@ _Static_assert(offsetof(CK_FUNCTION_LIST, C_WaitForSlotEvent)
 #define P11_LOGIN_REQUIRED 0x2UL
 #define P11_PIN_PAD 0x4UL
 #define P11_AFTER_LOGIN 0x8UL
+/* The key asks for the PIN on every use (CKA_ALWAYS_AUTHENTICATE). */
+#define P11_PIN_EACH_USE 0x10UL
 
 typedef struct {
     char name[512]; /* the dlopen name or path, or "nssdb:<dir>" */
@@ -67,6 +72,16 @@ typedef struct {
     CK_OBJECT_HANDLE key;
     int always_authenticate;
     int silent;
+    /*
+     * The PIN for this operation's context-specific login, when the key
+     * asks for it on every use (refactor-device-key-stores N2). Given with
+     * the operation, used once, wiped on use and when the key is freed. No
+     * PIN is ever kept between operations.
+     */
+    unsigned char ctx_pin[256];
+    size_t ctx_pin_len;
+    int ctx_pin_set;
+    int ctx_pin_pad;
 } P11_KEY;
 
 static pthread_mutex_t p11_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -75,11 +90,6 @@ static int p11_module_count;
 static P11_TOKEN p11_tokens[P11_MAX_TOKENS];
 static int p11_token_count;
 
-/* One PIN for the next use of an always-authenticate key (design L3). */
-static unsigned char p11_pending_pin[256];
-static size_t p11_pending_pin_len;
-static int p11_pending_pin_set;
-static unsigned char p11_pending_cert[32];
 
 #define P(k) ((P11_KEY *)(k)->native)
 
@@ -344,6 +354,18 @@ static CK_OBJECT_HANDLE p11_private_key(CK_FUNCTION_LIST *fl, CK_SESSION_HANDLE 
     return h;
 }
 
+/* Whether the private key with `id` asks for the PIN on every use; 0 when
+ * it cannot be read (hidden before login). */
+static int p11_always_authenticate(CK_FUNCTION_LIST *fl, CK_SESSION_HANDLE s,
+    const unsigned char *id, CK_ULONG idlen)
+{
+    CK_BBOOL always = CK_FALSE;
+    CK_ATTRIBUTE a = { CKA_ALWAYS_AUTHENTICATE, &always, sizeof(always) };
+    CK_OBJECT_HANDLE key = p11_private_key(fl, s, id, idlen);
+    return key != CK_INVALID_HANDLE && fl->C_GetAttributeValue(s, key, &a, 1) == CKR_OK
+        && always == CK_TRUE;
+}
+
 typedef int (*p11_cert_cb)(void *user, int module, CK_SLOT_ID slot, const CK_TOKEN_INFO *ti,
     const CK_SLOT_INFO *si, CK_SESSION_HANDLE s, const unsigned char *der, CK_ULONG derlen,
     const unsigned char *id, CK_ULONG idlen);
@@ -443,6 +465,8 @@ static int p11_list_one(void *user, int module, CK_SLOT_ID slot, const CK_TOKEN_
         flags |= P11_LOGIN_REQUIRED;
     if (ti->flags & CKF_PROTECTED_AUTHENTICATION_PATH)
         flags |= P11_PIN_PAD;
+    if (p11_always_authenticate(p11_fl(module), s, id, idlen))
+        flags |= P11_PIN_EACH_USE;
     p11_label(ti, label);
     l->cb(l->user, der, (size_t)derlen, label[0] != '\0' ? label : "Security token", 0, flags);
     return 1;
@@ -585,20 +609,12 @@ static void p11_find_free(P11_FIND *f)
 /* Login (design L3)                                                   */
 /* ------------------------------------------------------------------ */
 
-static void p11_clear_pending_locked(void)
-{
-    OPENSSL_cleanse(p11_pending_pin, sizeof(p11_pending_pin));
-    p11_pending_pin_len = 0;
-    p11_pending_pin_set = 0;
-    memset(p11_pending_cert, 0, sizeof(p11_pending_cert));
-}
-
 /*
  * Logs in to the token holding the certificate `sha256` with `pin`
- * (NULL: the reader's PIN pad). The PIN is used and wiped; for a key that
- * asks for the PIN on every use, one copy is kept, wiped, for its next
- * operation only. `token_flags` receives the token's flags after the
- * attempt (attempts left). Returns 1, or 0 with a status: SW_DENIED and
+ * (NULL: the reader's PIN pad). The PIN is used for C_Login only and is
+ * never copied: a key that asks for the PIN on every use gets it with each
+ * operation instead (N2). `token_flags` receives the token's flags after
+ * the attempt (attempts left). Returns 1, or 0 with a status: SW_DENIED and
  * the CKR code for a wrong or locked PIN.
  */
 int scomm_pk_login(const char *store, const unsigned char sha256[32], const unsigned char *pin,
@@ -607,14 +623,13 @@ int scomm_pk_login(const char *store, const unsigned char sha256[32], const unsi
     P11_FIND f;
     CK_FUNCTION_LIST *fl;
     P11_TOKEN *t;
-    CK_SESSION_HANDLE s = CK_INVALID_HANDLE, ks = CK_INVALID_HANDLE;
+    CK_SESSION_HANDLE s = CK_INVALID_HANDLE;
     CK_TOKEN_INFO after;
     CK_RV rv;
-    int ok = 0;
 
     if (token_flags != NULL)
         *token_flags = 0;
-    if (sha256 == NULL || pinlen > sizeof(p11_pending_pin))
+    if (sha256 == NULL || pinlen > 256)
         return sw_fail(SW_BAD_ARGUMENT, 0);
     if (!p11_find(store, sha256, &f))
         return 0;
@@ -641,27 +656,11 @@ int scomm_pk_login(const char *store, const unsigned char sha256[32], const unsi
         t->login_session = s;
         s = CK_INVALID_HANDLE;
     }
-    /* An always-authenticate key needs the PIN once more, at its next use. */
-    p11_clear_pending_locked();
-    if (fl->C_OpenSession(f.slot, CKF_SERIAL_SESSION, NULL, NULL, &ks) == CKR_OK) {
-        CK_OBJECT_HANDLE key = p11_private_key(fl, ks, f.id, f.idlen);
-        CK_BBOOL always = CK_FALSE;
-        CK_ATTRIBUTE a = { CKA_ALWAYS_AUTHENTICATE, &always, sizeof(always) };
-        if (key != CK_INVALID_HANDLE && fl->C_GetAttributeValue(ks, key, &a, 1) == CKR_OK
-            && always == CK_TRUE && pin != NULL) {
-            memcpy(p11_pending_pin, pin, pinlen);
-            p11_pending_pin_len = pinlen;
-            p11_pending_pin_set = 1;
-            memcpy(p11_pending_cert, sha256, 32);
-        }
-        fl->C_CloseSession(ks);
-    }
     pthread_mutex_unlock(&p11_lock);
     if (s != CK_INVALID_HANDLE)
         fl->C_CloseSession(s);
-    ok = 1;
     p11_find_free(&f);
-    return ok;
+    return 1;
 }
 
 /* Logs out of the token holding `sha256` ("Lock card"). Returns 1, or 0. */
@@ -681,7 +680,6 @@ int scomm_pk_logout(const char *store, const unsigned char sha256[32])
         p11_fl(f.module)->C_CloseSession(t->login_session);
         t->login_session = CK_INVALID_HANDLE;
     }
-    p11_clear_pending_locked();
     pthread_mutex_unlock(&p11_lock);
     p11_find_free(&f);
     return 1;
@@ -698,7 +696,7 @@ void sw_backend_key_free(void *native)
         return;
     if (pk->session != CK_INVALID_HANDLE)
         p11_fl(pk->module)->C_CloseSession(pk->session);
-    OPENSSL_free(pk);
+    OPENSSL_clear_free(pk, sizeof(*pk));
 }
 
 /*
@@ -706,9 +704,12 @@ void sw_backend_key_free(void *native)
  * a session open for one operation. A token that needs a login this
  * process has not done fails with SW_AUTH_REQUIRED, silent or not: the
  * app asks for the PIN and calls scomm_pk_login. Silent calls also refuse
- * keys that ask for the PIN on every use (design L4).
+ * keys that ask for the PIN on every use (design L4). `pin` (or `pin_pad`)
+ * is that operation's PIN for such a key: copied into the key, used once,
+ * wiped (N2).
  */
-SW_KEY *scomm_pk_open_key(const char *store, const unsigned char sha256[32], int silent)
+SW_KEY *scomm_pk_open_key_ctx(const char *store, const unsigned char sha256[32], int silent,
+    const unsigned char *pin, size_t pinlen, int pin_pad)
 {
     P11_FIND f;
     CK_FUNCTION_LIST *fl;
@@ -716,9 +717,8 @@ SW_KEY *scomm_pk_open_key(const char *store, const unsigned char sha256[32], int
     SW_KEY *k = NULL;
     CK_BBOOL always = CK_FALSE;
     CK_ATTRIBUTE a = { CKA_ALWAYS_AUTHENTICATE, &always, sizeof(always) };
-    int pending;
 
-    if (sha256 == NULL) {
+    if (sha256 == NULL || pinlen > sizeof(((P11_KEY *)0)->ctx_pin) || (pin == NULL && pinlen != 0)) {
         sw_fail(SW_BAD_ARGUMENT, 0);
         return NULL;
     }
@@ -761,11 +761,18 @@ SW_KEY *scomm_pk_open_key(const char *store, const unsigned char sha256[32], int
     }
     if (fl->C_GetAttributeValue(pk->session, pk->key, &a, 1) == CKR_OK && always == CK_TRUE)
         pk->always_authenticate = 1;
-    pthread_mutex_lock(&p11_lock);
-    pending = p11_pending_pin_set && memcmp(p11_pending_cert, sha256, 32) == 0;
-    pthread_mutex_unlock(&p11_lock);
     p11_find_free(&f);
-    if (pk->always_authenticate && (silent || !pending)) {
+    if (pin != NULL) {
+        memcpy(pk->ctx_pin, pin, pinlen);
+        pk->ctx_pin_len = pinlen;
+        pk->ctx_pin_set = 1;
+    } else if (pin_pad) {
+        pk->ctx_pin_pad = 1;
+        pk->ctx_pin_set = 1;
+    }
+    /* A key that asks for the PIN on every use needs one with this very
+     * operation; a silent call never gets to ask (design L4). */
+    if (pk->always_authenticate && (silent || !pk->ctx_pin_set)) {
         sw_backend_key_free(pk);
         scomm_sw_key_release(k);
         sw_fail(SW_AUTH_REQUIRED, 0);
@@ -778,21 +785,28 @@ SW_KEY *scomm_pk_open_key(const char *store, const unsigned char sha256[32], int
     return k;
 }
 
-/* After an operation's Init: the one-time PIN of an always-authenticate key. */
+/* Without a per-operation PIN (ABI 21 callers). */
+SW_KEY *scomm_pk_open_key(const char *store, const unsigned char sha256[32], int silent)
+{
+    return scomm_pk_open_key_ctx(store, sha256, silent, NULL, 0, 0);
+}
+
+/* After an operation's Init: the one-time PIN of an always-authenticate
+ * key, given with this operation and wiped once used (N2). */
 static int p11_context_login(P11_KEY *pk)
 {
     CK_RV rv;
     if (!pk->always_authenticate)
         return 1;
-    pthread_mutex_lock(&p11_lock);
-    if (!p11_pending_pin_set) {
-        pthread_mutex_unlock(&p11_lock);
+    if (!pk->ctx_pin_set)
         return sw_fail(SW_AUTH_REQUIRED, 0);
-    }
     rv = p11_fl(pk->module)->C_Login(pk->session, CKU_CONTEXT_SPECIFIC,
-        (CK_UTF8CHAR *)p11_pending_pin, (CK_ULONG)p11_pending_pin_len);
-    p11_clear_pending_locked();
-    pthread_mutex_unlock(&p11_lock);
+        pk->ctx_pin_pad ? NULL : (CK_UTF8CHAR *)pk->ctx_pin,
+        pk->ctx_pin_pad ? 0 : (CK_ULONG)pk->ctx_pin_len);
+    OPENSSL_cleanse(pk->ctx_pin, sizeof(pk->ctx_pin));
+    pk->ctx_pin_len = 0;
+    pk->ctx_pin_set = 0;
+    pk->ctx_pin_pad = 0;
     return rv == CKR_OK ? 1 : p11_fail(rv);
 }
 

@@ -8,6 +8,9 @@
  */
 #include "oskeys.h"
 
+#include <stdint.h>
+#include <openssl/rand.h>
+
 #ifdef SCOMM_OSKEYS
 
 #ifdef _WIN32
@@ -51,6 +54,153 @@ int scomm_sw_last_status(long *hresult)
     if (hresult != NULL)
         *hresult = sw_hresult;
     return sw_status;
+}
+
+/* ------------------------------------------------------------------ */
+/* Implicit rejection (refactor-device-key-stores N1)                  */
+/* ------------------------------------------------------------------ */
+
+/*
+ * RSA PKCS #1 v1.5 decryption with a key the OS holds. When the OS reports
+ * a data error (bad padding, wrong length), the provider returns a
+ * synthetic plaintext instead of failing, as OpenSSL's own RSA code does
+ * (draft-irtf-cfrg-rsa-guidance, "implicit rejection"), so callers see the
+ * same behavior for a bad ciphertext and for a valid one under the wrong
+ * key. The construction is OpenSSL's (rsa_pk1.c, rsa_ossl.c) with one
+ * difference: the key derivation key comes from a random per-process
+ * secret and the modulus, because the OS never reveals the private
+ * exponent OpenSSL hashes. Never store that secret: it would be one more
+ * long-lived key to protect.
+ *
+ * Errors that are not data errors (authorization needed, cancelled, access
+ * denied, key or token gone, unsupported, an external key's pending
+ * request) are kept and reported: they say nothing about the ciphertext.
+ */
+static unsigned char sw_ir_secret[32];
+
+#define SW_IR_TRIES 128
+
+/* HMAC-SHA256(key, a || b || c), 32 bytes into out. 1 on success. */
+static int sw_hmac3(const unsigned char *key, size_t keylen, const unsigned char *a, size_t alen,
+    const unsigned char *b, size_t blen, const unsigned char *c, size_t clen, unsigned char *out)
+{
+    EVP_MAC *mac = EVP_MAC_fetch(NULL, "HMAC", "provider=default");
+    EVP_MAC_CTX *ctx = mac != NULL ? EVP_MAC_CTX_new(mac) : NULL;
+    OSSL_PARAM params[2];
+    size_t outlen = 0;
+    int ok;
+
+    params[0] = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST, (char *)"SHA256", 0);
+    params[1] = OSSL_PARAM_construct_end();
+    ok = ctx != NULL && EVP_MAC_init(ctx, key, keylen, params)
+        && (alen == 0 || EVP_MAC_update(ctx, a, alen))
+        && (blen == 0 || EVP_MAC_update(ctx, b, blen))
+        && (clen == 0 || EVP_MAC_update(ctx, c, clen))
+        && EVP_MAC_final(ctx, out, &outlen, 32) && outlen == 32;
+    EVP_MAC_CTX_free(ctx);
+    EVP_MAC_free(mac);
+    return ok;
+}
+
+/* OpenSSL's ossl_rsa_prf: tlen bytes of HMAC(kdk, iter || label || bits). */
+static int sw_ir_prf(const unsigned char kdk[32], const char *label, unsigned char *to, size_t tlen)
+{
+    unsigned char block[32], be_iter[2], be_bits[2];
+    size_t pos, n;
+    unsigned int bits = (unsigned int)(tlen * 8);
+    uint16_t iter = 0;
+
+    if (tlen * 8 > 0xffff)
+        return 0;
+    be_bits[0] = (unsigned char)(bits >> 8);
+    be_bits[1] = (unsigned char)bits;
+    for (pos = 0; pos < tlen; pos += 32, iter++) {
+        be_iter[0] = (unsigned char)(iter >> 8);
+        be_iter[1] = (unsigned char)iter;
+        if (!sw_hmac3(kdk, 32, be_iter, 2, (const unsigned char *)label, strlen(label), be_bits, 2,
+                block))
+            return 0;
+        n = tlen - pos < 32 ? tlen - pos : 32;
+        memcpy(to + pos, block, n);
+    }
+    OPENSSL_cleanse(block, sizeof(block));
+    return 1;
+}
+
+/* Errors that must reach the caller as they are; anything else from a
+ * PKCS #1 v1.5 decryption is a data error. */
+static int sw_ir_keeps(int status)
+{
+    switch (status) {
+    case SW_AUTH_REQUIRED:
+    case SW_CANCELLED:
+    case SW_DENIED:
+    case SW_UNAVAILABLE:
+    case SW_NO_PRIVATE_KEY:
+    case SW_CERT_NOT_FOUND:
+    case SW_STORE_UNAVAILABLE:
+    case SW_UNSUPPORTED:
+    case SW_NEEDS_EXTERNAL:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/*
+ * The synthetic plaintext for ciphertext `in` under key `k`: deterministic
+ * for this process, key and ciphertext. Writes at most outsize bytes.
+ * Returns 1, or 0 when it cannot be built (then the caller fails as
+ * before).
+ */
+static int sw_implicit_rejection(const SW_KEY *k, const unsigned char *in, size_t inlen,
+    unsigned char *out, size_t *outlen, size_t outsize)
+{
+    size_t num = (size_t)(k->bits + 7) / 8, i;
+    unsigned char *n_bytes = NULL, *padded = NULL, *synthetic = NULL;
+    unsigned char key_secret[32], kdk[32];
+    unsigned char lengths[SW_IR_TRIES * 2];
+    uint16_t mask, max_sep, cand;
+    size_t synth_len = 0;
+    int ok = 0;
+
+    if (k->n == NULL || num < 11 + 2 || inlen > num)
+        return 0;
+    if ((n_bytes = OPENSSL_malloc(num)) == NULL || BN_bn2binpad(k->n, n_bytes, (int)num) < 0
+        || (padded = OPENSSL_zalloc(num)) == NULL || (synthetic = OPENSSL_malloc(num)) == NULL)
+        goto done;
+    memcpy(padded + (num - inlen), in, inlen);
+    /* key_secret stands in for OpenSSL's SHA-256 of d. */
+    if (!sw_hmac3(sw_ir_secret, sizeof(sw_ir_secret), (const unsigned char *)"scomm-ir", 8,
+            n_bytes, num, NULL, 0, key_secret)
+        || !sw_hmac3(key_secret, 32, padded, num, NULL, 0, NULL, 0, kdk)
+        || !sw_ir_prf(kdk, "message", synthetic, num)
+        || !sw_ir_prf(kdk, "length", lengths, sizeof(lengths)))
+        goto done;
+    max_sep = mask = (uint16_t)(num - 2 - 8);
+    mask |= mask >> 1;
+    mask |= mask >> 2;
+    mask |= mask >> 4;
+    mask |= mask >> 8;
+    for (i = 0; i < sizeof(lengths); i += 2) {
+        cand = (uint16_t)(((lengths[i] << 8) | lengths[i + 1]) & mask);
+        /* Branch-free in OpenSSL; here the inputs are not secret-dependent
+         * on the key (the OS already failed), only on the process secret. */
+        if (cand < max_sep)
+            synth_len = cand;
+    }
+    if (synth_len > outsize)
+        synth_len = outsize;
+    memcpy(out, synthetic + (num - synth_len), synth_len);
+    *outlen = synth_len;
+    ok = 1;
+done:
+    OPENSSL_cleanse(key_secret, sizeof(key_secret));
+    OPENSSL_cleanse(kdk, sizeof(kdk));
+    OPENSSL_free(n_bytes);
+    OPENSSL_clear_free(padded, num);
+    OPENSSL_clear_free(synthetic, num);
+    return ok;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1042,6 +1192,7 @@ static int asym_decrypt(void *vc, unsigned char *out, size_t *outlen, size_t out
 {
     SW_ASYM *c = vc;
     size_t max;
+    int ok;
     if (c == NULL || c->key == NULL)
         return 0;
     max = (size_t)(c->key->bits + 7) / 8;
@@ -1052,11 +1203,18 @@ static int asym_decrypt(void *vc, unsigned char *out, size_t *outlen, size_t out
     if (c->pad == SW_PAD_OAEP && c->mgf1_md != 0 && c->mgf1_md != c->oaep_md)
         return sw_fail(SW_UNSUPPORTED, 0); /* CNG uses one digest for both */
     *outlen = outsize;
-    if (c->key->external)
-        return sw_ext_rsa_decrypt(c->key, c->pad, c->oaep_md, c->label, c->labellen, in, inlen,
-            out, outlen);
-    return sw_backend_rsa_decrypt(c->key, c->pad, c->oaep_md, c->label, c->labellen, in, inlen, out,
-        outlen);
+    ok = c->key->external
+        ? sw_ext_rsa_decrypt(c->key, c->pad, c->oaep_md, c->label, c->labellen, in, inlen, out,
+              outlen)
+        : sw_backend_rsa_decrypt(c->key, c->pad, c->oaep_md, c->label, c->labellen, in, inlen,
+              out, outlen);
+    if (ok || c->pad != SW_PAD_PKCS1 || sw_ir_keeps(sw_current_status()))
+        return ok;
+    /* A data error under PKCS #1 v1.5: implicit rejection (N1). */
+    if (!sw_implicit_rejection(c->key, in, inlen, out, outlen, outsize))
+        return 0;
+    scomm_sw_clear_status();
+    return 1;
 }
 
 static const OSSL_DISPATCH sw_asym_cipher[] = {
@@ -1374,7 +1532,9 @@ static void sw_prov_load(void)
      * the provider is loaded, so a fetch on another thread never sees it
      * without the preference.
      */
-    if (EVP_set_default_properties(NULL, "?provider=default")
+    /* The implicit-rejection secret (N1): fresh for every process. */
+    if (RAND_priv_bytes(sw_ir_secret, sizeof(sw_ir_secret)) == 1
+        && EVP_set_default_properties(NULL, "?provider=default")
         && OSSL_PROVIDER_try_load(NULL, "default", 1) != NULL
         && OSSL_PROVIDER_add_builtin(NULL, SW_PROVIDER_NAME, sw_provider_init)
         && OSSL_PROVIDER_try_load(NULL, SW_PROVIDER_NAME, 1) != NULL)

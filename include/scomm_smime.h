@@ -336,6 +336,39 @@ int32_t scomm_smime_extkey_decrypt_v1(const uint8_t *cert, size_t cert_len,
 int32_t scomm_smime_extkey_describe_v1(const uint8_t *cert, size_t cert_len,
     const uint8_t *storage, size_t storage_len, uint8_t **json_out, size_t *json_len);
 
+/* ABI 23 (refactor-device-key-stores). PKCS #11 sign and decrypt with the
+ * PIN for this one operation, for a key that asks for it on every use:
+ * pin_mode 0 none, 1 the `pin` bytes, 2 the reader's PIN pad. The engine
+ * never keeps a PIN; with a PIN, decrypt takes exactly one candidate. */
+int32_t scomm_smime_pkcs11_sign_v2(const uint8_t *data, size_t data_len,
+    const uint8_t *request, size_t request_len, const uint8_t *pin, size_t pin_len,
+    int32_t pin_mode, uint8_t **out, size_t *out_len, uint8_t **micalg_out, size_t *micalg_len);
+
+int32_t scomm_smime_pkcs11_decrypt_v2(const uint8_t *message, size_t message_len,
+    const uint8_t *request, size_t request_len, const uint8_t *pin, size_t pin_len,
+    int32_t pin_mode, uint8_t **plaintext_out, size_t *plaintext_len, uint8_t **details_out,
+    size_t *details_len);
+
+/* External keys with binary answers: records of op (1 byte, 1 sign-rsa-pkcs1,
+ * 2 sign-ecdsa, 3 decrypt-rsa-pkcs1, 4 decrypt-rsa-oaep-sha256, 5 ecdh),
+ * input length (u32 big-endian), input, output length (u32 big-endian),
+ * output. An empty output answers a decrypt-rsa-pkcs1 the key refused as bad
+ * padding. Decrypt writes the plaintext to its own buffer, never to JSON.
+ * Every buffer is wiped by scomm_smime_buffer_free. */
+int32_t scomm_smime_extkey_sign_v2(const uint8_t *cert, size_t cert_len, const uint8_t *data,
+    size_t data_len, int64_t signing_time, const uint8_t *answers, size_t answers_len,
+    uint8_t **json_out, size_t *json_len);
+
+int32_t scomm_smime_extkey_decrypt_v2(const uint8_t *cert, size_t cert_len,
+    const uint8_t *message, size_t message_len, const uint8_t *answers, size_t answers_len,
+    uint8_t **plaintext_out, size_t *plaintext_len, uint8_t **json_out, size_t *json_len);
+
+/* Recipient certificates for `email` from the OS stores (Windows: CurrentUser
+ * AddressBook and My), a JSON array of descriptors. Being in a store makes
+ * none trusted: check each. 5 on platforms not validated yet. */
+int32_t scomm_smime_os_public_certificates_v1(const uint8_t *email, size_t email_len,
+    uint8_t **json_out, size_t *json_len);
+
 #ifdef __cplusplus
 }
 #endif

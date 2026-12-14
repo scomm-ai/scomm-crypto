@@ -75,6 +75,10 @@ static int ext_answer(SW_KEY *k, int op, const unsigned char *in, size_t inlen,
         EXT_ITEM *a = &x->answers[i];
         if (a->op != op || a->inlen != inlen || memcmp(a->in, in, inlen) != 0)
             continue;
+        /* An empty RSA PKCS #1 v1.5 answer: the key reported bad padding.
+         * A data error, so the core answers with implicit rejection (N1). */
+        if (a->outlen == 0)
+            return sw_fail(SW_FAILED, 0);
         if (a->outlen > *outlen)
             return sw_fail(SW_FAILED, 0);
         memcpy(out, a->out, a->outlen);
@@ -180,13 +184,15 @@ int scomm_ext_key_answer(SW_KEY *k, int op, const unsigned char *in, size_t inle
     EXT_KEY *x;
     EXT_ITEM *a;
     if (k == NULL || !k->external || (x = X(k)) == NULL || x->nanswers == EXT_MAX
-        || op < SCOMM_EXT_SIGN_RSA_PKCS1 || op > SCOMM_EXT_ECDH || in == NULL || out == NULL
-        || inlen == 0 || outlen == 0)
+        || op < SCOMM_EXT_SIGN_RSA_PKCS1 || op > SCOMM_EXT_ECDH || in == NULL || inlen == 0)
+        return 0;
+    /* Only an RSA PKCS #1 v1.5 decryption may answer "bad padding" (empty). */
+    if ((out == NULL || outlen == 0) && op != SCOMM_EXT_DECRYPT_RSA_PKCS1)
         return 0;
     a = &x->answers[x->nanswers];
     a->in = OPENSSL_memdup(in, inlen);
-    a->out = OPENSSL_memdup(out, outlen);
-    if (a->in == NULL || a->out == NULL) {
+    a->out = outlen != 0 ? OPENSSL_memdup(out, outlen) : NULL;
+    if (a->in == NULL || (outlen != 0 && a->out == NULL)) {
         ext_item_free(a);
         return 0;
     }

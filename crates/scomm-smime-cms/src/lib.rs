@@ -17,6 +17,17 @@ mod revocation;
 mod signed;
 mod trust;
 pub mod extkey;
+
+/// Overwrites `buf` with zeros in a way the compiler keeps (OPENSSL_cleanse),
+/// for plaintext, key material and PINs that leave a call.
+pub fn wipe(buf: &mut [u8]) {
+    extern "C" {
+        fn OPENSSL_cleanse(ptr: *mut std::ffi::c_void, len: usize);
+    }
+    if !buf.is_empty() {
+        unsafe { OPENSSL_cleanse(buf.as_mut_ptr().cast(), buf.len()) };
+    }
+}
 pub mod winstore;
 
 pub use attached::split_attached;

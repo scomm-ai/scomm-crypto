@@ -64,4 +64,12 @@ pub use types::*;
 /// 22: external keys, answered in passes by the app (Android KeyChain):
 ///     `scomm_smime_extkey_sign_v1`, `_decrypt_v1`, `_describe_v1` (secMail0 openspec
 ///     `add-android-keychain-keys`).
-pub const ABI_VERSION: u32 = 22;
+/// 23: device-key hardening (secMail10 openspec `refactor-device-key-stores`):
+///     `scomm_smime_pkcs11_sign_v2`, `_decrypt_v2` take the PIN for one
+///     operation and the engine no longer keeps a PIN after login;
+///     `scomm_smime_extkey_sign_v2`, `_decrypt_v2` take binary answers and
+///     return the plaintext in its own buffer; RSA PKCS #1 v1.5 decryption
+///     with device keys uses implicit rejection; signatures made with device
+///     keys are verified before they are returned; buffers are wiped when
+///     freed; test-only store names need the `test-stores` feature.
+pub const ABI_VERSION: u32 = 23;

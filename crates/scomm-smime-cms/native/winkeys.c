@@ -146,6 +146,28 @@ int scomm_sw_list(const wchar_t *name, sw_list_cb cb, void *user)
     return 1;
 }
 
+/*
+ * Calls cb for every certificate in CurrentUser\<name>, with or without a
+ * key (recipient certificates: AddressBook, My). Reads certificates only.
+ * Being in a store says nothing about trust: the caller checks each one
+ * (refactor-device-key-stores R8).
+ */
+int scomm_sw_list_public(const wchar_t *name, sw_list_cb cb, void *user)
+{
+    HCERTSTORE store;
+    PCCERT_CONTEXT ctx = NULL;
+
+    if (name == NULL || cb == NULL)
+        return sw_fail(SW_BAD_ARGUMENT, 0);
+    store = sw_open_store(name);
+    if (store == NULL)
+        return sw_fail(SW_STORE_UNAVAILABLE, (long)GetLastError());
+    while ((ctx = CertEnumCertificatesInStore(store, ctx)) != NULL)
+        cb(user, ctx->pbCertEncoded, ctx->cbCertEncoded, "", 0, 0);
+    CertCloseStore(store, 0);
+    return 1;
+}
+
 /* A visible top-level window of this process, to own PIN dialogs. */
 static BOOL CALLBACK sw_find_window_cb(HWND hwnd, LPARAM lp)
 {

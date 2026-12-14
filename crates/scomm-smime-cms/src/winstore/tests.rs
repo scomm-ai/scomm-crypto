@@ -678,6 +678,77 @@ fn legacy_csp_rsa_signs_and_decrypts() {
     sign_and_decrypt(Ksp::LegacyCsp, rsa_key(), true, "CspRsa");
 }
 
+#[cfg(windows)]
+#[test]
+fn cng_p521_signs_and_decrypts() {
+    sign_and_decrypt(Ksp::Cng, ec_key(Nid::SECP521R1), false, "CngP521");
+}
+
+/// RSA PKCS #1 v1.5 with a store key: a ciphertext with bad padding gives a
+/// synthetic plaintext, the same one every time, and a good one the real
+/// plaintext (N1). Checked through the provider, below CMS, for both key
+/// kinds Windows has.
+#[cfg(windows)]
+#[test]
+fn rsa_pkcs1_uses_implicit_rejection() {
+    use openssl::pkey_ctx::PkeyCtx;
+    use openssl::rsa::Padding;
+    for (ksp, tag) in [(Ksp::Cng, "IrCng"), (Ksp::LegacyCsp, "IrCsp")] {
+        let store = TestStore::new(tag);
+        let key = rsa_key();
+        let cert = cert_for(&key, &format!("{tag}@example.com"), true);
+        store.add(&key, &cert, ksp);
+        let sha = store.key(&cert);
+        let k = StoreKey {
+            store: &store.name,
+            cert_sha256: &sha,
+        };
+        let (pkey, _) = open(&k, true, None).expect("open");
+        let decrypt = |ct: &[u8]| {
+            let mut ctx = PkeyCtx::new(&pkey).unwrap();
+            ctx.decrypt_init().unwrap();
+            ctx.set_rsa_padding(Padding::PKCS1).unwrap();
+            let mut out = Vec::new();
+            ctx.decrypt_to_vec(ct, &mut out).map(|_| out)
+        };
+
+        let rsa = key.rsa().unwrap();
+        let mut good = vec![0u8; rsa.size() as usize];
+        let n = rsa.public_encrypt(b"content key", &mut good, Padding::PKCS1).unwrap();
+        good.truncate(n);
+        assert_eq!(decrypt(&good).expect("good"), b"content key");
+
+        // Raw RSA of a block without PKCS #1 padding.
+        let mut block = vec![0x5au8; rsa.size() as usize];
+        block[0] = 0;
+        let mut bad = vec![0u8; rsa.size() as usize];
+        rsa.public_encrypt(&block, &mut bad, Padding::NONE).unwrap();
+        let first = decrypt(&bad).expect("implicit rejection, not an error");
+        assert_eq!(decrypt(&bad).unwrap(), first, "deterministic");
+        assert!(first.len() <= rsa.size() as usize - 11);
+        let mut other = bad.clone();
+        other[10] ^= 1;
+        assert_ne!(decrypt(&other).unwrap_or_default(), first);
+    }
+}
+
+/// A message for another key: the store key does not open it, and the
+/// error is the ordinary one, never an authorization or provider error.
+#[cfg(windows)]
+#[test]
+fn message_for_another_key_is_wrong_key() {
+    let store = TestStore::new("WrongKey");
+    let key = rsa_key();
+    let cert = cert_for(&key, "wrongkey@example.com", true);
+    store.add(&key, &cert, Ksp::Cng);
+    let sha = store.key(&cert);
+    let other = rsa_key();
+    let other_cert = cert_for(&other, "wrongkey@example.com", true);
+    let message = envelope_to(&other_cert);
+    let r = store_decrypt(&message, &store.name, &[sha], false);
+    assert!(matches!(r, Err(SmimeError::WrongPrivateKey)), "{:?}", r.err());
+}
+
 /// The engine's own RSA envelope (RSAES-OAEP-SHA256) opens with a CNG key.
 #[cfg(windows)]
 #[test]
@@ -1773,4 +1844,77 @@ fn no_pkcs11_writes_or_key_reads() {
     // The NSS database is opened read-only, and never in the Flatpak.
     assert!(c.contains("flags=readOnly"));
     assert!(c.contains("FLATPAK_ID"));
+}
+
+/// N6: only 64 ASCII hex digits name a certificate; multi-byte text of the
+/// right byte length is refused instead of panicking.
+#[test]
+fn certificate_hash_must_be_ascii_hex() {
+    let good = "ab".repeat(32);
+    assert_eq!(sha256_bytes(&good).unwrap(), [0xab; 32]);
+    assert_eq!(sha256_bytes(&good.to_uppercase()).unwrap(), [0xab; 32]);
+    for bad in [
+        "é".repeat(32),           // 64 bytes, not hex
+        format!("{}g", "a".repeat(63)),
+        "a".repeat(62),
+        String::new(),
+    ] {
+        assert!(
+            matches!(sha256_bytes(&bad), Err(SmimeError::InvalidArgument(_))),
+            "{bad:?}"
+        );
+    }
+}
+
+/// N7: a NUL byte never turns a store name into the default store.
+#[test]
+fn store_name_with_nul_is_refused() {
+    assert!(matches!(
+        check_store_name("My\0"),
+        Err(SmimeError::InvalidArgument(_))
+    ));
+    assert!(check_store_name("").is_ok());
+}
+
+/// N5: without the `test-stores` feature the test-only names are refused
+/// on the platforms that have them; Windows store names stay usable.
+#[test]
+fn test_store_names_need_the_test_feature() {
+    let names = ["module:/tmp/evil.so", "nssdb:/tmp/db", "group:x", "/tmp/a.keychain"];
+    for n in names {
+        let r = check_store_name(n);
+        if cfg!(any(target_vendor = "apple", target_os = "linux"))
+            && !cfg!(target_os = "android")
+            && !cfg!(feature = "test-stores")
+        {
+            assert!(matches!(r, Err(SmimeError::InvalidArgument(_))), "{n}");
+        } else {
+            assert!(r.is_ok(), "{n}");
+        }
+    }
+}
+
+/// Recipient certificates come from the store without a key; only ones
+/// naming the address and able to receive encrypted mail are given (R8).
+#[cfg(windows)]
+#[test]
+fn public_certificates_need_no_key() {
+    let store = TestStore::new("Public");
+    let key = rsa_key();
+    let email = format!("public-{}@example.com", std::process::id());
+    let cert = cert_for(&key, &email, true);
+    store.add_cert_only(&cert);
+    let found: Value = serde_json::from_str(&public_in(&[&store.name], &email).unwrap()).unwrap();
+    let found = found.as_array().unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["storage"], store.name.as_str());
+    assert!(found[0].get("interaction").is_none());
+    // Another address in the same store: nothing.
+    let none: Value =
+        serde_json::from_str(&public_in(&[&store.name], "other@example.com").unwrap()).unwrap();
+    assert!(none.as_array().unwrap().is_empty());
+    let r: Value = serde_json::from_str(&store_public("nobody-here@example.invalid").unwrap()).unwrap();
+    assert!(r.as_array().unwrap().is_empty());
+    assert!(store_public("not an address").is_err());
+    assert!(store_public("a@b\0").is_err());
 }

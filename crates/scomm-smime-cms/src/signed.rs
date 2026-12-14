@@ -991,3 +991,26 @@ fn preferred_encryption_cert(cms: &CmsContentInfo, certs: &Stack<X509>) -> Optio
 
 #[cfg(test)]
 mod tests;
+
+/// Checks a SignedData the engine built with a key it cannot read (an OS
+/// store or an external key) before it leaves the engine
+/// (refactor-device-key-stores N3): the signature must verify over `data`
+/// and its signer must be `cert`. A key that does not belong to the
+/// certificate, or a wrong external answer, fails here instead of sending
+/// mail with a broken signature. Chain and revocation are not judged.
+pub(crate) fn check_own_signature(data: &[u8], der: &[u8], cert: &X509) -> Result<()> {
+    let verdict = verify(data, der, std::slice::from_ref(cert), None)?;
+    let key = cert
+        .public_key()
+        .map_err(|_| ossl_failed(SmimeError::InvalidKey("certificate".into())))?;
+    let expected = spki_fingerprint(&key)?;
+    if verdict.validity == SignatureValidity::CryptographicallyValid
+        && verdict.signer_fingerprint.as_deref() == Some(expected.as_str())
+    {
+        Ok(())
+    } else {
+        Err(SmimeError::Internal(
+            "the key did not produce a valid signature for its certificate".into(),
+        ))
+    }
+}

@@ -307,21 +307,60 @@ extern "C" {
 }
 
 #[cfg_attr(not(oskeys), allow(dead_code))]
-/// Decodes a 64-digit hex SHA-256.
+/// Decodes a 64-digit hex SHA-256. Anything but 64 ASCII hex digits is an
+/// invalid argument (refactor-device-key-stores N6: slicing a string with
+/// multi-byte characters by byte index would panic).
 fn sha256_bytes(hex_str: &str) -> Result<[u8; 32]> {
-    let s = hex_str.trim();
-    if s.len() != 64 {
-        return Err(SmimeError::InvalidArgument("certificate hash".into()));
+    let bad = || SmimeError::InvalidArgument("certificate hash".into());
+    let s = hex_str.trim().as_bytes();
+    if s.len() != 64 || !s.iter().all(u8::is_ascii_hexdigit) {
+        return Err(bad());
     }
+    let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8).ok_or_else(bad);
     let mut out = [0u8; 32];
     for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16)
-            .map_err(|_| SmimeError::InvalidArgument("certificate hash".into()))?;
+        *b = digit(s[2 * i])? << 4 | digit(s[2 * i + 1])?;
     }
     Ok(out)
 }
 
+/// Checks a store name before it reaches the native backends, which are
+/// reachable only through this module (their C symbols are not exported).
+///
+/// - A name with a NUL byte names no store: refuse it rather than let the
+///   native side read it as the empty (default) store (N7).
+/// - On macOS, iOS and Linux production uses the empty name only. Keychain
+///   file paths, `group:<access group>`, `module:<library>` and
+///   `nssdb:<dir>` exist for tests and are accepted only in builds with the
+///   `test-stores` feature (N5): `module:` would load any library. Windows
+///   store names stay open: the store is opened read-only and must exist.
+#[cfg_attr(not(oskeys), allow(dead_code))]
+fn check_store_name(store: &str) -> Result<()> {
+    if store.contains('\0') {
+        return Err(SmimeError::InvalidArgument("store name".into()));
+    }
+    let named_store_needs_tests = cfg!(any(target_vendor = "apple", target_os = "linux"))
+        && !cfg!(target_os = "android");
+    if named_store_needs_tests && !store.is_empty() && !cfg!(feature = "test-stores") {
+        return Err(SmimeError::InvalidArgument(
+            "store name (test builds only)".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// What a store operation needs from the app.
+/// The PIN for one operation of a PKCS #11 key that asks for it on every
+/// use (CKA_ALWAYS_AUTHENTICATE). It is used for that operation only and
+/// never kept (refactor-device-key-stores N2). Other stores prompt through
+/// the OS and take no PIN.
+#[derive(Clone, Copy)]
+pub enum OpPin<'a> {
+    Entered(&'a [u8]),
+    /// The reader's PIN pad.
+    PinPad,
+}
+
 pub struct StoreKey<'a> {
     /// CurrentUser store name on Windows, normally `My`; empty on macOS.
     pub store: &'a str,
@@ -358,6 +397,7 @@ mod native {
     #[cfg(windows)]
     extern "C" {
         fn scomm_sw_list(name: *const u16, cb: ListCb, user: *mut c_void) -> c_int;
+        fn scomm_sw_list_public(name: *const u16, cb: ListCb, user: *mut c_void) -> c_int;
         fn scomm_sw_open_key(name: *const u16, sha256: *const u8, silent: c_int) -> *mut SwKey;
         fn scomm_sw_store_changed(name: *const u16) -> c_int;
     }
@@ -377,7 +417,14 @@ mod native {
     #[cfg(target_os = "linux")]
     extern "C" {
         fn scomm_pk_list(store: *const c_char, cb: ListCb, user: *mut c_void) -> c_int;
-        fn scomm_pk_open_key(store: *const c_char, sha256: *const u8, silent: c_int) -> *mut SwKey;
+        fn scomm_pk_open_key_ctx(
+            store: *const c_char,
+            sha256: *const u8,
+            silent: c_int,
+            pin: *const u8,
+            pin_len: usize,
+            pin_pad: c_int,
+        ) -> *mut SwKey;
         fn scomm_pk_store_changed(store: *const c_char) -> c_int;
         pub fn scomm_pk_login(
             store: *const c_char,
@@ -420,14 +467,33 @@ mod native {
         return scomm_pk_list(n.as_ptr(), cb, user);
     }
 
-    pub unsafe fn open_key(store: &str, sha256: &[u8; 32], silent: bool) -> *mut SwKey {
+    /// Every certificate of a Windows store, with or without a key.
+    #[cfg(windows)]
+    pub unsafe fn list_public(store: &str, cb: ListCb, user: *mut c_void) -> c_int {
+        let n = name(store);
+        scomm_sw_list_public(n.as_ptr(), cb, user)
+    }
+
+    pub unsafe fn open_key(
+        store: &str,
+        sha256: &[u8; 32],
+        silent: bool,
+        #[allow(unused_variables)] pin: Option<super::OpPin>,
+    ) -> *mut SwKey {
         let n = name(store);
         #[cfg(windows)]
         return scomm_sw_open_key(n.as_ptr(), sha256.as_ptr(), silent as c_int);
         #[cfg(target_vendor = "apple")]
         return scomm_mk_open_key(n.as_ptr(), sha256.as_ptr(), silent as c_int);
         #[cfg(target_os = "linux")]
-        return scomm_pk_open_key(n.as_ptr(), sha256.as_ptr(), silent as c_int);
+        {
+            let (p, len, pad) = match pin {
+                Some(super::OpPin::Entered(p)) => (p.as_ptr(), p.len(), 0),
+                Some(super::OpPin::PinPad) => (std::ptr::null(), 0, 1),
+                None => (std::ptr::null(), 0, 0),
+            };
+            return scomm_pk_open_key_ctx(n.as_ptr(), sha256.as_ptr(), silent as c_int, p, len, pad);
+        }
     }
 
     pub fn changed(store: &str) -> bool {
@@ -487,6 +553,7 @@ pub fn store_list(store: &str) -> Result<String> {
             out.push(d);
         }
     }
+    check_store_name(store)?;
     let mut found: Vec<Value> = Vec::new();
     unsafe {
         native::scomm_sw_clear_status();
@@ -496,6 +563,74 @@ pub fn store_list(store: &str) -> Result<String> {
     }
     let _ = openssl::error::ErrorStack::get();
     Ok(Value::Array(found).to_string())
+}
+
+/// Recipient certificates for `email` in the Windows stores `AddressBook`
+/// and `My`, as a JSON array of descriptors (the store listing's fields,
+/// `storage` the store name). Only certificates naming `email` that can
+/// receive encrypted mail are given, expired ones included so the caller
+/// can say why one is not used. No private key is needed and none is
+/// touched. Nothing here is trusted: the caller checks the chain, the
+/// address and revocation before using one (refactor-device-key-stores R8).
+#[cfg(all(windows, oskeys))]
+pub fn store_public(email: &str) -> Result<String> {
+    public_in(&["AddressBook", "My"], email)
+}
+
+#[cfg(all(windows, oskeys))]
+fn public_in(stores: &[&str], email: &str) -> Result<String> {
+    unsafe extern "C" fn collect(
+        user: *mut std::ffi::c_void,
+        der: *const u8,
+        len: usize,
+        _provider: *const std::ffi::c_char,
+        _cng: std::ffi::c_int,
+        _keyspec: std::ffi::c_ulong,
+    ) {
+        let out = &mut *(user as *mut Vec<Vec<u8>>);
+        out.push(std::slice::from_raw_parts(der, len).to_vec());
+    }
+    let email = email.trim().to_ascii_lowercase();
+    if email.is_empty() || !email.contains('@') || email.contains('\0') {
+        return Err(SmimeError::InvalidArgument("email".into()));
+    }
+    let mut found: Vec<Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for &store in stores {
+        let mut ders: Vec<Vec<u8>> = Vec::new();
+        unsafe {
+            native::scomm_sw_clear_status();
+            // A store that does not exist (no AddressBook yet) has nothing.
+            if native::list_public(store, collect, (&mut ders as *mut Vec<Vec<u8>>).cast()) != 1 {
+                continue;
+            }
+        }
+        for der in ders {
+            let Some(mut d) = describe(&der, store, false) else {
+                continue;
+            };
+            // Key fields mean nothing for a certificate without a key.
+            if let Some(o) = d.as_object_mut() {
+                for k in ["cng", "hardware", "interaction", "sign_algorithms"] {
+                    o.remove(k);
+                }
+            }
+            let names = d["emails"].as_array().map(|a| a.iter().any(|e| e == email.as_str()));
+            let encrypts = d["decrypt_algorithms"].as_array().is_some_and(|a| !a.is_empty());
+            if names == Some(true) && encrypts && seen.insert(d["sha256"].to_string()) {
+                found.push(d);
+            }
+        }
+    }
+    let _ = openssl::error::ErrorStack::get();
+    Ok(Value::Array(found).to_string())
+}
+
+/// Public recipient certificates are read from Windows stores only for now;
+/// other platforms answer unsupported until validated (R8, rollout).
+#[cfg(not(all(windows, oskeys)))]
+pub fn store_public(_email: &str) -> Result<String> {
+    Err(SmimeError::UnsupportedAlgorithm("OS recipient certificates".into()))
 }
 
 /// PKCS #11 descriptor fields from the backend's flags (add-linux-pkcs11-
@@ -508,7 +643,10 @@ fn pkcs11_fields(d: &mut Value, flags: u64) {
     const LOGIN_REQUIRED: u64 = 0x2;
     const PIN_PAD: u64 = 0x4;
     const AFTER_LOGIN: u64 = 0x8;
+    const PIN_EACH_USE: u64 = 0x10;
     d["hardware"] = Value::Bool(flags & HARDWARE != 0);
+    // The key asks for the PIN on every use: one PIN per operation (N2).
+    d["pin_each_use"] = Value::Bool(flags & PIN_EACH_USE != 0);
     d["interaction"] = Value::from(if flags & LOGIN_REQUIRED == 0 {
         "silent"
     } else if flags & PIN_PAD != 0 {
@@ -537,6 +675,7 @@ pub fn store_login(store: &str, cert_sha256: &str, pin: Option<&[u8]>) -> Result
     const COUNT_LOW: u64 = 0x10000;
     const FINAL_TRY: u64 = 0x20000;
     let sha = sha256_bytes(cert_sha256)?;
+    check_store_name(store)?;
     let n = native::name(store);
     let mut flags: std::ffi::c_ulong = 0;
     let (ptr, len) = match pin {
@@ -570,6 +709,7 @@ pub fn store_login(store: &str, cert_sha256: &str, pin: Option<&[u8]>) -> Result
 #[cfg(target_os = "linux")]
 pub fn store_logout(store: &str, cert_sha256: &str) -> Result<()> {
     let sha = sha256_bytes(cert_sha256)?;
+    check_store_name(store)?;
     let n = native::name(store);
     unsafe {
         native::scomm_sw_clear_status();
@@ -595,7 +735,7 @@ pub fn store_logout(_store: &str, _cert_sha256: &str) -> Result<()> {
 /// Whether the store may have changed since the last call.
 #[cfg(oskeys)]
 pub fn store_changed(store: &str) -> bool {
-    native::changed(store)
+    check_store_name(store).is_ok() && native::changed(store)
 }
 
 /// An OS key as an OpenSSL key, plus its certificate. The key keeps the
@@ -604,8 +744,13 @@ pub fn store_changed(store: &str) -> bool {
 fn open(
     key: &StoreKey,
     silent: bool,
+    pin: Option<OpPin>,
 ) -> Result<(openssl::pkey::PKey<openssl::pkey::Private>, X509)> {
     let sha = sha256_bytes(key.cert_sha256)?;
+    check_store_name(key.store)?;
+    if pin.is_some() && !cfg!(target_os = "linux") {
+        return Err(SmimeError::InvalidArgument("PIN for an OS-prompted key".into()));
+    }
     unsafe {
         native::scomm_sw_clear_status();
         if native::scomm_sw_provider_ready() != 1 {
@@ -614,7 +759,7 @@ fn open(
                 native::PLATFORM
             ))));
         }
-        let k = native::open_key(key.store, &sha, silent);
+        let k = native::open_key(key.store, &sha, silent, pin);
         if k.is_null() {
             return Err(last_error(SmimeError::KeyUnavailable("certificate".into())));
         }
@@ -675,8 +820,21 @@ pub fn store_sign(
     chain_pem: Option<&str>,
     interactive: bool,
 ) -> Result<(Vec<u8>, &'static str)> {
+    store_sign_pin(data, key, encryption, chain_pem, interactive, None)
+}
+
+/// [store_sign] with the PIN for this one signature (N2).
+#[cfg(oskeys)]
+pub fn store_sign_pin(
+    data: &[u8],
+    key: &StoreKey,
+    encryption: Option<&StoreKey>,
+    chain_pem: Option<&str>,
+    interactive: bool,
+    pin: Option<OpPin>,
+) -> Result<(Vec<u8>, &'static str)> {
     use crate::signed::{capabilities_for_certificate, sign_loaded, LoadedSigner, SignAlg};
-    let (pkey, cert) = open(key, !interactive)?;
+    let (pkey, cert) = open(key, !interactive, pin)?;
     let (alg, digest, micalg) = match (pkey.id(), pkey.bits()) {
         (openssl::pkey::Id::RSA, _) => (SignAlg::RsaPkcs1, unsafe { ffi::EVP_sha256() }, "sha-256"),
         (openssl::pkey::Id::EC, 256) => (
@@ -724,9 +882,10 @@ pub fn store_sign(
         key: pkey,
     }];
     unsafe { native::scomm_sw_clear_status() };
-    sign_loaded(data, &signers, &caps, encryption_cert.as_ref(), &extra)
-        .map_err(|e| last_error(e))
-        .map(|der| (der, micalg))
+    let der = sign_loaded(data, &signers, &caps, encryption_cert.as_ref(), &extra)
+        .map_err(|e| last_error(e))?;
+    crate::signed::check_own_signature(data, &der, &signers[0].cert)?;
+    Ok((der, micalg))
 }
 
 /// Opens `message` with the first of `candidates` (certificate hashes in
@@ -739,6 +898,22 @@ pub fn store_decrypt(
     candidates: &[String],
     interactive: bool,
 ) -> Result<(DecryptResult, usize)> {
+    store_decrypt_pin(message, store, candidates, interactive, None)
+}
+
+/// [store_decrypt] with the PIN for one key (N2): the PIN belongs to one
+/// certificate, so exactly one candidate is allowed with it.
+#[cfg(oskeys)]
+pub fn store_decrypt_pin(
+    message: &[u8],
+    store: &str,
+    candidates: &[String],
+    interactive: bool,
+    pin: Option<OpPin>,
+) -> Result<(DecryptResult, usize)> {
+    if pin.is_some() && candidates.len() != 1 {
+        return Err(SmimeError::InvalidArgument("one candidate with a PIN".into()));
+    }
     let parsed = classify(message)?;
     let authenticated = match &parsed.kind {
         Kind::Enveloped {
@@ -761,7 +936,7 @@ pub fn store_decrypt(
             store,
             cert_sha256: sha,
         };
-        let (pkey, cert) = match open(&key, !interactive) {
+        let (pkey, cert) = match open(&key, !interactive, pin) {
             Ok(v) => v,
             Err(e) => {
                 // A key that needs the user stops here: trying the next one
@@ -777,7 +952,26 @@ pub fn store_decrypt(
             }
         };
         unsafe { native::scomm_sw_clear_status() };
-        match crate::reader::decrypt_with_pkey(&parsed.der, &pkey, &cert)? {
+        // With the certificate given, OpenSSL's CMS code hides a failed key
+        // decryption (against padding oracles) and fails on the content
+        // instead. That also hides errors that say nothing about the
+        // ciphertext, so the backend's status decides (N1): authorization,
+        // cancellation, access and availability errors are reported; any
+        // other failure means this key does not open the message.
+        let opened = match crate::reader::decrypt_with_pkey(&parsed.der, &pkey, &cert) {
+            Ok(v) => v,
+            Err(e) => match last_error(e) {
+                e @ (SmimeError::AuthorizationRequired | SmimeError::UserCancelled) => {
+                    return Err(e)
+                }
+                e @ (SmimeError::AccessDenied(_) | SmimeError::KeyUnavailable(_)) => {
+                    first_error.get_or_insert(e);
+                    continue;
+                }
+                _ => continue,
+            },
+        };
+        match opened {
             Some(plaintext) => {
                 let format = if authenticated {
                     FORMAT_F1
@@ -866,6 +1060,29 @@ pub fn store_decrypt(
     _store: &str,
     _candidates: &[String],
     _interactive: bool,
+) -> Result<(DecryptResult, usize)> {
+    Err(SmimeError::UnsupportedAlgorithm("OS key store".into()))
+}
+
+#[cfg(not(oskeys))]
+pub fn store_sign_pin(
+    _data: &[u8],
+    _key: &StoreKey,
+    _encryption: Option<&StoreKey>,
+    _chain_pem: Option<&str>,
+    _interactive: bool,
+    _pin: Option<OpPin>,
+) -> Result<(Vec<u8>, &'static str)> {
+    Err(SmimeError::UnsupportedAlgorithm("OS key store".into()))
+}
+
+#[cfg(not(oskeys))]
+pub fn store_decrypt_pin(
+    _message: &[u8],
+    _store: &str,
+    _candidates: &[String],
+    _interactive: bool,
+    _pin: Option<OpPin>,
 ) -> Result<(DecryptResult, usize)> {
     Err(SmimeError::UnsupportedAlgorithm("OS key store".into()))
 }

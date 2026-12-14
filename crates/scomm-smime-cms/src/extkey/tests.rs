@@ -264,7 +264,77 @@ fn a_wrong_answer_fails() {
             input: r.input,
         })
         .collect();
-    assert!(ext_decrypt(&message, &der, &wrong).is_err());
+    assert!(matches!(
+        ext_decrypt(&message, &der, &wrong),
+        Err(SmimeError::WrongPrivateKey)
+    ));
+}
+
+/// The key refused the padding (an empty answer): the engine continues with
+/// implicit rejection and reports the ordinary "wrong key", the same as for
+/// a wrong plaintext, so nothing tells bad padding apart (N1, N4).
+#[test]
+fn bad_padding_answer_is_wrong_key() {
+    let key = rsa();
+    let cert = cert_for(&key, "extpad@example.com");
+    let der = cert.to_der().unwrap();
+    let message = envelope_to(&cert);
+    let reqs = match ext_decrypt(&message, &der, &[]).unwrap() {
+        ExtOutcome::Needs(r) => r,
+        ExtOutcome::Done(_) => panic!("needs the key"),
+    };
+    assert_eq!(reqs[0].op, ExtOp::DecryptRsaPkcs1);
+    let empty: Vec<_> = reqs
+        .into_iter()
+        .map(|r| ExtAnswer {
+            output: Vec::new(),
+            op: r.op,
+            input: r.input,
+        })
+        .collect();
+    assert!(matches!(
+        ext_decrypt(&message, &der, &empty),
+        Err(SmimeError::WrongPrivateKey)
+    ));
+}
+
+/// An empty answer is accepted only for an RSA PKCS #1 v1.5 decryption.
+#[test]
+fn empty_answer_for_a_signature_is_refused() {
+    let key = ec(Nid::X9_62_PRIME256V1);
+    let cert = cert_for(&key, "extempty@example.com");
+    let der = cert.to_der().unwrap();
+    let answers = [ExtAnswer {
+        op: ExtOp::SignEcdsa,
+        input: vec![1; 32],
+        output: Vec::new(),
+    }];
+    assert!(matches!(
+        ext_sign(b"x", &der, 1_800_000_000, &answers),
+        Err(SmimeError::InvalidArgument(_))
+    ));
+}
+
+/// A signature answer from the wrong key never leaves as a signature (N3).
+#[test]
+fn signature_from_another_key_is_refused() {
+    let key = ec(Nid::X9_62_PRIME256V1);
+    let other = ec(Nid::X9_62_PRIME256V1);
+    let cert = cert_for(&key, "extother@example.com");
+    let der = cert.to_der().unwrap();
+    let reqs = match ext_sign(b"body", &der, 1_800_000_000, &[]).unwrap() {
+        ExtOutcome::Needs(r) => r,
+        ExtOutcome::Done(_) => panic!("needs the key"),
+    };
+    let answers: Vec<_> = reqs
+        .iter()
+        .map(|r| ExtAnswer {
+            output: perform(&other, r),
+            op: r.op,
+            input: r.input.clone(),
+        })
+        .collect();
+    assert!(ext_sign(b"body", &der, 1_800_000_000, &answers).is_err());
 }
 
 /// The external-key source never holds a private key (design K1).

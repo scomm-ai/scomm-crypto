@@ -17,5 +17,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
 
+[features]
+# Test-only store names; see scomm-smime-cms (refactor-device-key-stores N5).
+test-stores = ["scomm-smime-cms/test-stores"]
+
 [dev-dependencies]
 openssl = { version = "0.10.82", features = ["vendored"] }
