@@ -113,6 +113,8 @@ String _describe(DeviceCertificate c) => jsonEncode({
       'storage': c.storage,
       'store': c.store,
       'key': c.hasPrivateKey,
+      if (c.chainPem case final chain?)
+        'chain': 'BEGIN CERTIFICATE'.allMatches(chain).length,
     });
 
 /// Signs and verifies, then encrypts to the certificate and opens the result

@@ -1918,3 +1918,48 @@ fn public_certificates_need_no_key() {
     assert!(store_public("not an address").is_err());
     assert!(store_public("a@b\0").is_err());
 }
+
+/// `subject` signed by `issuer_key` under `issuer` (both CN only).
+fn signed_by(subject: &str, key: &PKey<Private>, issuer: &str, issuer_key: &PKey<Private>) -> X509 {
+    let name = |cn: &str| {
+        let mut n = X509Name::builder().unwrap();
+        n.append_entry_by_text("CN", cn).unwrap();
+        n.build()
+    };
+    let mut b = X509::builder().unwrap();
+    b.set_version(2).unwrap();
+    b.set_subject_name(&name(subject)).unwrap();
+    b.set_issuer_name(&name(issuer)).unwrap();
+    b.set_pubkey(key).unwrap();
+    b.set_not_before(&Asn1Time::days_from_now(0).unwrap())
+        .unwrap();
+    b.set_not_after(&Asn1Time::days_from_now(30).unwrap())
+        .unwrap();
+    b.sign(issuer_key, MessageDigest::sha256()).unwrap();
+    b.build()
+}
+
+/// R8: the issuers of a store certificate, found by name and verified by
+/// signature; a look-alike CA and the self-signed root are left out.
+#[test]
+fn issuers_follow_names_and_signatures() {
+    let (root_k, mid_k, leaf_k, fake_k) = (
+        ec_key(Nid::X9_62_PRIME256V1),
+        ec_key(Nid::X9_62_PRIME256V1),
+        ec_key(Nid::X9_62_PRIME256V1),
+        ec_key(Nid::X9_62_PRIME256V1),
+    );
+    let root = signed_by("Root", &root_k, "Root", &root_k);
+    let mid = signed_by("Mid", &mid_k, "Root", &root_k);
+    let fake = signed_by("Mid", &fake_k, "Root", &fake_k);
+    let leaf = signed_by("leaf@example.com", &leaf_k, "Mid", &mid_k);
+    let der = |c: &X509| c.to_der().unwrap();
+
+    let found = issuers_of(&leaf, &[fake.clone(), root.clone(), mid.clone()]);
+    assert_eq!(found.iter().map(der).collect::<Vec<_>>(), vec![der(&mid)]);
+    // Only the look-alike: nothing.
+    assert!(issuers_of(&leaf, &[fake, root.clone()]).is_empty());
+    // A certificate issued straight by a root needs no helper.
+    let direct = signed_by("direct@example.com", &leaf_k, "Root", &root_k);
+    assert!(issuers_of(&direct, &[root.clone()]).is_empty());
+}

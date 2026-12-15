@@ -139,6 +139,7 @@ final class DeviceCertificate {
     this.interaction = DeviceKeyInteraction.silent,
     this.keyAfterLogin = false,
     this.pinEachUse = false,
+    this.chainPem,
   });
 
   /// Reads one engine descriptor; null when it lacks what S/MIME needs.
@@ -192,10 +193,16 @@ final class DeviceCertificate {
       },
       keyAfterLogin: json['key'] == 'after_login',
       pinEachUse: json['pin_each_use'] == true,
+      chainPem: json['chain_pem'] as String?,
     );
   }
 
   final DeviceKeySource source;
+
+  /// Issuing CA certificates the OS store holds for this certificate,
+  /// nearest first, without the root ([SystemKeyStore.publicCertificates]
+  /// on Windows). Chain helpers only, never trusted by themselves.
+  final String? chainPem;
 
   /// The store the certificate was listed from (a Windows store name, a
   /// keychain path, a PKCS #11 store, an external storage name).

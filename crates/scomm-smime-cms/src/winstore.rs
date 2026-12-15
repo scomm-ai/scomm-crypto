@@ -570,7 +570,9 @@ pub fn store_list(store: &str) -> Result<String> {
 /// `storage` the store name). Only certificates naming `email` that can
 /// receive encrypted mail are given, expired ones included so the caller
 /// can say why one is not used. No private key is needed and none is
-/// touched. Nothing here is trusted: the caller checks the chain, the
+/// touched. `chain_pem`, when present, holds the issuing CA certificates
+/// found in the Windows `CA` store, nearest first and without the root, as
+/// chain helpers. Nothing here is trusted: the caller checks the chain, the
 /// address and revocation before using one (refactor-device-key-stores R8).
 #[cfg(all(windows, oskeys))]
 pub fn store_public(email: &str) -> Result<String> {
@@ -596,6 +598,8 @@ fn public_in(stores: &[&str], email: &str) -> Result<String> {
     }
     let mut found: Vec<Value> = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    // Read once, and only when a certificate needs its issuers.
+    let mut cas: Option<Vec<X509>> = None;
     for &store in stores {
         let mut ders: Vec<Vec<u8>> = Vec::new();
         unsafe {
@@ -618,12 +622,79 @@ fn public_in(stores: &[&str], email: &str) -> Result<String> {
             let names = d["emails"].as_array().map(|a| a.iter().any(|e| e == email.as_str()));
             let encrypts = d["decrypt_algorithms"].as_array().is_some_and(|a| !a.is_empty());
             if names == Some(true) && encrypts && seen.insert(d["sha256"].to_string()) {
+                if let Ok(leaf) = X509::from_der(&der) {
+                    let cas = cas.get_or_insert_with(|| ca_store_certificates());
+                    let chain: Vec<String> = issuers_of(&leaf, cas)
+                        .iter()
+                        .filter_map(|c| c.to_pem().ok())
+                        .filter_map(|p| String::from_utf8(p).ok())
+                        .collect();
+                    if !chain.is_empty() {
+                        d["chain_pem"] = Value::String(chain.concat());
+                    }
+                }
                 found.push(d);
             }
         }
     }
     let _ = openssl::error::ErrorStack::get();
     Ok(Value::Array(found).to_string())
+}
+
+/// The certificates of the Windows `CA` (intermediate authorities) store.
+#[cfg(all(windows, oskeys))]
+fn ca_store_certificates() -> Vec<X509> {
+    unsafe extern "C" fn collect(
+        user: *mut std::ffi::c_void,
+        der: *const u8,
+        len: usize,
+        _provider: *const std::ffi::c_char,
+        _cng: std::ffi::c_int,
+        _keyspec: std::ffi::c_ulong,
+    ) {
+        let out = &mut *(user as *mut Vec<Vec<u8>>);
+        out.push(std::slice::from_raw_parts(der, len).to_vec());
+    }
+    let mut ders: Vec<Vec<u8>> = Vec::new();
+    unsafe {
+        native::scomm_sw_clear_status();
+        if native::list_public("CA", collect, (&mut ders as *mut Vec<Vec<u8>>).cast()) != 1 {
+            return Vec::new();
+        }
+    }
+    ders.iter().filter_map(|d| X509::from_der(d).ok()).collect()
+}
+
+/// The issuing CA certificates of `leaf` found in `cas`, nearest first:
+/// each names the previous one's issuer as its subject and its key verifies
+/// the previous one's signature. Stops at a self-signed certificate, which
+/// is left out: trust anchors come only from the engine's own list. These
+/// are chain helpers, never trusted by themselves (R8).
+#[cfg_attr(not(all(windows, oskeys)), allow(dead_code))]
+pub(crate) fn issuers_of(leaf: &X509, cas: &[X509]) -> Vec<X509> {
+    const MAX_DEPTH: usize = 5;
+    let mut out: Vec<X509> = Vec::new();
+    let mut current = leaf.clone();
+    for _ in 0..MAX_DEPTH {
+        let Ok(issuer) = current.issuer_name().to_der() else {
+            break;
+        };
+        let next = cas.iter().find(|ca| {
+            ca.subject_name().to_der().ok().as_deref() == Some(issuer.as_slice())
+                && ca
+                    .public_key()
+                    .is_ok_and(|k| current.verify(&k).unwrap_or(false))
+        });
+        let Some(ca) = next else { break };
+        let self_signed = ca.subject_name().to_der().ok() == ca.issuer_name().to_der().ok();
+        if self_signed || out.iter().any(|c| c.to_der().ok() == ca.to_der().ok()) {
+            break;
+        }
+        out.push(ca.clone());
+        current = ca.clone();
+    }
+    let _ = openssl::error::ErrorStack::get();
+    out
 }
 
 /// Public recipient certificates are read from Windows stores only for now;
