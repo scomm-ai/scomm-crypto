@@ -729,19 +729,21 @@ fn managed_identities_are_ios_only() {
 }
 
 /// ABI 21: PKCS #11 calls answer on Linux only; a store this backend does
-/// not know is "key unavailable" (16) there.
+/// not know is "key unavailable" (16) there. Without `test-stores` a named
+/// store is refused first as an invalid argument (1).
 #[test]
 fn pkcs11_calls_answer_on_linux_only() {
+    let linux = if cfg!(feature = "test-stores") { 16 } else { 1 };
     let (mut out, mut len) = (ptr::null_mut(), 0usize);
     let store = b"nowhere:abi21";
     let code = unsafe { scomm_smime_pkcs11_list_v1(store.as_ptr(), store.len(), &mut out, &mut len) };
-    assert_eq!(code, if cfg!(target_os = "linux") { 16 } else { 5 });
+    assert_eq!(code, if cfg!(target_os = "linux") { linux } else { 5 });
     assert!(out.is_null());
     let cert = "ab".repeat(32);
     let code = unsafe {
         scomm_smime_pkcs11_logout_v1(store.as_ptr(), store.len(), cert.as_ptr(), cert.len())
     };
-    assert_eq!(code, if cfg!(target_os = "linux") { 16 } else { 5 });
+    assert_eq!(code, if cfg!(target_os = "linux") { linux } else { 5 });
 }
 
 /// ABI 22: an external key's first pass asks for its signature; bad input
