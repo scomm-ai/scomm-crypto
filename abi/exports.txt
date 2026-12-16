@@ -9,6 +9,7 @@ scomm_openpgp_export_curve_secret
 scomm_openpgp_export_public
 scomm_openpgp_export_secret_v1
 scomm_openpgp_generate
+scomm_openpgp_generate_with_capabilities
 scomm_openpgp_generate_with_validity
 scomm_openpgp_inspect
 scomm_openpgp_inspect_public_envelope_v1
@@ -78,6 +79,7 @@ scomm_smime_extkey_describe_v1
 scomm_smime_extkey_sign_v1
 scomm_smime_extkey_sign_v2
 scomm_smime_generate
+scomm_smime_generate_with_capabilities
 scomm_smime_generate_with_validity
 scomm_smime_import
 scomm_smime_inspect

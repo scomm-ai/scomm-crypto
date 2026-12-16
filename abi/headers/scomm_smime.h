@@ -17,7 +17,10 @@ int32_t scomm_smime_inspect(
     uint8_t **json_out, size_t *json_len);
 
 /* ABI 8 adds profiles 4/5/6: P-256/P-384/P-521, separate ECDSA
- * signing and ECDH encryption keys. Existing profile IDs are unchanged. */
+ * signing and ECDH encryption keys. Existing profile IDs are unchanged.
+ * ABI 24 adds the "High" post-quantum profiles: 7 = only the
+ * ML-KEM-1024 + X448 encryption entry (smime-mlkem1024-x448), 8 = only the
+ * ML-DSA-87 signing entry with its certificate (pqc-mldsa87). */
 int32_t scomm_smime_generate(
     const uint8_t *userid, size_t userid_len,
     const uint8_t *passphrase, size_t passphrase_len,
@@ -33,6 +36,20 @@ int32_t scomm_smime_generate_with_validity(
     const uint8_t *passphrase, size_t passphrase_len,
     int32_t profile,
     uint32_t validity_years,
+    uint8_t **public_out, size_t *public_len,
+    uint8_t **secret_out, size_t *secret_len,
+    uint8_t **json_out, size_t *json_len);
+
+/* ABI 24. As scomm_smime_generate_with_validity, with only the capabilities
+ * asked for: bit 1 signing, bit 2 encryption (3 is both, the earlier
+ * layout). 0 or unknown bits are refused. Curve25519 needs the signing entry: its X25519
+ * certificate is issued by the Ed25519 key. */
+int32_t scomm_smime_generate_with_capabilities(
+    const uint8_t *userid, size_t userid_len,
+    const uint8_t *passphrase, size_t passphrase_len,
+    int32_t profile,
+    uint32_t validity_years,
+    uint32_t capabilities,
     uint8_t **public_out, size_t *public_len,
     uint8_t **secret_out, size_t *secret_len,
     uint8_t **json_out, size_t *json_len);
