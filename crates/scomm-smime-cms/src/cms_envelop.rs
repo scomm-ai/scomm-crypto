@@ -63,7 +63,7 @@ pub fn inspect_cms(cms: &[u8]) -> Result<MessageInfo> {
         }
         Kind::LegacySigned { algorithm } => MessageInfo {
             signed: true,
-            pqc: algorithm == ALG_MLDSA65,
+            pqc: algorithm == ALG_MLDSA65 || algorithm == ALG_MLDSA87,
             algorithm: algorithm.to_string(),
             ..Default::default()
         },
@@ -71,7 +71,7 @@ pub fn inspect_cms(cms: &[u8]) -> Result<MessageInfo> {
             let algorithm = crate::signed::signer_algorithm(cms).unwrap_or_default();
             MessageInfo {
                 signed: true,
-                pqc: algorithm == ALG_MLDSA65,
+                pqc: algorithm == ALG_MLDSA65 || algorithm == ALG_MLDSA87,
                 algorithm: algorithm.to_string(),
                 ..Default::default()
             }

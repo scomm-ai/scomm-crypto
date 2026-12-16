@@ -807,6 +807,7 @@ fn vault_keys_unaffected_by_the_provider() {
                 passphrase: None,
                 profile,
                 validity_years: None,
+                ..Default::default()
             })
             .unwrap();
         let sig = engine
@@ -1084,6 +1085,7 @@ fn opens_beside_a_hybrid_vault_recipient(placed: &Placed, cert: &X509) {
             passphrase: None,
             profile: KeyProfile::PqcCms,
             validity_years: None,
+            ..Default::default()
         })
         .unwrap();
     let pem = cert.to_pem().unwrap();

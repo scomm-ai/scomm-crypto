@@ -258,6 +258,52 @@ pub unsafe extern "C" fn scomm_openpgp_generate_with_validity(
     json_out: *mut *mut u8,
     json_len: *mut usize,
 ) -> i32 {
+    scomm_openpgp_generate_with_capabilities(
+        userid,
+        userid_len,
+        passphrase,
+        passphrase_len,
+        profile,
+        validity_years,
+        GENERATE_SIGN | GENERATE_ENCRYPT,
+        public_out,
+        public_len,
+        secret_out,
+        secret_len,
+        json_out,
+        json_len,
+    )
+}
+
+/// `capabilities` bit for a signing subkey.
+pub const GENERATE_SIGN: u32 = 1;
+/// `capabilities` bit for an encryption subkey.
+pub const GENERATE_ENCRYPT: u32 = 2;
+
+/// ABI 10. As `scomm_openpgp_generate_with_validity`, with only the
+/// subkeys `capabilities` names (`GENERATE_SIGN`, `GENERATE_ENCRYPT`, or
+/// both). The primary key is certification-only. 0 or unknown bits are
+/// refused.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_openpgp_generate_with_capabilities(
+    userid: *const u8,
+    userid_len: usize,
+    passphrase: *const u8,
+    passphrase_len: usize,
+    profile: i32,
+    validity_years: u32,
+    capabilities: u32,
+    public_out: *mut *mut u8,
+    public_len: *mut usize,
+    secret_out: *mut *mut u8,
+    secret_len: *mut usize,
+    json_out: *mut *mut u8,
+    json_len: *mut usize,
+) -> i32 {
+    if capabilities == 0 || capabilities & !(GENERATE_SIGN | GENERATE_ENCRYPT) != 0 {
+        set_error("unknown key capabilities".into());
+        return OpenPgpError::InvalidArgument("capabilities".into()).code();
+    }
     let userid = String::from_utf8_lossy(read_slice(userid, userid_len)).into_owned();
     let pass = if passphrase.is_null() || passphrase_len == 0 {
         None
@@ -274,6 +320,7 @@ pub unsafe extern "C" fn scomm_openpgp_generate_with_validity(
         6 => KeyProfile::Rfc9580P256,
         7 => KeyProfile::Rfc9580P384,
         8 => KeyProfile::Rfc9580P521,
+        9 => KeyProfile::Rfc9980MlDsa87,
         _ => {
             set_error("unknown key profile".into());
             return OpenPgpError::InvalidArgument("profile".into()).code();
@@ -286,6 +333,8 @@ pub unsafe extern "C" fn scomm_openpgp_generate_with_validity(
             passphrase: pass,
             profile,
             validity_years: (validity_years != 0).then_some(validity_years),
+            sign: capabilities & GENERATE_SIGN != 0,
+            encrypt: capabilities & GENERATE_ENCRYPT != 0,
         })?;
         unsafe {
             write_buf(&generated.public, public_out, public_len);

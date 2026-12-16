@@ -117,6 +117,16 @@ pub enum KeyProfile {
     Rfc9580P384,
     /// NIST P521, version 6: ECDSA signing and ECDH encryption.
     Rfc9580P521,
+    /// OpenPGP ABI 10, "High": ML-DSA-87+Ed448 signing + ML-KEM-1024+X448
+    /// encryption (v6, RFC 9980).
+    Rfc9980MlDsa87,
+}
+
+impl KeyProfile {
+    /// The RFC 9980 hybrid post-quantum profiles.
+    pub fn is_pqc(self) -> bool {
+        matches!(self, Self::Rfc9980MlDsa65 | Self::Rfc9980MlDsa87)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,6 +137,13 @@ pub struct GenerateKeyOptions {
     /// Key lifetime from creation, in years ([MIN_VALIDITY_YEARS] to
     /// [MAX_VALIDITY_YEARS]). `None` keeps Sequoia's default (3 years).
     pub validity_years: Option<u32>,
+    /// Add a signing subkey. OpenPGP ABI 10: with `encrypt`, the capabilities the
+    /// certificate holds. The primary key is certification-only either way.
+    /// At least one must be true. Both true is the general-purpose layout
+    /// every earlier ABI generated.
+    pub sign: bool,
+    /// Add an encryption subkey (transport and storage).
+    pub encrypt: bool,
 }
 
 /// Shortest and longest key lifetime [GenerateKeyOptions] accepts.
@@ -140,6 +157,8 @@ impl Default for GenerateKeyOptions {
             passphrase: None,
             profile: KeyProfile::ClassicalCv25519,
             validity_years: None,
+            sign: true,
+            encrypt: true,
         }
     }
 }

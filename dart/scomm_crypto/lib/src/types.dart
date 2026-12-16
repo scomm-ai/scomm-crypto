@@ -177,7 +177,10 @@ enum OpenPgpKeyProfile {
   classicalP521(5),
   rfc9580P256(6),
   rfc9580P384(7),
-  rfc9580P521(8);
+  rfc9580P521(8),
+
+  /// ABI 10, "High": ML-DSA-87+Ed448 and ML-KEM-1024+X448 (v6).
+  rfc9980MlDsa87(9);
 
   const OpenPgpKeyProfile(this.wire);
   final int wire;

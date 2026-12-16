@@ -100,11 +100,23 @@ pub(crate) fn private_key(entry: &KeyEntry, curve: Curve) -> Result<PKey<Private
     Ok(key)
 }
 
-pub(crate) fn entries(userid: &str, curve: Curve, years: Option<u32>) -> Result<Vec<KeyEntry>> {
-    Ok(vec![
-        entry(userid, curve, years, true)?,
-        entry(userid, curve, years, false)?,
-    ])
+/// The signing and/or encryption entry: each its own key pair with a
+/// self-signed certificate.
+pub(crate) fn entries_for(
+    userid: &str,
+    curve: Curve,
+    years: Option<u32>,
+    sign: bool,
+    encrypt: bool,
+) -> Result<Vec<KeyEntry>> {
+    let mut out = Vec::new();
+    if sign {
+        out.push(entry(userid, curve, years, true)?);
+    }
+    if encrypt {
+        out.push(entry(userid, curve, years, false)?);
+    }
+    Ok(out)
 }
 
 fn entry(userid: &str, curve: Curve, years: Option<u32>, signing: bool) -> Result<KeyEntry> {

@@ -198,6 +198,36 @@ typedef _GenerateValidityD = int Function(
   ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
   ffi.Pointer<ffi.Size>,
 );
+typedef _GenerateCapsN = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Int32,
+  ffi.Uint32,
+  ffi.Uint32,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _GenerateCapsD = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  int,
+  int,
+  int,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
 typedef _Rfc9980ReadyN = ffi.Int32 Function();
 typedef _Rfc9980ReadyD = int Function();
 typedef _ExportN = ffi.Int32 Function(
@@ -542,6 +572,9 @@ class ScommOpenPgp {
   /// Directory proofs for NIST keys: [popSignRaw] and [popEcdhShared].
   bool get supportsNistPop => abiVersion >= 8;
 
+  /// [generateKey] with `sign` or `encrypt` false (ABI 10).
+  bool get supportsCapabilityGeneration => abiVersion >= 10;
+
   bool get rfc9980Ready => _rfc9980Ready() != 0;
 
   /// Version text of the linked libcrypto, such as `OpenSSL 4.1.1 1 Dec 2026`.
@@ -567,6 +600,13 @@ class ScommOpenPgp {
     'scomm_openpgp_generate_with_validity',
   );
 
+  /// ABI 10. Looked up only when [generateKey] is asked for one
+  /// capability, so older native libraries still load.
+  late final _GenerateCapsD _generateWithCapabilities =
+      _lib.lookupFunction<_GenerateCapsN, _GenerateCapsD>(
+    'scomm_openpgp_generate_with_capabilities',
+  );
+
   /// [validityYears] (1 to 10) sets how long the key or its certificates
   /// stay valid from now. Null keeps the native default.
   GeneratedOpenPgpKey generateKey({
@@ -574,7 +614,21 @@ class ScommOpenPgp {
     String passphrase = '',
     int? validityYears,
     OpenPgpKeyProfile profile = OpenPgpKeyProfile.classicalCv25519,
+    bool sign = true,
+    bool encrypt = true,
   }) {
+    if (!sign && !encrypt) {
+      throw ArgumentError('Choose signing, encryption, or both.');
+    }
+    final capabilities = (sign ? 1 : 0) | (encrypt ? 2 : 0);
+    if (capabilities != 3 && !supportsCapabilityGeneration) {
+      throw UnsupportedError(
+          'One-capability generation requires OpenPGP ABI 10');
+    }
+    if (profile == OpenPgpKeyProfile.rfc9980MlDsa87 &&
+        !supportsCapabilityGeneration) {
+      throw UnsupportedError('The High PQC profile requires OpenPGP ABI 10');
+    }
     if (profile.wire >= 3 && !supportsNistCurves) {
       throw UnsupportedError('NIST curve generation requires OpenPGP ABI 7');
     }
@@ -587,13 +641,15 @@ class ScommOpenPgp {
       final secLen = arena<ffi.Size>();
       final jsonPtr = arena<ffi.Pointer<ffi.Uint8>>();
       final jsonLen = arena<ffi.Size>();
-      final code = validityYears == null
-          ? _generate(
+      final code = capabilities != 3
+          ? _generateWithCapabilities(
               user.ptr,
               user.len,
               pass.ptr,
               pass.len,
               profile.wire,
+              validityYears ?? 0,
+              capabilities,
               pubPtr,
               pubLen,
               secPtr,
@@ -601,20 +657,34 @@ class ScommOpenPgp {
               jsonPtr,
               jsonLen,
             )
-          : _generateWithValidity(
-              user.ptr,
-              user.len,
-              pass.ptr,
-              pass.len,
-              profile.wire,
-              validityYears,
-              pubPtr,
-              pubLen,
-              secPtr,
-              secLen,
-              jsonPtr,
-              jsonLen,
-            );
+          : validityYears == null
+              ? _generate(
+                  user.ptr,
+                  user.len,
+                  pass.ptr,
+                  pass.len,
+                  profile.wire,
+                  pubPtr,
+                  pubLen,
+                  secPtr,
+                  secLen,
+                  jsonPtr,
+                  jsonLen,
+                )
+              : _generateWithValidity(
+                  user.ptr,
+                  user.len,
+                  pass.ptr,
+                  pass.len,
+                  profile.wire,
+                  validityYears,
+                  pubPtr,
+                  pubLen,
+                  secPtr,
+                  secLen,
+                  jsonPtr,
+                  jsonLen,
+                );
       if (code != 0) {
         throw ScommOpenPgpException(code, _readLastError());
       }

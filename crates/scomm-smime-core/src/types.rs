@@ -8,6 +8,10 @@ pub enum KeyProfile {
     PqcEncryption,
     /// Only `pqc-mldsa65` sign with its certificate (ABI 4). No classical entries.
     PqcSigning,
+    /// ABI 24, "High": only `smime-mlkem1024-x448` encrypt.
+    PqcEncryptionHigh,
+    /// ABI 24, "High": only `pqc-mldsa87` sign with its certificate.
+    PqcSigningHigh,
     /// ABI 8: ECDSA signing and ECDH encryption on NIST P-256.
     ClassicalP256,
     /// ABI 8: ECDSA signing and ECDH encryption on NIST P-384.
@@ -24,6 +28,15 @@ pub struct GenerateKeyOptions {
     /// Certificate lifetime from now, in years ([MIN_VALIDITY_YEARS] to
     /// [MAX_VALIDITY_YEARS]). `None` keeps the fixed 2024-2034 window.
     pub validity_years: Option<u32>,
+    /// S/MIME ABI 24: keep the signing entry. With [Self::encrypt], which
+    /// entries a classical profile creates; each is its own key pair and
+    /// certificate. Both true is what every earlier ABI generated. The
+    /// single-purpose PQC profiles ignore these.
+    pub sign: bool,
+    /// Keep the encryption entry. The Ed25519/X25519 profile needs the
+    /// signing entry to issue the X25519 certificate, so it refuses
+    /// encryption without signing.
+    pub encrypt: bool,
 }
 
 /// Shortest and longest certificate lifetime [GenerateKeyOptions] accepts.
@@ -37,6 +50,8 @@ impl Default for GenerateKeyOptions {
             passphrase: None,
             profile: KeyProfile::Classical,
             validity_years: None,
+            sign: true,
+            encrypt: true,
         }
     }
 }
@@ -350,6 +365,11 @@ pub const ALG_ECDH_P521: &str = "smime-ecdh-p521";
 pub const ALG_ED25519: &str = "smime-ed25519";
 pub const ALG_MLKEM_HYBRID: &str = "smime-mlkem768-x25519";
 pub const ALG_MLDSA65: &str = "pqc-mldsa65";
+/// S/MIME ABI 24, "High": ML-DSA-87 signing entry with its certificate.
+pub const ALG_MLDSA87: &str = "pqc-mldsa87";
+/// S/MIME ABI 24, "High": `id-MLKEM1024-X448-SHA3-256` encryption entry
+/// (draft-ietf-lamps-pq-composite-kem-24).
+pub const ALG_MLKEM1024_X448: &str = "smime-mlkem1024-x448";
 /// Sign with the S3 hybrid pair: a classical SignerInfo and an ML-DSA-65
 /// one (audit 2026-12-08). ABI 16.
 pub const ALG_HYBRID_MLDSA65: &str = "smime-hybrid-mldsa65";

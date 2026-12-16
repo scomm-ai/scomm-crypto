@@ -19,7 +19,11 @@ const DATA: &[u8] = b"Content-Type: text/plain\r\n\r\nsigned body\r\n";
 /// ones); X509_sign takes no digest for ML-DSA.
 fn mldsa_entry() -> KeyEntry {
     let mut e = pqc::mldsa_sign_entry(None, None).unwrap();
-    let key = pqc::mldsa_pkey(&b64_decode(e.pkcs8_b64.as_ref().unwrap()).unwrap()).unwrap();
+    let key = pqc::mldsa_pkey(
+        &b64_decode(e.pkcs8_b64.as_ref().unwrap()).unwrap(),
+        pqc::MlDsa::L65,
+    )
+    .unwrap();
     let mut name = X509Name::builder().unwrap();
     name.append_entry_by_text("CN", "mldsa@example.com")
         .unwrap();
@@ -53,6 +57,11 @@ fn all() -> Vec<(SignAlg, KeyEntry)> {
             ed25519_sign_entry("ed@example.com", None).unwrap(),
         ),
         (SignAlg::MlDsa65, mldsa_entry()),
+        (
+            SignAlg::MlDsa87,
+            pqc::mldsa_sign_entry_at(pqc::MlDsa::L87, Some("mldsa87@example.com"), None)
+                .unwrap(),
+        ),
     ]
 }
 
@@ -113,6 +122,7 @@ fn signing_follows_the_release_switch() {
             SignAlg::RsaPss => ALG_RSA_PSS,
             SignAlg::Ed25519 => ALG_ED25519,
             SignAlg::MlDsa65 => ALG_MLDSA65,
+            SignAlg::MlDsa87 => ALG_MLDSA87,
             SignAlg::Ecdsa(curve) => curve.signing(),
         };
         let bundle = KeyBundle {
@@ -180,6 +190,7 @@ fn structure_matches_the_design_per_openssl_cli() {
             SignAlg::RsaPss => ("sha256", "rsassaPss"),
             SignAlg::Ed25519 => ("sha512", "ED25519"),
             SignAlg::MlDsa65 => ("sha512", "ML-DSA-65"),
+            SignAlg::MlDsa87 => ("sha512", "ML-DSA-87"),
             SignAlg::Ecdsa(crate::ec::Curve::P256) => ("sha256", "ecdsa-with-SHA256"),
             SignAlg::Ecdsa(crate::ec::Curve::P384) => ("sha384", "ecdsa-with-SHA384"),
             SignAlg::Ecdsa(crate::ec::Curve::P521) => ("sha512", "ecdsa-with-SHA512"),
@@ -452,7 +463,7 @@ fn boolean_verify_requires_the_supplied_key_to_be_the_signer() {
 // Audit 2026-12-08 S3: hybrid S/MIME signatures.
 
 fn hybrid_bundle(classical: &str, pq: &str) -> KeyBundle {
-    let mut entries = crate::ec::entries(classical, crate::ec::Curve::P256, None).unwrap();
+    let mut entries = crate::ec::entries_for(classical, crate::ec::Curve::P256, None, true, true).unwrap();
     entries.push(pqc::mldsa_sign_entry(Some(pq), None).unwrap());
     KeyBundle { v: 1, entries }
 }
@@ -518,7 +529,7 @@ fn hybrid_needs_both_keys() {
     assert!(sign_hybrid(DATA, &only_pq).is_err());
     let only_classical = KeyBundle {
         v: 1,
-        entries: crate::ec::entries("h@example.com", crate::ec::Curve::P256, None).unwrap(),
+        entries: crate::ec::entries_for("h@example.com", crate::ec::Curve::P256, None, true, true).unwrap(),
     };
     assert!(sign_hybrid(DATA, &only_classical).is_err());
 }

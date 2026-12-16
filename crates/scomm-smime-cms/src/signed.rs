@@ -105,6 +105,7 @@ pub(crate) enum SignAlg {
     RsaPss,
     Ed25519,
     MlDsa65,
+    MlDsa87,
     Ecdsa(crate::ec::Curve),
 }
 
@@ -115,6 +116,7 @@ impl SignAlg {
             ALG_RSA_PSS => SignAlg::RsaPss,
             ALG_ED25519 => SignAlg::Ed25519,
             ALG_MLDSA65 => SignAlg::MlDsa65,
+            ALG_MLDSA87 => SignAlg::MlDsa87,
             ALG_ECDSA_P256 => SignAlg::Ecdsa(crate::ec::Curve::P256),
             ALG_ECDSA_P384 => SignAlg::Ecdsa(crate::ec::Curve::P384),
             ALG_ECDSA_P521 => SignAlg::Ecdsa(crate::ec::Curve::P521),
@@ -127,18 +129,19 @@ impl SignAlg {
         match self {
             SignAlg::RsaPkcs1 | SignAlg::RsaPss => alg.contains("rsa"),
             SignAlg::Ed25519 => alg == ALG_ED25519,
-            SignAlg::MlDsa65 => is_pqc_catalog(alg),
+            SignAlg::MlDsa65 => is_pqc_catalog(alg) && !alg.eq_ignore_ascii_case(ALG_MLDSA87),
+            SignAlg::MlDsa87 => alg.eq_ignore_ascii_case(ALG_MLDSA87),
             SignAlg::Ecdsa(curve) => alg == curve.signing(),
         }
     }
 
     /// Message digest: SHA-256 for RSA; SHA-512 for Ed25519 (RFC 8419) and
-    /// ML-DSA-65 (RFC 9882).
+    /// ML-DSA-65 / ML-DSA-87 (RFC 9882).
     fn digest(self) -> *const ffi::EVP_MD {
         unsafe {
             match self {
                 SignAlg::RsaPkcs1 | SignAlg::RsaPss => ffi::EVP_sha256(),
-                SignAlg::Ed25519 | SignAlg::MlDsa65 => ffi::EVP_sha512(),
+                SignAlg::Ed25519 | SignAlg::MlDsa65 | SignAlg::MlDsa87 => ffi::EVP_sha512(),
                 SignAlg::Ecdsa(curve) => curve.digest().as_ptr(),
             }
         }
@@ -153,7 +156,8 @@ impl SignAlg {
             SignAlg::RsaPkcs1 | SignAlg::RsaPss => rsa_from_pkcs8(secret.as_bytes()),
             SignAlg::Ed25519 => PKey::private_key_from_raw_bytes(&b64_decode(secret)?, Id::ED25519)
                 .map_err(|_| ossl_failed(SmimeError::InvalidKey("Ed25519 seed".into()))),
-            SignAlg::MlDsa65 => pqc::mldsa_pkey(&b64_decode(secret)?),
+            SignAlg::MlDsa65 => pqc::mldsa_pkey(&b64_decode(secret)?, pqc::MlDsa::L65),
+            SignAlg::MlDsa87 => pqc::mldsa_pkey(&b64_decode(secret)?, pqc::MlDsa::L87),
             SignAlg::Ecdsa(curve) => crate::ec::private_key(entry, curve),
         }
     }
@@ -340,14 +344,19 @@ fn classical_signer(bundle: &KeyBundle) -> Option<(&KeyEntry, SignAlg)> {
 pub(crate) fn sign_hybrid(data: &[u8], bundle: &KeyBundle) -> Result<Vec<u8>> {
     let pq = bundle
         .signing_entries()
-        .find(|e| e.alg == ALG_MLDSA65 && !e.cert_pem.is_empty())
+        .find(|e| (e.alg == ALG_MLDSA87 || e.alg == ALG_MLDSA65) && !e.cert_pem.is_empty())
         .ok_or(SmimeError::NoSuitableSigningKey)?;
+    let pq_alg = if pq.alg == ALG_MLDSA87 {
+        SignAlg::MlDsa87
+    } else {
+        SignAlg::MlDsa65
+    };
     let (classical, alg) = classical_signer(bundle).ok_or(SmimeError::NoSuitableSigningKey)?;
     sign_signers(
         data,
         &[
             (classical, alg, alg.digest()),
-            (pq, SignAlg::MlDsa65, SignAlg::MlDsa65.digest()),
+            (pq, pq_alg, pq_alg.digest()),
         ],
         Some(bundle),
     )
@@ -621,6 +630,7 @@ pub(crate) fn signer_algorithm(der: &[u8]) -> Option<&'static str> {
         }
         Some(match oid {
             "2.16.840.1.101.3.4.3.18" => scomm_smime_core::ALG_MLDSA65,
+            "2.16.840.1.101.3.4.3.19" => scomm_smime_core::ALG_MLDSA87,
             "1.3.101.112" => scomm_smime_core::ALG_ED25519,
             _ => scomm_smime_core::ALG_RSA_PKCS1,
         })
@@ -746,7 +756,7 @@ pub fn signature_digest_oid(input: &[u8]) -> Option<String> {
                 ptr::null_mut(),
             );
             CMS_SignerInfo_get0_algs(si, &mut pk, &mut signer, &mut dig, &mut sig);
-            if algorithm_oid(sig).as_deref() == Some(OID_MLDSA65_TEXT) {
+            if is_mldsa_oid(algorithm_oid(sig).as_deref()) {
                 return None;
             }
             algorithm_oid(dig)
@@ -787,7 +797,8 @@ pub(crate) fn verify_with_algorithms(
     for c in known {
         known_stack.push(c.clone()).map_err(internal)?;
     }
-    // One signer, or the S3 hybrid pair: one classical and one ML-DSA-65.
+    // One signer, or the S3 hybrid pair: one classical and one ML-DSA
+    // (ML-DSA-65, or ML-DSA-87 for the "High" profile).
     let (cert, weak_digest, pq_cert) = unsafe {
         let infos = CMS_get0_SignerInfos(cms.as_ptr());
         let count = if infos.is_null() {
@@ -810,7 +821,7 @@ pub(crate) fn verify_with_algorithms(
                 ptr::null_mut(),
             );
             CMS_SignerInfo_get0_algs(si, &mut pk, &mut signer, &mut dig, &mut sig);
-            let pq = algorithm_oid(sig).as_deref() == Some(OID_MLDSA65_TEXT);
+            let pq = is_mldsa_oid(algorithm_oid(sig).as_deref());
             signers.push((signer, dig, sig, pq));
         }
         let pq_count = signers.iter().filter(|s| s.3).count();
@@ -919,6 +930,12 @@ pub(crate) fn verify_with_algorithms(
 }
 
 const OID_MLDSA65_TEXT: &str = "2.16.840.1.101.3.4.3.18";
+const OID_MLDSA87_TEXT: &str = "2.16.840.1.101.3.4.3.19";
+
+/// ML-DSA-65 or ML-DSA-87 (FIPS 204, RFC 9881), the two Scomm writes.
+fn is_mldsa_oid(oid: Option<&str>) -> bool {
+    matches!(oid, Some(OID_MLDSA65_TEXT | OID_MLDSA87_TEXT))
+}
 
 /// Whether two certificates name a common email address.
 fn shares_email(a: &X509Ref, b: &X509Ref) -> bool {

@@ -113,7 +113,14 @@ enum SmimeKeyProfile {
   /// ABI 8: NIST curve profiles with ECDSA signing and ECDH encryption.
   classicalP256(4),
   classicalP384(5),
-  classicalP521(6);
+  classicalP521(6),
+
+  /// ABI 24, "High": only the `smime-mlkem1024-x448` encryption entry.
+  pqcEncryptionHigh(7),
+
+  /// ABI 24, "High": only the `pqc-mldsa87` signing entry, with its
+  /// certificate.
+  pqcSigningHigh(8);
 
   const SmimeKeyProfile(this.wire);
   final int wire;

@@ -205,16 +205,36 @@ impl SmimeProvider for CmsSmime {
             return Err(SmimeError::InvalidArgument("validity_years".into()));
         }
         let email = parse_email(userid);
-        let mldsa =
-            || pqc::mldsa_sign_entry(Some(email.as_str()).filter(|e| e.contains('@')), years);
+        let mldsa_at = |level| {
+            pqc::mldsa_sign_entry_at(level, Some(email.as_str()).filter(|e| e.contains('@')), years)
+        };
+        let mldsa = || mldsa_at(pqc::MlDsa::L65);
+        let (sign, encrypt) = (options.sign, options.encrypt);
+        if !sign && !encrypt {
+            return Err(SmimeError::InvalidArgument(
+                "choose signing, encryption, or both".into(),
+            ));
+        }
+        let ec_entries = |curve| ec::entries_for(userid, curve, years, sign, encrypt);
         let entries = match options.profile {
             KeyProfile::Classical => {
+                if !sign {
+                    // X25519 cannot sign; its certificate is issued by the
+                    // Ed25519 key, which an encryption-only run would not keep.
+                    return Err(SmimeError::InvalidArgument(
+                        "X25519 encryption needs the Ed25519 signing key".into(),
+                    ));
+                }
                 let signing = ed25519_sign_entry(userid, years)?;
-                vec![x25519_encrypt_entry_for(userid, Some(&signing))?, signing]
+                if encrypt {
+                    vec![x25519_encrypt_entry_for(userid, Some(&signing))?, signing]
+                } else {
+                    vec![signing]
+                }
             }
-            KeyProfile::ClassicalP256 => ec::entries(userid, ec::Curve::P256, years)?,
-            KeyProfile::ClassicalP384 => ec::entries(userid, ec::Curve::P384, years)?,
-            KeyProfile::ClassicalP521 => ec::entries(userid, ec::Curve::P521, years)?,
+            KeyProfile::ClassicalP256 => ec_entries(ec::Curve::P256)?,
+            KeyProfile::ClassicalP384 => ec_entries(ec::Curve::P384)?,
+            KeyProfile::ClassicalP521 => ec_entries(ec::Curve::P521)?,
             KeyProfile::PqcCms => {
                 let signing = ed25519_sign_entry(userid, years)?;
                 vec![
@@ -226,6 +246,8 @@ impl SmimeProvider for CmsSmime {
             }
             KeyProfile::PqcEncryption => vec![pqc::hybrid_encrypt_entry()?],
             KeyProfile::PqcSigning => vec![mldsa()?],
+            KeyProfile::PqcEncryptionHigh => vec![pqc::hybrid_encrypt_entry_high()?],
+            KeyProfile::PqcSigningHigh => vec![mldsa_at(pqc::MlDsa::L87)?],
         };
         let bundle = KeyBundle { v: 1, entries };
         let public = bundle.to_public_json()?;
@@ -264,7 +286,7 @@ impl SmimeProvider for CmsSmime {
             }
             _ if RELEASE_2_WRITERS => signed::sign_for_bundle(data, entry, alg, &bundle),
             SignAlg::Ed25519 => sign_ed25519(data, entry),
-            SignAlg::MlDsa65 => sign_mldsa(data, entry),
+            SignAlg::MlDsa65 | SignAlg::MlDsa87 => sign_mldsa(data, entry),
             SignAlg::RsaPss => sign_pss(data, entry),
         }
     }
@@ -301,7 +323,10 @@ impl SmimeProvider for CmsSmime {
             let bundle = KeyBundle::parse(pk)?;
             let pqc = bundle
                 .encryption_entries()
-                .find(|e| e.alg.eq_ignore_ascii_case(ALG_MLKEM_HYBRID))
+                .find(|e| {
+                    e.alg.eq_ignore_ascii_case(ALG_MLKEM1024_X448)
+                        || e.alg.eq_ignore_ascii_case(ALG_MLKEM_HYBRID)
+                })
                 .cloned();
             let rsa = bundle
                 .encryption_entries()
@@ -344,7 +369,12 @@ impl SmimeProvider for CmsSmime {
         }
         let refs: Vec<&crate::bundle::KeyEntry> = chosen.iter().collect();
         let has_ec = refs.iter().any(|e| ec::Curve::from_encryption(&e.alg).is_some());
-        let der = if RELEASE_2_WRITERS || has_ec {
+        // The legacy writer knows only ML-KEM-768; "High" keys always take
+        // the KEKRI writer, whose reader every supported release has.
+        let has_high = refs
+            .iter()
+            .any(|e| e.alg.eq_ignore_ascii_case(ALG_MLKEM1024_X448));
+        let der = if RELEASE_2_WRITERS || has_ec || has_high {
             kekri::encrypt_entries(plaintext, &refs)?
         } else {
             encrypt_to_entries(plaintext, &refs)?

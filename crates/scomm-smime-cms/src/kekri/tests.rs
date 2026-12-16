@@ -44,6 +44,7 @@ fn key(scheme: Scheme) -> Key {
     let entry = match scheme {
         Scheme::X25519 => x25519_encrypt_entry().unwrap(),
         Scheme::MlKem768X25519 | Scheme::X25519MlKem768 => pqc::hybrid_encrypt_entry().unwrap(),
+        Scheme::MlKem1024X448 => pqc::hybrid_encrypt_entry_high().unwrap(),
     };
     Key {
         scheme,
@@ -609,6 +610,18 @@ fn every_bound_field_rejects_tampering() {
                 cases.push((
                     "X25519 ct",
                     flip(&der, &ct[1088..]),
+                    SmimeError::WrongPrivateKey,
+                ));
+            }
+            Scheme::MlKem1024X448 => {
+                cases.push((
+                    "ML-KEM-1024 ct",
+                    flip(&der, &ct[..64]),
+                    SmimeError::WrongPrivateKey,
+                ));
+                cases.push((
+                    "X448 ct",
+                    flip(&der, &ct[pqc::MLKEM1024_CT_LEN..]),
                     SmimeError::WrongPrivateKey,
                 ));
             }

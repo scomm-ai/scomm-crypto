@@ -19,6 +19,9 @@
 //!   the bare `mlkemSS ‖ x25519SS`, so the KDF binds the X25519 ciphertext
 //!   (in the UKM) and the recipient public key (`recipientKeyId`). Written
 //!   only when [crate::HYBRID_KEM_V2_WRITER] is on.
+//! - ML-KEM-1024 + X448 ("High", S/MIME ABI 24): `id-MLKEM1024-X448-SHA3-256`,
+//!   draft-ietf-lamps-pq-composite-kem-24, unmodified: the same combiner as
+//!   v1 with the Label "MLKEM1024-X448".
 
 use std::ffi::{c_char, c_int, c_long, c_uint, c_void, CStr};
 use std::ptr;
@@ -69,6 +72,8 @@ const KEY_ID_LEN: usize = 32;
 const X25519_LEN: usize = 32;
 /// KEM combiner Label of `id-MLKEM768-X25519-SHA3-256` (draft -23, §6).
 const COMPOSITE_LABEL: [u8; 6] = [0x5c, 0x2e, 0x2f, 0x2f, 0x5e, 0x5c];
+/// KEM combiner Label of `id-MLKEM1024-X448-SHA3-256` (draft -24, §6).
+const COMPOSITE_LABEL_X448: &[u8] = b"MLKEM1024-X448";
 
 // Present in the linked libcrypto but not bound by openssl-sys.
 extern "C" {
@@ -171,27 +176,32 @@ pub(crate) enum Scheme {
     MlKem768X25519,
     /// v2: OpenSSL's `X25519MLKEM768` with the D3 KDF binding.
     X25519MlKem768,
+    /// "High": the IETF composite KEM `id-MLKEM1024-X448-SHA3-256`.
+    MlKem1024X448,
 }
 
 impl Scheme {
     /// Every scheme the reader opens.
-    pub(crate) const ALL: [Scheme; 3] = [
+    pub(crate) const ALL: [Scheme; 4] = [
         Scheme::X25519,
         Scheme::MlKem768X25519,
         Scheme::X25519MlKem768,
+        Scheme::MlKem1024X448,
     ];
 
     /// The schemes the writer uses, one per key type.
-    pub(crate) const WRITTEN: [Scheme; 2] = [
+    pub(crate) const WRITTEN: [Scheme; 3] = [
         Scheme::X25519,
         if crate::HYBRID_KEM_V2_WRITER {
             Scheme::X25519MlKem768
         } else {
             Scheme::MlKem768X25519
         },
+        Scheme::MlKem1024X448,
     ];
 
-    /// ML-KEM-768 + X25519, in either version.
+    /// A post-quantum hybrid: ML-KEM-768 + X25519 (either version) or
+    /// ML-KEM-1024 + X448.
     pub(crate) fn is_hybrid(self) -> bool {
         self != Scheme::X25519
     }
@@ -207,7 +217,10 @@ impl Scheme {
     fn matches_entry(self, alg: &str) -> bool {
         match self {
             Scheme::X25519 => alg == ALG_X25519,
-            Scheme::MlKem768X25519 | Scheme::X25519MlKem768 => is_pqc_catalog(alg),
+            Scheme::MlKem768X25519 | Scheme::X25519MlKem768 => {
+                is_pqc_catalog(alg) && !alg.eq_ignore_ascii_case(ALG_MLKEM1024_X448)
+            }
+            Scheme::MlKem1024X448 => alg.eq_ignore_ascii_case(ALG_MLKEM1024_X448),
         }
     }
 
@@ -215,6 +228,7 @@ impl Scheme {
         match self {
             Scheme::X25519 => ALG_X25519,
             Scheme::MlKem768X25519 | Scheme::X25519MlKem768 => ALG_MLKEM_HYBRID,
+            Scheme::MlKem1024X448 => ALG_MLKEM1024_X448,
         }
     }
 
@@ -224,6 +238,7 @@ impl Scheme {
             Scheme::X25519 => c"2.25.39655194209308751609602662857696538149",
             Scheme::MlKem768X25519 => c"2.25.90424534707360863475365937468274977390",
             Scheme::X25519MlKem768 => c"2.25.268246561840884281288224843051573119668",
+            Scheme::MlKem1024X448 => c"2.25.325357591996828024580338514353360095700",
         }
     }
 
@@ -231,13 +246,14 @@ impl Scheme {
         match self {
             Scheme::X25519 => X25519_LEN,
             Scheme::MlKem768X25519 | Scheme::X25519MlKem768 => pqc::MLKEM_CT_LEN + X25519_LEN,
+            Scheme::MlKem1024X448 => pqc::MLKEM1024_CT_LEN + pqc::X448_LEN,
         }
     }
 
     /// Length of the KEM shared secret, the HKDF input keying material.
     fn secret_len(self) -> usize {
         match self {
-            Scheme::X25519 | Scheme::MlKem768X25519 => 32,
+            Scheme::X25519 | Scheme::MlKem768X25519 | Scheme::MlKem1024X448 => 32,
             Scheme::X25519MlKem768 => MLX_SS_LEN,
         }
     }
@@ -437,8 +453,21 @@ fn composite_combiner(
     trad_ct: &[u8],
     trad_pk: &[u8],
 ) -> Result<Secret> {
-    let mut input = Vec::with_capacity(32 + 32 + 32 + 32 + COMPOSITE_LABEL.len());
-    for part in [mlkem_ss, trad_ss, trad_ct, trad_pk, &COMPOSITE_LABEL[..]] {
+    combine_with(mlkem_ss, trad_ss, trad_ct, trad_pk, &COMPOSITE_LABEL)
+}
+
+/// The draft's combiner with the [label] of one composite.
+fn combine_with(
+    mlkem_ss: &[u8],
+    trad_ss: &[u8],
+    trad_ct: &[u8],
+    trad_pk: &[u8],
+    label: &[u8],
+) -> Result<Secret> {
+    let mut input = Vec::with_capacity(
+        mlkem_ss.len() + trad_ss.len() + trad_ct.len() + trad_pk.len() + label.len(),
+    );
+    for part in [mlkem_ss, trad_ss, trad_ct, trad_pk, label] {
         input.extend_from_slice(part);
     }
     let d =
@@ -489,6 +518,53 @@ fn hybrid_decaps(secret: &[u8], public: &[u8], ct: &[u8]) -> Result<Secret> {
         &trad_ss.0,
         &trad_ct,
         &public[pqc::MLKEM_EK_LEN..],
+    )
+}
+
+/// `id-MLKEM1024-X448-SHA3-256` Encaps (draft -24, §3.2). `public` is
+/// `ek (1568) || X448 public (56)`.
+fn high_encaps(public: &[u8]) -> Result<(Secret, Vec<u8>)> {
+    if public.len() != pqc::MLKEM1024_EK_LEN + pqc::X448_LEN {
+        return Err(SmimeError::InvalidKey("hybrid public key".into()));
+    }
+    let (ek, trad_pk) = public.split_at(pqc::MLKEM1024_EK_LEN);
+    let (mut ct, mlkem_ss) =
+        pqc::mlkem_encaps_as(EvpPkeyType::MlKem1024, ek, pqc::MLKEM1024_CT_LEN)?;
+    if ct.len() != pqc::MLKEM1024_CT_LEN {
+        return Err(SmimeError::Internal("ML-KEM-1024 ciphertext".into()));
+    }
+    let mlkem_ss = Secret(mlkem_ss);
+    let mut eph = SecretBuf(vec![0u8; pqc::X448_LEN]);
+    rand_bytes(&mut eph.0).map_err(|e| SmimeError::Internal(e.to_string()))?;
+    let trad_ct = pqc::x448_public(&eph.0)?;
+    let trad_ss = SecretBuf(pqc::x448_dh(&eph.0, trad_pk)?);
+    let ss = combine_with(&mlkem_ss.0, &trad_ss.0, &trad_ct, trad_pk, COMPOSITE_LABEL_X448)?;
+    ct.extend_from_slice(&trad_ct);
+    Ok((ss, ct))
+}
+
+/// `id-MLKEM1024-X448-SHA3-256` Decaps (draft -24, §3.3). `secret` is
+/// `ML-KEM seed (64) || X448 private (56)`; `tradPK` comes from our own
+/// stored public key.
+fn high_decaps(secret: &[u8], public: &[u8], ct: &[u8]) -> Result<Secret> {
+    if secret.len() != pqc::MLKEM_SEED_LEN + pqc::X448_LEN
+        || public.len() != pqc::MLKEM1024_EK_LEN + pqc::X448_LEN
+    {
+        return Err(SmimeError::InvalidKey("hybrid key".into()));
+    }
+    if ct.len() != Scheme::MlKem1024X448.ciphertext_len() {
+        return Err(SmimeError::MalformedMessage);
+    }
+    let (mlkem_ct, trad_ct) = ct.split_at(pqc::MLKEM1024_CT_LEN);
+    let (seed, x_secret) = secret.split_at(pqc::MLKEM_SEED_LEN);
+    let mlkem_ss = Secret(pqc::mlkem_decaps_as(EvpPkeyType::MlKem1024, seed, mlkem_ct)?);
+    let trad_ss = SecretBuf(pqc::x448_dh(x_secret, trad_ct)?);
+    combine_with(
+        &mlkem_ss.0,
+        &trad_ss.0,
+        trad_ct,
+        &public[pqc::MLKEM1024_EK_LEN..],
+        COMPOSITE_LABEL_X448,
     )
 }
 
@@ -644,6 +720,10 @@ fn kem_encaps(scheme: Scheme, public: &[u8]) -> Result<(SecretBuf, Vec<u8>)> {
             (ss.into(), ct)
         }
         Scheme::X25519MlKem768 => mlx_encaps(public)?,
+        Scheme::MlKem1024X448 => {
+            let (ss, ct) = high_encaps(public)?;
+            (ss.into(), ct)
+        }
     })
 }
 
@@ -652,6 +732,7 @@ fn kem_decaps(scheme: Scheme, secret: &[u8], public: &[u8], ct: &[u8]) -> Result
         Scheme::X25519 => x25519_decaps(secret, ct)?.into(),
         Scheme::MlKem768X25519 => hybrid_decaps(secret, public, ct)?.into(),
         Scheme::X25519MlKem768 => mlx_decaps(secret, ct)?,
+        Scheme::MlKem1024X448 => high_decaps(secret, public, ct)?.into(),
     })
 }
 

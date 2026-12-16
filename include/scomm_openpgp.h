@@ -20,7 +20,8 @@ int32_t scomm_openpgp_inspect(
     uint8_t **json_out, size_t *json_len);
 
 /* Profiles: 0 = Curve25519 v4, 1 = PQC v6, 2 = Curve25519 v6.
- * ABI 7 adds 3/4/5 = P-256/P-384/P-521 v4, 6/7/8 = those curves v6. */
+ * ABI 7 adds 3/4/5 = P-256/P-384/P-521 v4, 6/7/8 = those curves v6.
+ * ABI 10 adds 9 = PQC v6 "High" (ML-DSA-87+Ed448, ML-KEM-1024+X448). */
 int32_t scomm_openpgp_generate(
     const uint8_t *userid, size_t userid_len,
     const uint8_t *passphrase, size_t passphrase_len,
@@ -36,6 +37,19 @@ int32_t scomm_openpgp_generate_with_validity(
     const uint8_t *passphrase, size_t passphrase_len,
     int32_t profile,
     uint32_t validity_years,
+    uint8_t **public_out, size_t *public_len,
+    uint8_t **secret_out, size_t *secret_len,
+    uint8_t **json_out, size_t *json_len);
+
+/* ABI 10. As scomm_openpgp_generate_with_validity, with only the capabilities
+ * asked for: bit 1 signing, bit 2 encryption (3 is both, the earlier
+ * layout). 0 or unknown bits are refused. The primary key is certification-only. */
+int32_t scomm_openpgp_generate_with_capabilities(
+    const uint8_t *userid, size_t userid_len,
+    const uint8_t *passphrase, size_t passphrase_len,
+    int32_t profile,
+    uint32_t validity_years,
+    uint32_t capabilities,
     uint8_t **public_out, size_t *public_len,
     uint8_t **secret_out, size_t *secret_len,
     uint8_t **json_out, size_t *json_len);

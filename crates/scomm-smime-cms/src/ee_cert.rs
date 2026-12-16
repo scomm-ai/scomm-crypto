@@ -280,7 +280,11 @@ fn reissued(entry: &KeyEntry, userid: &str, old: &X509Ref) -> Result<Option<Stri
         }
         alg if is_pqc_catalog(alg) && entry.purpose == "signing" => {
             let seed = b64_decode(entry.pkcs8_b64.as_ref().unwrap())?;
-            (crate::pqc::mldsa_pkey(&seed)?, Usage::Signing, None)
+            (
+                crate::pqc::mldsa_pkey(&seed, crate::pqc::MlDsa::of(alg))?,
+                Usage::Signing,
+                None,
+            )
         }
         alg => {
             if let Some(curve) = crate::ec::Curve::from_encryption(alg) {

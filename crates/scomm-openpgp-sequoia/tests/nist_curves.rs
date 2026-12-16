@@ -19,6 +19,7 @@ fn nist_curves_roundtrip() {
                 profile,
                 passphrase: Some("curve-test".into()),
                 validity_years: Some(2),
+                ..Default::default()
             })
             .unwrap();
         let cert = Cert::from_bytes(&key.public).unwrap();

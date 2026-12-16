@@ -23,6 +23,7 @@ fn generate(pgp: &SequoiaOpenPgp, profile: KeyProfile) -> GeneratedKey {
         profile,
         passphrase: Some(PASS.into()),
         validity_years: Some(1),
+        ..Default::default()
     })
     .unwrap()
 }

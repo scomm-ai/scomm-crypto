@@ -97,6 +97,7 @@ fn sign_algorithm(name: &[u8]) -> Result<&'static str> {
     [
         ALG_ED25519,
         ALG_MLDSA65,
+        ALG_MLDSA87,
         ALG_HYBRID_MLDSA65,
         ALG_RSA_PSS,
         ALG_RSA_PKCS1,
@@ -322,6 +323,51 @@ pub unsafe extern "C" fn scomm_smime_generate_with_validity(
     json_out: *mut *mut u8,
     json_len: *mut usize,
 ) -> i32 {
+    scomm_smime_generate_with_capabilities(
+        userid,
+        userid_len,
+        passphrase,
+        passphrase_len,
+        profile,
+        validity_years,
+        GENERATE_SIGN | GENERATE_ENCRYPT,
+        public_out,
+        public_len,
+        secret_out,
+        secret_len,
+        json_out,
+        json_len,
+    )
+}
+
+/// `capabilities` bit for the signing entry.
+pub const GENERATE_SIGN: u32 = 1;
+/// `capabilities` bit for the encryption entry.
+pub const GENERATE_ENCRYPT: u32 = 2;
+
+/// ABI 24. As `scomm_smime_generate_with_validity`, keeping only the
+/// entries `capabilities` names for the classical profiles. 0 or unknown
+/// bits are refused.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_generate_with_capabilities(
+    userid: *const u8,
+    userid_len: usize,
+    passphrase: *const u8,
+    passphrase_len: usize,
+    profile: i32,
+    validity_years: u32,
+    capabilities: u32,
+    public_out: *mut *mut u8,
+    public_len: *mut usize,
+    secret_out: *mut *mut u8,
+    secret_len: *mut usize,
+    json_out: *mut *mut u8,
+    json_len: *mut usize,
+) -> i32 {
+    if capabilities == 0 || capabilities & !(GENERATE_SIGN | GENERATE_ENCRYPT) != 0 {
+        set_error("unknown key capabilities".into());
+        return SmimeError::InvalidArgument("capabilities".into()).code();
+    }
     let userid = String::from_utf8_lossy(read_slice(userid, userid_len)).into_owned();
     let pass = if passphrase.is_null() || passphrase_len == 0 {
         None
@@ -336,6 +382,8 @@ pub unsafe extern "C" fn scomm_smime_generate_with_validity(
         4 => KeyProfile::ClassicalP256,
         5 => KeyProfile::ClassicalP384,
         6 => KeyProfile::ClassicalP521,
+        7 => KeyProfile::PqcEncryptionHigh,
+        8 => KeyProfile::PqcSigningHigh,
         _ => {
             set_error("unknown key profile".into());
             return SmimeError::InvalidArgument("profile".into()).code();
@@ -348,6 +396,8 @@ pub unsafe extern "C" fn scomm_smime_generate_with_validity(
             passphrase: pass,
             profile,
             validity_years: (validity_years != 0).then_some(validity_years),
+            sign: capabilities & GENERATE_SIGN != 0,
+            encrypt: capabilities & GENERATE_ENCRYPT != 0,
         })?;
         unsafe {
             write_buf(&generated.public, public_out, public_len);
@@ -1548,7 +1598,7 @@ pub extern "C" fn scomm_smime_max_plaintext_len() -> usize {
 /// Referenced by `libscomm_openpgp` so the linker keeps these CMS exports
 /// in the one client library.
 pub fn link_anchor() -> usize {
-    let exports: [*const (); 66] = [
+    let exports: [*const (); 67] = [
         scomm_smime_buffer_free as *const (),
         scomm_smime_last_error as *const (),
         scomm_smime_inspect as *const (),
@@ -1578,6 +1628,7 @@ pub fn link_anchor() -> usize {
         scomm_smime_max_plaintext_len as *const (),
         scomm_smime_remove_entries as *const (),
         scomm_smime_generate_with_validity as *const (),
+        scomm_smime_generate_with_capabilities as *const (),
         scomm_smime_import as *const (),
         scomm_smime_create_csr as *const (),
         scomm_smime_pop_sign_raw as *const (),

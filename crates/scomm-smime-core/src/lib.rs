@@ -72,4 +72,4 @@ pub use types::*;
 ///     with device keys uses implicit rejection; signatures made with device
 ///     keys are verified before they are returned; buffers are wiped when
 ///     freed; test-only store names need the `test-stores` feature.
-pub const ABI_VERSION: u32 = 23;
+pub const ABI_VERSION: u32 = 24;

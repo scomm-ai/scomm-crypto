@@ -13,7 +13,8 @@ use sequoia_openpgp::cert::CipherSuite;
 use sequoia_openpgp::packet::signature::SignatureBuilder;
 use sequoia_openpgp::packet::{key, Key};
 use sequoia_openpgp::types::{
-    AEADAlgorithm, Curve, Features, PublicKeyAlgorithm, SignatureType, SymmetricAlgorithm,
+    AEADAlgorithm, Curve, Features, KeyFlags, PublicKeyAlgorithm, SignatureType,
+    SymmetricAlgorithm,
 };
 use sequoia_openpgp::Cert;
 use sequoia_openpgp::KeyHandle;
@@ -73,7 +74,31 @@ impl OpenPgpProvider for SequoiaOpenPgp {
                 "userid is required (e.g. Name <user@example.com>)".into(),
             ));
         }
-        let mut builder = CertBuilder::general_purpose(Some(options.userid.as_str()));
+        if !options.sign && !options.encrypt {
+            return Err(OpenPgpError::InvalidArgument(
+                "choose signing, encryption, or both".into(),
+            ));
+        }
+        // CertBuilder::general_purpose's layout, with only the subkeys asked
+        // for: a certification-only primary, then a signing and/or an
+        // encryption subkey. An encryption-only certificate keeps the
+        // primary for its binding signatures but cannot sign mail.
+        let mut builder = CertBuilder::new()
+            .set_primary_key_flags(KeyFlags::empty().set_certification())
+            .set_validity_period(std::time::Duration::new(3 * 52 * 7 * 24 * 60 * 60, 0))
+            .add_userid(options.userid.as_str());
+        if options.sign {
+            builder = builder.add_signing_subkey();
+        }
+        if options.encrypt {
+            builder = builder.add_subkey(
+                KeyFlags::empty()
+                    .set_transport_encryption()
+                    .set_storage_encryption(),
+                None,
+                None,
+            );
+        }
         if let Some(years) = options.validity_years {
             if !(MIN_VALIDITY_YEARS..=MAX_VALIDITY_YEARS).contains(&years) {
                 return Err(OpenPgpError::InvalidArgument("validity_years".into()));
@@ -122,6 +147,10 @@ impl OpenPgpProvider for SequoiaOpenPgp {
                 .set_profile(Profile::RFC9580)
                 .map_err(|e| OpenPgpError::UnsupportedAlgorithm(e.to_string()))?
                 .set_cipher_suite(CipherSuite::MLDSA65_Ed25519),
+            KeyProfile::Rfc9980MlDsa87 => builder
+                .set_profile(Profile::RFC9580)
+                .map_err(|e| OpenPgpError::UnsupportedAlgorithm(e.to_string()))?
+                .set_cipher_suite(CipherSuite::MLDSA87_Ed448),
         };
         if let Some(ref pw) = options.passphrase {
             if !pw.is_empty() {
@@ -131,7 +160,7 @@ impl OpenPgpProvider for SequoiaOpenPgp {
         let (mut cert, _revocation) = builder
             .generate()
             .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
-        if options.profile == KeyProfile::Rfc9980MlDsa65 {
+        if options.profile.is_pqc() {
             cert = advertise_pq_preferences(cert, options.passphrase.as_deref())?;
         }
         reject_librepgp(&cert)?;

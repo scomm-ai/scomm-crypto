@@ -16,6 +16,9 @@ const int scommSmimeAbiTrust = 3;
 /// [ScommSmime.removeEntries].
 const int scommSmimeAbiPqcOnly = 4;
 
+/// [ScommSmime.generateKey] with `sign` or `encrypt` false.
+const int scommSmimeAbiCapabilities = 24;
+
 /// Lowest native ABI with [ScommSmime.importFiles].
 const int scommSmimeAbiImport = 6;
 
@@ -592,6 +595,36 @@ typedef _GenerateValidityD = int Function(
   ffi.Pointer<ffi.Uint8>,
   int,
   ffi.Pointer<ffi.Uint8>,
+  int,
+  int,
+  int,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _GenerateCapsN = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Int32,
+  ffi.Uint32,
+  ffi.Uint32,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _GenerateCapsD = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
   int,
   int,
   int,
@@ -1371,6 +1404,13 @@ class ScommSmime {
     'scomm_smime_generate_with_validity',
   );
 
+  /// ABI 24. Looked up only when [generateKey] is asked for one
+  /// capability, so older native libraries still load.
+  late final _GenerateCapsD _generateWithCapabilities =
+      _lib.lookupFunction<_GenerateCapsN, _GenerateCapsD>(
+    'scomm_smime_generate_with_capabilities',
+  );
+
   /// [validityYears] (1 to 10) sets how long the key or its certificates
   /// stay valid from now. Null keeps the native default.
   GeneratedSmimeKey generateKey({
@@ -1378,8 +1418,16 @@ class ScommSmime {
     String passphrase = '',
     int? validityYears,
     SmimeKeyProfile profile = SmimeKeyProfile.classical,
+    bool sign = true,
+    bool encrypt = true,
   }) {
+    if (!sign && !encrypt) {
+      throw ArgumentError('Choose signing, encryption, or both.');
+    }
+    final capabilities = (sign ? 1 : 0) | (encrypt ? 2 : 0);
+    if (capabilities != 3) _requireAbi(scommSmimeAbiCapabilities);
     if (profile.wire >= 4) _requireAbi(8);
+    if (profile.wire >= 7) _requireAbi(scommSmimeAbiCapabilities);
     if (profile == SmimeKeyProfile.pqcEncryption ||
         profile == SmimeKeyProfile.pqcSigning) {
       _requireAbi(scommSmimeAbiPqcOnly);
@@ -1393,13 +1441,15 @@ class ScommSmime {
       final secLen = arena<ffi.Size>();
       final jsonPtr = arena<ffi.Pointer<ffi.Uint8>>();
       final jsonLen = arena<ffi.Size>();
-      final code = validityYears == null
-          ? _generate(
+      final code = capabilities != 3
+          ? _generateWithCapabilities(
               user.ptr,
               user.len,
               pass.ptr,
               pass.len,
               profile.wire,
+              validityYears ?? 0,
+              capabilities,
               pubPtr,
               pubLen,
               secPtr,
@@ -1407,20 +1457,34 @@ class ScommSmime {
               jsonPtr,
               jsonLen,
             )
-          : _generateWithValidity(
-              user.ptr,
-              user.len,
-              pass.ptr,
-              pass.len,
-              profile.wire,
-              validityYears,
-              pubPtr,
-              pubLen,
-              secPtr,
-              secLen,
-              jsonPtr,
-              jsonLen,
-            );
+          : validityYears == null
+              ? _generate(
+                  user.ptr,
+                  user.len,
+                  pass.ptr,
+                  pass.len,
+                  profile.wire,
+                  pubPtr,
+                  pubLen,
+                  secPtr,
+                  secLen,
+                  jsonPtr,
+                  jsonLen,
+                )
+              : _generateWithValidity(
+                  user.ptr,
+                  user.len,
+                  pass.ptr,
+                  pass.len,
+                  profile.wire,
+                  validityYears,
+                  pubPtr,
+                  pubLen,
+                  secPtr,
+                  secLen,
+                  jsonPtr,
+                  jsonLen,
+                );
       if (code != 0) {
         throw ScommSmimeException(code, _readLastError());
       }
