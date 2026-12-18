@@ -227,8 +227,12 @@ impl DecryptionHelper for Helper {
                 continue;
             };
             for pkesk in pkesks {
-                if pkesk
-                    .decrypt(&mut pair, sym_algo)
+                // Sequoia cannot open algorithm 36 in a v3 PKESK (FUN-01).
+                let opened = match crate::v3_mlkem1024::decrypt(pkesk, &mut pair) {
+                    Some(result) => result.ok(),
+                    None => pkesk.decrypt(&mut pair, sym_algo),
+                };
+                if opened
                     .map(|(algo, sk)| decrypt(algo, &sk))
                     .unwrap_or(false)
                 {

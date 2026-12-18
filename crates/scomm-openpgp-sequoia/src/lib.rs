@@ -8,7 +8,7 @@ use sequoia_openpgp::crypto::{mpi, Password};
 use sequoia_openpgp::parse::Parse;
 use sequoia_openpgp::policy::StandardPolicy;
 use sequoia_openpgp::serialize::stream::{Armorer, Encryptor, LiteralWriter, Message, Signer};
-use sequoia_openpgp::serialize::SerializeInto;
+use sequoia_openpgp::serialize::{Serialize, SerializeInto};
 use sequoia_openpgp::cert::CipherSuite;
 use sequoia_openpgp::packet::signature::SignatureBuilder;
 use sequoia_openpgp::packet::{key, Key};
@@ -29,6 +29,7 @@ pub use decrypt::{decrypt, verify_detached_with_details, DecryptOutcome};
 pub use inspect::{inspect_public_envelope, PublicEnvelope, PublicPacket};
 mod policy;
 mod pop;
+mod v3_mlkem1024;
 
 pub use policy::{decrypt_policy, generate_policy};
 
@@ -498,14 +499,41 @@ fn encrypt_message(
             recipients.extend(pq);
         }
     }
+    // Sequoia writes SEIPDv1 unless every recipient advertises SEIPDv2, and it
+    // refuses ML-KEM-1024+X448 there. RFC 9980 4.3.1 allows it, so such a
+    // message wraps its keys here, all to one session key (audit FUN-01).
+    let seipdv1 = !recipients
+        .iter()
+        .all(|ka| ka.valid_cert().features().is_some_and(|f| f.supports_seipdv2()));
+    let own_pkesks = seipdv1
+        && recipients
+            .iter()
+            .any(|ka| u8::from(ka.key().pk_algo()) == ALG_ML_KEM_1024_X448);
     let mut sink = Vec::new();
     {
         let message = Message::new(&mut sink);
-        let message = maybe_armor(message, options.armored, SequoiaArmorKind::Message)?;
-        let message = Encryptor::for_recipients(message, recipients)
-            .symmetric_algo(SymmetricAlgorithm::AES256)
-            .build()
+        let mut message = maybe_armor(message, options.armored, SequoiaArmorKind::Message)?;
+        let message = if own_pkesks {
+            let algo = SymmetricAlgorithm::AES256;
+            let session_key = sequoia_openpgp::crypto::SessionKey::new(
+                algo.key_size().map_err(|e| OpenPgpError::Internal(e.to_string()))?,
+            )
             .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
+            for ka in &recipients {
+                let pkesk = v3_mlkem1024::pkesk(algo, &session_key, ka.key())
+                    .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
+                sequoia_openpgp::Packet::from(pkesk)
+                    .serialize(&mut message)
+                    .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
+            }
+            Encryptor::with_session_key(message, algo, session_key)
+                .and_then(|e| e.build())
+        } else {
+            Encryptor::for_recipients(message, recipients)
+                .symmetric_algo(SymmetricAlgorithm::AES256)
+                .build()
+        }
+        .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
         let message = if let Some(keypair) = signing {
             Signer::new(message, keypair)
                 .map_err(|e| OpenPgpError::Internal(e.to_string()))?
