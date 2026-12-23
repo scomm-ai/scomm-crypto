@@ -71,12 +71,10 @@ jobs:
               {"os": "ubuntu-latest", "target": "i686-unknown-linux-gnu", "lib": "libscomm_crypto.so"},
               {"os": "ubuntu-latest", "target": "aarch64-unknown-linux-gnu", "lib": "libscomm_crypto.so"},
               {"os": "macos-latest", "target": "aarch64-apple-darwin", "lib": "libscomm_crypto.dylib"},
-              {"os": "macos-latest", "target": "x86_64-apple-darwin", "lib": "libscomm_crypto.dylib"},
           ]
           ios_all = [
               {"target": "aarch64-apple-ios", "sdk": "iphoneos"},
               {"target": "aarch64-apple-ios-sim", "sdk": "iphonesimulator"},
-              {"target": "x86_64-apple-ios", "sdk": "iphonesimulator"},
           ]
           if event == "workflow_dispatch":
               raw = os.environ["ANDROID_IN"].strip()
@@ -144,8 +142,6 @@ jobs:
           CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_LINKER: i686-linux-gnu-gcc
           CC_i686_unknown_linux_gnu: i686-linux-gnu-gcc
           AR_i686_unknown_linux_gnu: i686-linux-gnu-ar
-          CFLAGS_x86_64_apple_darwin: -arch x86_64
-          CC_x86_64_apple_darwin: clang
         run: cargo build --locked --release --target ${{ matrix.target }} -p scomm-openpgp-ffi
       - uses: actions/upload-artifact@v4
         with:
@@ -244,7 +240,7 @@ jobs:
           set -euo pipefail
           work="$RUNNER_TEMP/crypto-xcframework"
           rm -rf "$work"
-          mkdir -p "$work/ios-arm64" "$work/ios-arm64_x86_64-simulator" "$work/sim"
+          mkdir -p "$work/ios-arm64" "$work/ios-arm64-simulator"
 
           make_framework() {
             local src="$1"
@@ -289,17 +285,14 @@ jobs:
           }
 
           device="ios-dylibs/aarch64-apple-ios/libscomm_crypto.dylib"
-          sim_arm="ios-dylibs/aarch64-apple-ios-sim/libscomm_crypto.dylib"
-          sim_x64="ios-dylibs/x86_64-apple-ios/libscomm_crypto.dylib"
+          sim="ios-dylibs/aarch64-apple-ios-sim/libscomm_crypto.dylib"
           test -f "$device"
-          test -f "$sim_arm"
-          test -f "$sim_x64"
-          lipo -create "$sim_arm" "$sim_x64" -output "$work/sim/libscomm_crypto.dylib"
+          test -f "$sim"
           make_framework "$device" "$work/ios-arm64" "iPhoneOS"
-          make_framework "$work/sim/libscomm_crypto.dylib" "$work/ios-arm64_x86_64-simulator" "iPhoneSimulator"
+          make_framework "$sim" "$work/ios-arm64-simulator" "iPhoneSimulator"
           xcodebuild -create-xcframework \
             -framework "$work/ios-arm64/libscomm_crypto.framework" \
-            -framework "$work/ios-arm64_x86_64-simulator/libscomm_crypto.framework" \
+            -framework "$work/ios-arm64-simulator/libscomm_crypto.framework" \
             -output "$work/libscomm_crypto.xcframework"
           cp -R "$work/libscomm_crypto.xcframework" "$RUNNER_TEMP/libscomm_crypto.xcframework"
       - uses: actions/upload-artifact@v4
@@ -378,7 +371,7 @@ jobs:
             mv prebuilt/ios-xcframework "$framework_dest"
           fi
           if [ -d "$framework_dest" ]; then
-            rm -rf prebuilt/aarch64-apple-ios prebuilt/aarch64-apple-ios-sim prebuilt/x86_64-apple-ios
+            rm -rf prebuilt/aarch64-apple-ios prebuilt/aarch64-apple-ios-sim
           fi
           git add prebuilt
           if [ -d dart/scomm_crypto/ios/scomm_crypto/Frameworks ]; then

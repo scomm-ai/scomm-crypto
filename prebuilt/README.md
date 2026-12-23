@@ -23,11 +23,10 @@ iOS is not a loose dylib. CI wraps the device and simulator slices into
 | `x86_64-unknown-linux-gnu` | `libscomm_crypto.so` |
 | `i686-unknown-linux-gnu` | `libscomm_crypto.so` |
 | `aarch64-unknown-linux-gnu` | `libscomm_crypto.so` |
-| `x86_64-apple-darwin` | `libscomm_crypto.dylib` |
 | `aarch64-apple-darwin` | `libscomm_crypto.dylib` |
 | `x86_64-linux-android` | `libscomm_crypto.so` |
 | `i686-linux-android` | `libscomm_crypto.so` |
 | `aarch64-linux-android` | `libscomm_crypto.so` |
 | `armv7-linux-androideabi` | `libscomm_crypto.so` |
 | `aarch64-apple-ios` | `dart/scomm_crypto/ios/scomm_crypto/Frameworks/libscomm_crypto.xcframework` (device slice) |
-| `aarch64-apple-ios-sim`, `x86_64-apple-ios` | same xcframework (simulator slice) |
+| `aarch64-apple-ios-sim` | same xcframework (simulator slice) |
