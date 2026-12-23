@@ -38,6 +38,10 @@ Service, Android Keystore), and signs and decrypts by key id. No
 `scomm_vault_*` call returns a private key; exports for the user are encrypted
 under the user's password. See `include/scomm_vault.h`.
 
+It is the reference implementation of CKVF. The container code itself is the
+[`ckvf`](https://github.com/scomm-public/ckvf/tree/main/packages/rust) crate,
+pinned in `crates/scomm-vault/Cargo.toml`; change the format there.
+
 ## Build and test
 
 ```bash

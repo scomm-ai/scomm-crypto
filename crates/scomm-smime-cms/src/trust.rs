@@ -390,8 +390,8 @@ pub(crate) struct Judged {
     pub detail: Option<&'static str>,
     /// `SignatureVerdict::trust_source`.
     pub source: Option<&'static str>,
-    /// The system knows the certificate is revoked.
-    revoked: bool,
+    /// What the system knows about the certificate's revocation.
+    system_revocation: RevocationStatus,
 }
 
 impl Judged {
@@ -402,9 +402,15 @@ impl Judged {
             Some(issuer) => revocation::revocation_of(cert, issuer, message, judged_at()),
             None => Revocation::default(),
         };
-        if self.revoked && known.status != RevocationStatus::Revoked {
+        // A revocation wins, then the answer that comes with its date.
+        let system = self.system_revocation;
+        if known.status != RevocationStatus::Revoked
+            && (system == RevocationStatus::Revoked
+                || system == RevocationStatus::Good
+                    && known.status == RevocationStatus::NotChecked)
+        {
             return Revocation {
-                status: RevocationStatus::Revoked,
+                status: system,
                 source: Some(RevocationSource::System),
                 ..Revocation::default()
             };
@@ -446,7 +452,7 @@ pub(crate) fn chain_status(
         issuer: None,
         detail: None,
         source: None,
-        revoked: false,
+        system_revocation: RevocationStatus::NotChecked,
     };
     if let Some(outside) = outside_validity(cert) {
         return judged(outside);
@@ -454,13 +460,13 @@ pub(crate) fn chain_status(
     match ostrust::verdict(cert, untrusted, purpose, VERIFY_AT.get().unwrap_or(0)) {
         OsVerdict::Trusted {
             added_by_user,
-            revoked,
+            revocation,
             issuer,
         } => {
             return Judged {
                 issuer,
                 source: Some(if added_by_user { "system-added" } else { "system" }),
-                revoked,
+                system_revocation: revocation,
                 ..judged(ChainStatus::TrustedRoot)
             }
         }

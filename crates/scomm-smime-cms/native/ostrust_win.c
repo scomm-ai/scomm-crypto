@@ -71,6 +71,23 @@ static int judge(PCCERT_CHAIN_CONTEXT chain, scomm_trust_info *info) {
     return error ? SCOMM_TRUST_REFUSED : SCOMM_TRUST_TRUSTED;
 }
 
+/* Whether current revocation data of this computer covers every certificate
+ * below the root. A certificate without a CRL or OCSP address has none. */
+static int known_good(PCCERT_CHAIN_CONTEXT chain) {
+    PCERT_SIMPLE_CHAIN first = chain->rgpChain[0];
+    DWORD i;
+    if (first->cElement < 2 ||
+        chain->TrustStatus.dwErrorStatus &
+            (CERT_TRUST_REVOCATION_STATUS_UNKNOWN |
+             CERT_TRUST_IS_OFFLINE_REVOCATION | CERT_TRUST_IS_REVOKED))
+        return 0;
+    for (i = 0; i + 1 < first->cElement; i++) {
+        PCERT_REVOCATION_INFO info = first->rgpElement[i]->pRevocationInfo;
+        if (info == NULL || info->dwRevocationResult != 0) return 0;
+    }
+    return 1;
+}
+
 int scomm_os_trust(const scomm_der *certs, size_t count, int64_t at,
                    scomm_trust_info *info) {
     LPSTR usage = szOID_PKIX_KP_EMAIL_PROTECTION;
@@ -118,6 +135,7 @@ int scomm_os_trust(const scomm_der *certs, size_t count, int64_t at,
     if (result == SCOMM_TRUST_TRUSTED) {
         PCERT_SIMPLE_CHAIN first = chain->rgpChain[0];
         info->added_by_user = added_by_user(chain);
+        info->not_revoked = known_good(chain);
         if (first->cElement > 1) {
             PCCERT_CONTEXT issuer = first->rgpElement[1]->pCertContext;
             info->issuer = malloc(issuer->cbCertEncoded);

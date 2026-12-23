@@ -298,6 +298,7 @@ fn path_b_judges_chain_purpose_validity_and_e_mail() {
     org_anchors();
     clear_trust_roots();
     revocation();
+    what_the_system_knows_about_revocation();
     clear_trust_roots();
 }
 
@@ -711,4 +712,38 @@ fn revocation() {
     let request = ocsp_request(&pem(&[&good.cert]), &pem(&[&root.cert])).unwrap();
     assert_eq!(request[0], 0x30);
     clear_revocation();
+}
+
+/// A revocation wins over every "good"; an answer with a date wins over the
+/// system's "good", which has none.
+fn what_the_system_knows_about_revocation() {
+    use RevocationStatus::*;
+    let ca = issue("ca", None, true, None, (-10, 100));
+    let leaf = issue("bob@example.com", Some(&ca), false, Some(Leaf::Sign), (-10, 100));
+    let asked = |system, crl: Option<Vec<u8>>| {
+        let judged = Judged {
+            status: ChainStatus::TrustedRoot,
+            org_anchor_id: None,
+            issuer: Some(ca.cert.clone()),
+            detail: None,
+            source: Some("system"),
+            system_revocation: system,
+        };
+        crate::revocation::clear_revocation();
+        if let Some(crl) = crl {
+            crate::add_revocation(&crl, RevocationSource::Imported).unwrap();
+        }
+        let r = judged.revocation(&leaf.cert, &[]);
+        crate::revocation::clear_revocation();
+        (r.status, r.source)
+    };
+    let good = || Some(crl(&ca, &[], (-1, 10)));
+    let bad = || Some(crl(&ca, &[(&leaf.cert, 5, 1)], (-1, 10)));
+    let (system, imported) = (Some(RevocationSource::System), Some(RevocationSource::Imported));
+    assert_eq!(asked(NotChecked, None), (NotChecked, None));
+    assert_eq!(asked(Good, None), (Good, system));
+    assert_eq!(asked(Revoked, None), (Revoked, system));
+    assert_eq!(asked(Good, good()), (Good, imported));
+    assert_eq!(asked(Good, bad()), (Revoked, imported));
+    assert_eq!(asked(Revoked, good()), (Revoked, system));
 }

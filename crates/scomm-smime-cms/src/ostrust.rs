@@ -5,14 +5,14 @@
 
 use openssl::stack::StackRef;
 use openssl::x509::{X509Ref, X509};
-use scomm_smime_core::{CertPurpose, ChainStatus};
+use scomm_smime_core::{CertPurpose, ChainStatus, RevocationStatus};
 
 pub(crate) enum OsVerdict {
     Trusted {
         /// The CA was added on this device, by its user or administrator.
         added_by_user: bool,
-        /// The system knows the certificate itself is revoked.
-        revoked: bool,
+        /// What the system knows about the certificate, without asking online.
+        revocation: RevocationStatus,
         issuer: Option<X509>,
     },
     /// The system knows the CA, and says no.
@@ -37,6 +37,7 @@ mod platform {
     struct Info {
         added_by_user: i32,
         leaf_revoked: i32,
+        not_revoked: i32,
         issuer: *mut u8,
         issuer_len: usize,
     }
@@ -63,6 +64,7 @@ mod platform {
         let mut info = Info {
             added_by_user: 0,
             leaf_revoked: 0,
+            not_revoked: 0,
             issuer: ptr::null_mut(),
             issuer_len: 0,
         };
@@ -76,7 +78,13 @@ mod platform {
         match result {
             1 => OsVerdict::Trusted {
                 added_by_user: info.added_by_user != 0,
-                revoked: info.leaf_revoked != 0,
+                revocation: if info.leaf_revoked != 0 {
+                    RevocationStatus::Revoked
+                } else if info.not_revoked != 0 {
+                    RevocationStatus::Good
+                } else {
+                    RevocationStatus::NotChecked
+                },
                 issuer: issuer.flatten(),
             },
             2 => OsVerdict::Refused(ChainStatus::RefusedBySystem),
@@ -165,7 +173,7 @@ mod lists {
                 let root = chain.root.and_then(|r| r.to_der().ok());
                 return OsVerdict::Trusted {
                     added_by_user: root.is_some_and(|r| self.added.contains(&r)),
-                    revoked: false,
+                    revocation: RevocationStatus::NotChecked,
                     issuer: chain.issuer,
                 };
             }

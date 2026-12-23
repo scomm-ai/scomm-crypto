@@ -184,6 +184,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "ckvf"
+version = "0.2.0"
+source = "git+https://github.com/scomm-public/ckvf?rev=4f13221403aa7597f0cafbb64933a87a1a6a8106#4f13221403aa7597f0cafbb64933a87a1a6a8106"
+dependencies = [
+ "foreign-types",
+ "openssl",
+ "openssl-sys",
+ "serde_json",
+]
+
+[[package]]
 name = "clang-sys"
 version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1121,6 +1132,7 @@ name = "scomm-vault"
 version = "0.1.0"
 dependencies = [
  "cc",
+ "ckvf",
  "openssl",
  "openssl-sys",
  "ossl",

@@ -7,7 +7,6 @@
 //! stores the container.
 
 pub mod change;
-pub mod ckvf;
 pub mod error;
 pub mod export;
 mod extensions;
@@ -20,5 +19,6 @@ pub mod request;
 pub mod session;
 pub mod stage;
 
+pub use ckvf;
 pub use error::{Result, VaultError};
 pub use session::{close, open, session, Session};

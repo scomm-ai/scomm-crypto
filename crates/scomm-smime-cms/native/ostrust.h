@@ -21,6 +21,8 @@ typedef struct {
 typedef struct {
     int added_by_user;  /* the CA was added on this device */
     int leaf_revoked;   /* the system knows the certificate is revoked */
+    int not_revoked;    /* the system has current data for the whole chain,
+                           and none of it is revoked */
     uint8_t *issuer;    /* DER, malloc; the caller frees it */
     size_t issuer_len;
 } scomm_trust_info;
