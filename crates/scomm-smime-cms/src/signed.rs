@@ -1091,6 +1091,7 @@ pub(crate) fn verify_with_algorithms(
         revocation: judged.revocation(cert, &revocation::carried(der)),
         issuer_cert_pem: judged.issuer_pem(),
         chain,
+        trust_source: judged.source,
         org_anchor_id: judged.org_anchor_id,
         email_match: sender.map(|e| email_match(cert, e)),
         weak_algorithm: main.weak_digest || half.is_some_and(|h| h.weak_digest) || weak_key,

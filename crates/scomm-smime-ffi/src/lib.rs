@@ -172,6 +172,7 @@ fn chain_name(c: ChainStatus) -> &'static str {
         ChainStatus::Expired => "expired",
         ChainStatus::NotYetValid => "not-yet-valid",
         ChainStatus::WrongPurpose => "wrong-purpose",
+        ChainStatus::RefusedBySystem => "refused-by-system",
     }
 }
 
@@ -195,6 +196,7 @@ fn revocation_json(r: &Revocation) -> serde_json::Value {
             RevocationSource::Message => "message",
             RevocationSource::Imported => "imported",
             RevocationSource::Fetched => "fetched",
+            RevocationSource::System => "system",
         }),
         "kind": r.kind.map(|k| match k {
             RevocationKind::Crl => "crl",
@@ -216,6 +218,7 @@ fn verdict_json(v: &SignatureVerdict) -> String {
         "signer_cert_pem": v.signer_cert_pem,
         "encryption_cert_pem": v.encryption_cert_pem,
         "chain": chain_name(v.chain),
+        "trust_source": v.trust_source,
         "org_anchor_id": v.org_anchor_id,
         "chain_top_ca_pem": v.chain_top_ca_pem,
         "email_match": v.email_match,
@@ -984,6 +987,7 @@ pub unsafe extern "C" fn scomm_smime_check_certificate(
         let c = check_certificate(&cert_pem, email.as_deref(), purpose)?;
         let text = json!({
             "chain": chain_name(c.chain),
+            "trust_source": c.trust_source,
             "org_anchor_id": c.org_anchor_id,
             "email_match": c.email_match,
             "revocation": revocation_name(c.revocation.status),

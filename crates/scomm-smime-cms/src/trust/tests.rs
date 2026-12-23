@@ -17,12 +17,12 @@ use crate::bundle::{b64_encode, KeyEntry};
 use crate::cms_envelop::verify_detached;
 use crate::signed::{sign, SignAlg};
 
-struct Issued {
-    cert: X509,
+pub(crate) struct Issued {
+    pub cert: X509,
     key: PKey<Private>,
 }
 
-enum Leaf {
+pub(crate) enum Leaf {
     Sign,
     Encrypt,
     ServerOnly,
@@ -40,7 +40,7 @@ fn name(cn: &str) -> openssl::x509::X509Name {
 
 /// A certificate for `cn`, signed by `issuer` (self-signed when `None`).
 /// `days` is the validity window relative to now.
-fn issue(
+pub(crate) fn issue(
     cn: &str,
     issuer: Option<&Issued>,
     ca: bool,
@@ -245,6 +245,7 @@ fn path_b_judges_chain_purpose_validity_and_e_mail() {
             CertPurpose::SmimeSign
         ),
         CertCheck {
+            trust_source: Some("built-in"),
             chain: ChainStatus::TrustedRoot,
             org_anchor_id: None,
             email_match: Some(true),
@@ -264,6 +265,7 @@ fn path_b_judges_chain_purpose_validity_and_e_mail() {
     assert_eq!(
         check(&[&good.cert], None, CertPurpose::SmimeEncrypt),
         CertCheck {
+            trust_source: None,
             chain: ChainStatus::WrongPurpose,
             org_anchor_id: None,
             email_match: None,

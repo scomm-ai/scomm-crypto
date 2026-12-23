@@ -199,7 +199,9 @@ pub enum SignatureFormat {
 /// Path B result for the signer certificate (`design.md` "Trust model").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChainStatus {
-    /// Chains to a bundled root with the S/MIME purpose, inside validity.
+    /// Chains to a CA the system trusts, or to a bundled root the system does
+    /// not know, with the S/MIME purpose, inside validity. `trust_source`
+    /// says which.
     TrustedRoot,
     /// Chains to an organization anchor the user added (Phase B), whose
     /// scope covers every address in the certificate. The anchor's id is in
@@ -212,6 +214,9 @@ pub enum ChainStatus {
     Expired,
     NotYetValid,
     WrongPurpose,
+    /// The operating system knows the CA and refuses it. No other list makes
+    /// up for that (DOC-05 TSP-02.01).
+    RefusedBySystem,
 }
 
 /// Per-signature result. Validity and trust are separate: the app decides
@@ -231,6 +236,9 @@ pub struct SignatureVerdict {
     /// names none or does not carry it.
     pub encryption_cert_pem: Option<String>,
     pub chain: ChainStatus,
+    /// Who vouches for a trusted chain: `system`, `system-added` (a CA added
+    /// on this device), `built-in` or `organization`.
+    pub trust_source: Option<&'static str>,
     /// The organization anchor that made the chain trusted, when `chain` is
     /// `TrustedOrgAnchor`.
     pub org_anchor_id: Option<String>,
@@ -271,6 +279,7 @@ impl SignatureVerdict {
             signer_cert_pem: None,
             encryption_cert_pem: None,
             chain: ChainStatus::NoChain,
+            trust_source: None,
             org_anchor_id: None,
             chain_top_ca_pem: None,
             email_match: None,
@@ -301,6 +310,8 @@ pub struct CertCheck {
     pub revocation: Revocation,
     /// As in [`SignatureVerdict::issuer_cert_pem`].
     pub issuer_cert_pem: Option<String>,
+    /// As in [`SignatureVerdict::trust_source`].
+    pub trust_source: Option<&'static str>,
 }
 
 /// Whether a certificate was found revoked (task 5.1).
@@ -322,6 +333,8 @@ pub enum RevocationSource {
     Imported,
     /// Fetched online with the user's opt-in (task 5.3).
     Fetched,
+    /// Known to the operating system.
+    System,
 }
 
 /// A CRL or an OCSP response.

@@ -17,6 +17,9 @@ fn main() {
         "p11keys.c",
         "pkcs11_min.h",
         "extkeys.c",
+        "ostrust.h",
+        "ostrust_win.c",
+        "ostrust_apple.c",
     ] {
         println!("cargo:rerun-if-changed=native/{f}");
     }
@@ -34,6 +37,12 @@ fn main() {
         println!("cargo:rustc-cfg=oskeys");
     }
     println!("cargo:rustc-cfg=extkeys");
+    // What the system says about a certificate chain (`ostrust.rs`).
+    let trust = match os.as_str() {
+        "windows" => Some("native/ostrust_win.c"),
+        "macos" | "ios" => Some("native/ostrust_apple.c"),
+        _ => None,
+    };
     let include =
         std::env::var("DEP_OPENSSL_INCLUDE").expect("openssl-sys exports its include directory");
     let mut build = cc::Build::new();
@@ -41,6 +50,7 @@ fn main() {
         .file("native/oskeys_core.c")
         .file("native/extkeys.c")
         .files(backend)
+        .files(trust)
         .include(include)
         .warnings(true);
     if os == "macos" {

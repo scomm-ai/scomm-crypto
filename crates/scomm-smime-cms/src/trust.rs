@@ -22,6 +22,7 @@ use openssl::x509::{X509PurposeId, X509Ref, X509StoreContext, X509VerifyResult, 
 use openssl_sys as ffi;
 use scomm_smime_core::*;
 
+use crate::ostrust::{self, OsVerdict};
 use crate::reader::ossl_failed;
 use crate::revocation;
 
@@ -295,19 +296,27 @@ fn org_anchor_for(
             CertPurpose::SmimeEncrypt => &a.roots.encrypt,
         };
         match verify(store, cert, untrusted) {
-            Ok((e, issuer)) if e == X509VerifyResult::OK => Some((a.id.clone(), issuer)),
+            Ok(chain) if chain.result == X509VerifyResult::OK => {
+                Some((a.id.clone(), chain.issuer))
+            }
             _ => None,
         }
     })
 }
 
-/// The verification result and, when the chain has one, the certificate
-/// that issued `cert`.
-fn verify(
+/// A chain OpenSSL built, with the certificate that issued the leaf when it
+/// has one.
+pub(crate) struct Chain {
+    pub result: X509VerifyResult,
+    pub issuer: Option<X509>,
+    pub root: Option<X509>,
+}
+
+pub(crate) fn verify(
     store: &X509Store,
     cert: &X509Ref,
     untrusted: &StackRef<X509>,
-) -> std::result::Result<(X509VerifyResult, Option<X509>), ()> {
+) -> std::result::Result<Chain, ()> {
     let at = verify_at();
     let result = X509StoreContext::new().and_then(|mut ctx| {
         ctx.init(store, cert, untrusted, |c| {
@@ -315,18 +324,21 @@ fn verify(
                 unsafe { X509_STORE_CTX_set_time(c.as_ptr(), 0, t) };
             }
             c.verify_cert()?;
-            let issuer = c
-                .chain()
-                .and_then(|chain| chain.get(1))
-                .map(|i| i.to_owned());
-            Ok((c.error(), issuer))
+            let chain = c.chain();
+            Ok(Chain {
+                result: c.error(),
+                issuer: chain.and_then(|chain| chain.get(1)).map(|i| i.to_owned()),
+                root: chain
+                    .and_then(|chain| chain.get(chain.len().checked_sub(1)?))
+                    .map(|i| i.to_owned()),
+            })
         })
     });
     let _ = openssl::error::ErrorStack::get();
     result.map_err(|_| ())
 }
 
-fn store(roots: &[X509], purpose: X509PurposeId) -> Result<X509Store> {
+pub(crate) fn store(roots: &[X509], purpose: X509PurposeId) -> Result<X509Store> {
     let failed = |_| ossl_failed(SmimeError::Internal("X509_STORE".into()));
     let mut b = X509StoreBuilder::new().map_err(failed)?;
     for cert in roots {
@@ -376,16 +388,28 @@ pub(crate) struct Judged {
     pub issuer: Option<X509>,
     /// For [ChainStatus::UntrustedRoot]: [untrusted_detail].
     pub detail: Option<&'static str>,
+    /// `SignatureVerdict::trust_source`.
+    pub source: Option<&'static str>,
+    /// The system knows the certificate is revoked.
+    revoked: bool,
 }
 
 impl Judged {
     /// The leaf's revocation status at the judged time from `message` and
     /// the stored data; not checked unless the chain is trusted.
     pub fn revocation(&self, cert: &X509Ref, message: &[revocation::Item]) -> Revocation {
-        match &self.issuer {
+        let known = match &self.issuer {
             Some(issuer) => revocation::revocation_of(cert, issuer, message, judged_at()),
             None => Revocation::default(),
+        };
+        if self.revoked && known.status != RevocationStatus::Revoked {
+            return Revocation {
+                status: RevocationStatus::Revoked,
+                source: Some(RevocationSource::System),
+                ..Revocation::default()
+            };
         }
+        known
     }
 
     pub fn issuer_pem(&self) -> Option<String> {
@@ -407,8 +431,8 @@ fn judged_at() -> i64 {
 }
 
 /// Validity window first, so a self-signed (path A) certificate still
-/// reports expiry; then the chain to the bundled roots for `purpose`; then,
-/// when no bundled root takes it, the organization anchors.
+/// reports expiry; then the operating system. Only when that does not know
+/// the CA: the bundled roots for `purpose`, then the organization anchors.
 pub(crate) fn chain_status(
     cert: &X509Ref,
     untrusted: &StackRef<X509>,
@@ -416,19 +440,80 @@ pub(crate) fn chain_status(
 ) -> Judged {
     let helped = with_helpers(untrusted);
     let untrusted = helped.as_deref().unwrap_or(untrusted);
-    let (status, issuer, detail) = root_status(cert, untrusted, purpose);
-    let judged = |status, org_anchor_id, issuer, detail| Judged {
+    let judged = |status| Judged {
         status,
-        org_anchor_id,
-        issuer,
-        detail,
+        org_anchor_id: None,
+        issuer: None,
+        detail: None,
+        source: None,
+        revoked: false,
     };
+    if let Some(outside) = outside_validity(cert) {
+        return judged(outside);
+    }
+    match ostrust::verdict(cert, untrusted, purpose, VERIFY_AT.get().unwrap_or(0)) {
+        OsVerdict::Trusted {
+            added_by_user,
+            revoked,
+            issuer,
+        } => {
+            return Judged {
+                issuer,
+                source: Some(if added_by_user { "system-added" } else { "system" }),
+                revoked,
+                ..judged(ChainStatus::TrustedRoot)
+            }
+        }
+        OsVerdict::Refused(status) => return judged(status),
+        OsVerdict::Unknown => {}
+    }
+    let (status, issuer, detail) = root_status(cert, untrusted, purpose);
     if status != ChainStatus::UntrustedRoot {
-        return judged(status, None, issuer, None);
+        return Judged {
+            issuer,
+            source: (status == ChainStatus::TrustedRoot).then_some("built-in"),
+            ..judged(status)
+        };
     }
     match org_anchor_for(cert, untrusted, purpose) {
-        Some((id, issuer)) => judged(ChainStatus::TrustedOrgAnchor, Some(id), issuer, None),
-        None => judged(status, None, None, detail),
+        Some((id, issuer)) => Judged {
+            org_anchor_id: Some(id),
+            issuer,
+            source: Some("organization"),
+            ..judged(ChainStatus::TrustedOrgAnchor)
+        },
+        None => Judged {
+            detail,
+            ..judged(status)
+        },
+    }
+}
+
+/// The status of a certificate judged before or after its validity.
+fn outside_validity(cert: &X509Ref) -> Option<ChainStatus> {
+    let now = match verify_at() {
+        Some(t) => Asn1Time::from_unix(t),
+        None => Asn1Time::days_from_now(0),
+    };
+    let Ok(now) = now else {
+        return Some(ChainStatus::UntrustedRoot);
+    };
+    if cert.not_before() > now {
+        Some(ChainStatus::NotYetValid)
+    } else if cert.not_after() < now {
+        Some(ChainStatus::Expired)
+    } else {
+        None
+    }
+}
+
+/// What an `X509_V_ERR_*` says about a chain.
+pub(crate) fn status_of_error(error: i32) -> ChainStatus {
+    match error {
+        ERR_INVALID_PURPOSE => ChainStatus::WrongPurpose,
+        ERR_CERT_HAS_EXPIRED => ChainStatus::Expired,
+        ERR_CERT_NOT_YET_VALID => ChainStatus::NotYetValid,
+        _ => ChainStatus::UntrustedRoot,
     }
 }
 
@@ -437,19 +522,6 @@ fn root_status(
     untrusted: &StackRef<X509>,
     purpose: CertPurpose,
 ) -> (ChainStatus, Option<X509>, Option<&'static str>) {
-    let now = match verify_at() {
-        Some(t) => Asn1Time::from_unix(t),
-        None => Asn1Time::days_from_now(0),
-    };
-    let Ok(now) = now else {
-        return (ChainStatus::UntrustedRoot, None, None);
-    };
-    if cert.not_before() > now {
-        return (ChainStatus::NotYetValid, None, None);
-    }
-    if cert.not_after() < now {
-        return (ChainStatus::Expired, None, None);
-    }
     let guard = ROOTS.read().unwrap_or_else(|e| e.into_inner());
     let Some(roots) = guard.as_ref() else {
         return (ChainStatus::UntrustedRoot, None, None);
@@ -459,13 +531,13 @@ fn root_status(
         CertPurpose::SmimeEncrypt => &roots.encrypt,
     };
     match verify(store, cert, untrusted) {
-        Ok((e, issuer)) if e == X509VerifyResult::OK => (ChainStatus::TrustedRoot, issuer, None),
-        Ok((e, _)) => match e.as_raw() {
-            ERR_INVALID_PURPOSE => (ChainStatus::WrongPurpose, None, None),
-            ERR_CERT_HAS_EXPIRED => (ChainStatus::Expired, None, None),
-            ERR_CERT_NOT_YET_VALID => (ChainStatus::NotYetValid, None, None),
-            raw => (ChainStatus::UntrustedRoot, None, untrusted_detail(raw)),
-        },
+        Ok(chain) if chain.result == X509VerifyResult::OK => {
+            (ChainStatus::TrustedRoot, chain.issuer, None)
+        }
+        Ok(chain) => {
+            let error = chain.result.as_raw();
+            (status_of_error(error), None, untrusted_detail(error))
+        }
         Err(_) => (ChainStatus::UntrustedRoot, None, None),
     }
 }
@@ -495,6 +567,7 @@ pub fn check_certificate(
         revocation: judged.revocation(&leaf, &[]),
         issuer_cert_pem: judged.issuer_pem(),
         chain: judged.status,
+        trust_source: judged.source,
         org_anchor_id: judged.org_anchor_id,
         email_match: email.map(|e| email_match(&leaf, e)),
     })
@@ -508,4 +581,4 @@ pub(crate) fn clear_trust_roots() {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

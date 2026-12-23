@@ -12,6 +12,7 @@ mod kekri;
 mod legacy;
 mod legacy_writer;
 mod material;
+mod ostrust;
 mod pqc;
 mod reader;
 mod revocation;
