@@ -10,7 +10,7 @@ use scomm_openpgp_core::*;
 
 use crate::{parse_cert, reject_librepgp};
 
-fn unlock_cert(private_key: &[u8], _passphrase: Option<&str>) -> Result<Cert> {
+pub(crate) fn secret_cert(private_key: &[u8]) -> Result<Cert> {
     let cert = parse_cert(private_key)?;
     reject_librepgp(&cert)?;
     if !cert.is_tsk() {
@@ -50,7 +50,14 @@ pub fn export_curve_secret(
     passphrase: Option<&str>,
     signing: bool,
 ) -> Result<Vec<u8>> {
-    let cert = unlock_cert(private_key, passphrase)?;
+    curve_secret(&secret_cert(private_key)?, passphrase, signing)
+}
+
+pub(crate) fn curve_secret(
+    cert: &Cert,
+    passphrase: Option<&str>,
+    signing: bool,
+) -> Result<Vec<u8>> {
     let pw = password(passphrase);
     for ka in cert.keys().secret() {
         let unlocked = unlock_key(ka.key().clone(), &pw)?;
@@ -122,14 +129,13 @@ fn ssl_err(e: openssl::error::ErrorStack) -> OpenPgpError {
 /// The unlocked NIST key (`signing`: ECDSA, else ECDH) on `curve`, as an
 /// OpenSSL key. The scalar is copied into a BIGNUM, which OpenSSL clears on drop.
 fn nist_pkey(
-    private_key: &[u8],
+    cert: &Cert,
     passphrase: Option<&str>,
     curve: &Curve,
     nid: openssl::nid::Nid,
     signing: bool,
 ) -> Result<openssl::pkey::PKey<openssl::pkey::Private>> {
     use openssl::{bn::{BigNum, BigNumContext}, ec::{EcGroup, EcKey, EcPoint}, pkey::PKey};
-    let cert = unlock_cert(private_key, passphrase)?;
     let pw = password(passphrase);
     for ka in cert.keys().secret() {
         let q = match (ka.key().mpis(), signing) {
@@ -173,8 +179,17 @@ pub fn pop_sign_raw(
     passphrase: Option<&str>,
     algorithm: &str,
 ) -> Result<Vec<u8>> {
+    sign_raw(data, &secret_cert(private_key)?, passphrase, algorithm)
+}
+
+pub(crate) fn sign_raw(
+    data: &[u8],
+    cert: &Cert,
+    passphrase: Option<&str>,
+    algorithm: &str,
+) -> Result<Vec<u8>> {
     let (curve, nid, md) = nist_curve(algorithm, "openpgp-ecdsa-")?;
-    let pkey = nist_pkey(private_key, passphrase, &curve, nid, true)?;
+    let pkey = nist_pkey(cert, passphrase, &curve, nid, true)?;
     let mut signer = openssl::sign::Signer::new(md, &pkey).map_err(ssl_err)?;
     signer.update(data).map_err(ssl_err)?;
     signer.sign_to_vec().map_err(ssl_err)
@@ -189,6 +204,15 @@ pub fn pop_ecdh_shared(
     algorithm: &str,
     peer_spki: &[u8],
 ) -> Result<Vec<u8>> {
+    ecdh_shared(&secret_cert(private_key)?, passphrase, algorithm, peer_spki)
+}
+
+pub(crate) fn ecdh_shared(
+    cert: &Cert,
+    passphrase: Option<&str>,
+    algorithm: &str,
+    peer_spki: &[u8],
+) -> Result<Vec<u8>> {
     let (curve, nid, _) = nist_curve(algorithm, "openpgp-ecdh-")?;
     let peer = openssl::pkey::PKey::public_key_from_der(peer_spki)
         .map_err(|_| OpenPgpError::InvalidArgument("peer key is not an SPKI".into()))?;
@@ -198,7 +222,7 @@ pub fn pop_ecdh_shared(
             "peer key is not on the {algorithm} curve"
         )));
     }
-    let pkey = nist_pkey(private_key, passphrase, &curve, nid, false)?;
+    let pkey = nist_pkey(cert, passphrase, &curve, nid, false)?;
     let mut deriver = openssl::derive::Deriver::new(&pkey).map_err(ssl_err)?;
     deriver.set_peer(&peer).map_err(ssl_err)?;
     deriver.derive_to_vec().map_err(ssl_err)

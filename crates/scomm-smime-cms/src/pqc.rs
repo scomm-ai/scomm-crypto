@@ -483,14 +483,10 @@ pub fn add_mldsa_certificates(secret_bundle: &[u8], email: &str) -> Result<Optio
     bundle.to_secret_json().map(Some)
 }
 
-/// A new ML-DSA-65 signing entry. With a mailbox address it carries its
-/// certificate from the start (task 5.9), so it has no legacy key ID;
-/// without one the unlock migration adds the certificate later.
-pub fn mldsa_sign_entry(email: Option<&str>, validity_years: Option<u32>) -> Result<KeyEntry> {
-    mldsa_sign_entry_at(MlDsa::L65, email, validity_years)
-}
-
-/// As [mldsa_sign_entry] for [level] (ML-DSA-87 is the "High" profile).
+/// A new ML-DSA signing entry (ML-DSA-87 is the "High" profile). With a
+/// mailbox address it carries its certificate from the start (task 5.9), so
+/// it has no legacy key ID; without one the unlock migration adds the
+/// certificate later.
 pub(crate) fn mldsa_sign_entry_at(
     level: MlDsa,
     email: Option<&str>,

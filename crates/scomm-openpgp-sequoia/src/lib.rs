@@ -29,9 +29,13 @@ pub use decrypt::{decrypt, verify_detached_with_details, DecryptOutcome};
 pub use inspect::{inspect_public_envelope, PublicEnvelope, PublicPacket};
 mod policy;
 mod pop;
+mod secret;
 mod v3_mlkem1024;
 
 pub use policy::{decrypt_policy, generate_policy};
+pub use secret::{
+    decryption_key_ids, message_recipients, secret_fingerprints, MessageRecipients, SecretCert,
+};
 
 const ALG_ML_DSA_65_ED25519: u8 = 30;
 const ALG_ML_DSA_87_ED448: u8 = 31;
@@ -200,46 +204,7 @@ impl OpenPgpProvider for SequoiaOpenPgp {
     ) -> Result<SignatureResult> {
         let cert = parse_cert(private_key)?;
         reject_librepgp(&cert)?;
-        let p = generate_policy();
-        let (keypair, fp, kid) = signing_keypair(&cert, passphrase, &p)?;
-
-        let mut sink = Vec::new();
-        {
-            let message = Message::new(&mut sink);
-            let message = maybe_armor(message, options.armored, SequoiaArmorKind::Signature)?;
-            let builder =
-                Signer::new(message, keypair).map_err(|e| OpenPgpError::Internal(e.to_string()))?;
-            if options.detached {
-                let mut signer = builder
-                    .detached()
-                    .build()
-                    .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
-                signer
-                    .write_all(data)
-                    .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
-                signer
-                    .finalize()
-                    .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
-            } else {
-                let signer = builder
-                    .build()
-                    .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
-                let mut literal = LiteralWriter::new(signer)
-                    .build()
-                    .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
-                literal
-                    .write_all(data)
-                    .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
-                literal
-                    .finalize()
-                    .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
-            }
-        }
-        Ok(SignatureResult {
-            bytes: sink,
-            fingerprint: fp,
-            key_id: kid,
-        })
+        sign_with_cert(data, &cert, passphrase, options)
     }
 
     fn verify(
@@ -377,28 +342,7 @@ impl OpenPgpProvider for SequoiaOpenPgp {
     ) -> Result<Vec<u8>> {
         let cert = parse_cert(private_key)?;
         reject_librepgp(&cert)?;
-        let p = generate_policy();
-        let (keypair, _, _) = signing_keypair(&cert, passphrase, &p)?;
-        let template = SignatureBuilder::new(SignatureType::Binary)
-            .set_hash_algo(sequoia_openpgp::types::HashAlgorithm::SHA256)
-            .add_notation(notation, "1", None, true)
-            .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
-        let mut sink = Vec::new();
-        {
-            let message = Message::new(&mut sink);
-            let mut signer = Signer::with_template(message, keypair, template)
-                .map_err(|e| OpenPgpError::Internal(e.to_string()))?
-                .detached()
-                .build()
-                .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
-            signer
-                .write_all(data)
-                .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
-            signer
-                .finalize()
-                .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
-        }
-        Ok(sink)
+        sign_pop_with_cert(data, &cert, passphrase, notation)
     }
 
     fn export_curve_secret(
@@ -430,6 +374,84 @@ impl OpenPgpProvider for SequoiaOpenPgp {
         pop::pop_ecdh_shared(private_key, passphrase, algorithm, peer_spki)
     }
 
+}
+
+pub(crate) fn sign_with_cert(
+    data: &[u8],
+    cert: &Cert,
+    passphrase: Option<&str>,
+    options: &SignOptions,
+) -> Result<SignatureResult> {
+    let p = generate_policy();
+    let (keypair, fp, kid) = signing_keypair(cert, passphrase, &p)?;
+
+    let mut sink = Vec::new();
+    {
+        let message = Message::new(&mut sink);
+        let message = maybe_armor(message, options.armored, SequoiaArmorKind::Signature)?;
+        let builder =
+            Signer::new(message, keypair).map_err(|e| OpenPgpError::Internal(e.to_string()))?;
+        if options.detached {
+            let mut signer = builder
+                .detached()
+                .build()
+                .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
+            signer
+                .write_all(data)
+                .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
+            signer
+                .finalize()
+                .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
+        } else {
+            let signer = builder
+                .build()
+                .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
+            let mut literal = LiteralWriter::new(signer)
+                .build()
+                .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
+            literal
+                .write_all(data)
+                .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
+            literal
+                .finalize()
+                .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
+        }
+    }
+    Ok(SignatureResult {
+        bytes: sink,
+        fingerprint: fp,
+        key_id: kid,
+    })
+}
+
+pub(crate) fn sign_pop_with_cert(
+    data: &[u8],
+    cert: &Cert,
+    passphrase: Option<&str>,
+    notation: &str,
+) -> Result<Vec<u8>> {
+    let p = generate_policy();
+    let (keypair, _, _) = signing_keypair(cert, passphrase, &p)?;
+    let template = SignatureBuilder::new(SignatureType::Binary)
+        .set_hash_algo(sequoia_openpgp::types::HashAlgorithm::SHA256)
+        .add_notation(notation, "1", None, true)
+        .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
+    let mut sink = Vec::new();
+    {
+        let message = Message::new(&mut sink);
+        let mut signer = Signer::with_template(message, keypair, template)
+            .map_err(|e| OpenPgpError::Internal(e.to_string()))?
+            .detached()
+            .build()
+            .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
+        signer
+            .write_all(data)
+            .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
+        signer
+            .finalize()
+            .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
+    }
+    Ok(sink)
 }
 
 fn maybe_armor<'a>(

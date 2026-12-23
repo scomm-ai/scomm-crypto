@@ -31,6 +31,15 @@ pub struct KeyEntry {
     pub chain_pem: String,
 }
 
+/// A private key is wiped wherever a copy of the entry ends.
+impl Drop for KeyEntry {
+    fn drop(&mut self) {
+        if let Some(key) = self.pkcs8_b64.take() {
+            crate::wipe(&mut key.into_bytes());
+        }
+    }
+}
+
 impl KeyBundle {
     pub fn to_public_json(&self) -> Result<Vec<u8>> {
         let public = KeyBundle {

@@ -77,7 +77,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: sudo apt-get update && sudo apt-get install -y softhsm2 opensc libnss3-tools
+      - run: sudo apt-get update && sudo apt-get install -y softhsm2 opensc libnss3-tools gnome-keyring dbus libsecret-1-0
       - uses: actions/cache@v4
         with:
           path: |
@@ -91,6 +91,13 @@ jobs:
       - run: cargo test --locked -p scomm-smime-ffi --features test-stores --test abi3
       # Release builds refuse the test-only store names (N5).
       - run: cargo test --locked -p scomm-smime-cms --lib winstore::tests::test_store_names_need_the_test_feature
+      # The vault's device key in a real Secret Service.
+      - run: |
+          dbus-run-session -- sh -c '
+            printf test | gnome-keyring-daemon --unlock --components=secrets &&
+            cargo test --locked -p scomm-vault --test os_keystore -- --nocapture'
+        env:
+          SCOMM_KEYRING_TESTS: "1"
 
   macos-keychain:
     runs-on: macos-latest
@@ -106,6 +113,8 @@ jobs:
           key: cargo-keychain-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - run: cargo test --locked -p scomm-smime-cms --features test-stores --lib winstore -- --nocapture
       - run: cargo test --locked -p scomm-smime-ffi --features test-stores --test abi3
+      # The vault's device key in the login keychain.
+      - run: cargo test --locked -p scomm-vault --test os_keystore -- --nocapture
       # The Apple backend's iOS code (add-apple-device-certificates A4).
       - name: Build for the iOS simulator
         run: |
@@ -115,6 +124,7 @@ jobs:
           SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)" cargo build --locked --target aarch64-apple-ios -p scomm-openpgp-ffi
           for lib in target/aarch64-apple-ios-sim/debug/libscomm_crypto.dylib target/aarch64-apple-ios/debug/libscomm_crypto.dylib; do
             nm -gU "$lib" | grep -q _scomm_smime_keychain_set_managed_v1
+            nm -gU "$lib" | grep -q _scomm_vault_open
             nm -u "$lib" | grep -q _SecItemCopyMatching
             if nm -u "$lib" | grep -E '_SecKeychainOpen|_SecItemExport|_SecKeyCopyExternalRepresentation'; then exit 1; fi
           done

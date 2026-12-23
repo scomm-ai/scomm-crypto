@@ -18,7 +18,7 @@ const DATA: &[u8] = b"Content-Type: text/plain\r\n\r\nsigned body\r\n";
 /// Self-signed certificate for a test ML-DSA entry (task 3.4 makes the real
 /// ones); X509_sign takes no digest for ML-DSA.
 fn mldsa_entry() -> KeyEntry {
-    let mut e = pqc::mldsa_sign_entry(None, None).unwrap();
+    let mut e = pqc::mldsa_sign_entry_at(pqc::MlDsa::L65, None, None).unwrap();
     let key = pqc::mldsa_pkey(
         &b64_decode(e.pkcs8_b64.as_ref().unwrap()).unwrap(),
         pqc::MlDsa::L65,
@@ -381,11 +381,10 @@ fn sha1_digests_and_short_rsa_keys_are_weak() {
     assert_eq!(signature_digest_oid(&sha1).as_deref(), Some("1.3.14.3.2.26"));
 
     let pkcs8 = crate::cert::rsa_pkcs8(1024).unwrap();
-    let short = KeyEntry {
-        cert_pem: crate::cert::self_signed_rsa("short@example.com", &pkcs8, false, true).unwrap(),
-        pkcs8_b64: Some(crate::bundle::b64_encode(&pkcs8)),
-        ..rsa
-    };
+    let mut short = rsa.clone();
+    short.cert_pem =
+        crate::cert::self_signed_rsa("short@example.com", &pkcs8, false, true).unwrap();
+    short.pkcs8_b64 = Some(crate::bundle::b64_encode(&pkcs8));
     let v = verify_detached(
         DATA,
         &sign(DATA, &short, SignAlg::RsaPkcs1).unwrap(),
@@ -464,7 +463,7 @@ fn boolean_verify_requires_the_supplied_key_to_be_the_signer() {
 
 fn hybrid_bundle(classical: &str, pq: &str) -> KeyBundle {
     let mut entries = crate::ec::entries_for(classical, crate::ec::Curve::P256, None, true, true).unwrap();
-    entries.push(pqc::mldsa_sign_entry(Some(pq), None).unwrap());
+    entries.push(pqc::mldsa_sign_entry_at(pqc::MlDsa::L65, Some(pq), None).unwrap());
     KeyBundle { v: 1, entries }
 }
 
@@ -524,7 +523,7 @@ fn two_classical_signers_are_not_a_hybrid_pair() {
 fn hybrid_needs_both_keys() {
     let only_pq = KeyBundle {
         v: 1,
-        entries: vec![pqc::mldsa_sign_entry(Some("h@example.com"), None).unwrap()],
+        entries: vec![pqc::mldsa_sign_entry_at(pqc::MlDsa::L65, Some("h@example.com"), None).unwrap()],
     };
     assert!(sign_hybrid(DATA, &only_pq).is_err());
     let only_classical = KeyBundle {

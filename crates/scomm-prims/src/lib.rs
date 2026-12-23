@@ -18,6 +18,11 @@ use ossl::pkey::{EvpPkey, EvpPkeyType, MlkeyData, PkeyData};
 use ossl::signature::{OsslSignature, SigAlg, SigOp};
 use ossl::OsslSecret;
 
+/// Overwrites secret bytes in a way the compiler cannot remove.
+pub fn wipe(bytes: &mut [u8]) {
+    unsafe { openssl_sys::OPENSSL_cleanse(bytes.as_mut_ptr().cast(), bytes.len()) }
+}
+
 fn init() {
     use std::sync::Once;
     static ONCE: Once = Once::new();
@@ -116,6 +121,11 @@ pub fn argon2id_derive(
     mem_kib: u32,
     out_len: usize,
 ) -> Result<Vec<u8>, String> {
+    // One at a time: all calls share the threads of `init`, and one that
+    // finds them taken fails. It also bounds the memory in use.
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    init();
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let mut out = vec![0u8; out_len];
     argon2id(
         None, password, salt, None, None, iterations, lanes, mem_kib, &mut out,
@@ -1321,6 +1331,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
 mod hex {
     pub fn encode_simple(bytes: &[u8]) -> String {
         const H: &[u8; 16] = b"0123456789abcdef";

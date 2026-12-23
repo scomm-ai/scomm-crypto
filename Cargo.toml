@@ -1,12 +1,14 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/scomm-prims",
     "crates/scomm-openpgp-core",
     "crates/scomm-openpgp-sequoia",
     "crates/scomm-openpgp-ffi",
     "crates/scomm-smime-core",
     "crates/scomm-smime-cms",
     "crates/scomm-smime-ffi",
+    "crates/scomm-vault",
 ]
 
 # No workspace-wide licence: each crate states its own, unchanged from its
@@ -17,6 +19,7 @@ edition = "2021"
 publish = false
 
 [workspace.dependencies]
+scomm-prims = { path = "crates/scomm-prims" }
 scomm-openpgp-core = { path = "crates/scomm-openpgp-core" }
 scomm-smime-core = { path = "crates/scomm-smime-core" }
 sequoia-openpgp = { version = "=2.5.1", default-features = false }

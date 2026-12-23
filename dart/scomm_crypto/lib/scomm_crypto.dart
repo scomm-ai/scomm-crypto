@@ -4,3 +4,4 @@ library scomm_crypto;
 
 export 'scomm_openpgp.dart';
 export 'scomm_smime.dart';
+export 'scomm_vault.dart';

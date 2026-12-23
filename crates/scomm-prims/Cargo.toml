@@ -1,0 +1,13 @@
+[package]
+name = "scomm-prims"
+version.workspace = true
+edition.workspace = true
+license = "LGPL-2.0-or-later"
+publish.workspace = true
+description = "Shared primitives on the one libcrypto, used by the prims C ABI and the vault."
+
+[dependencies]
+openssl.workspace = true
+foreign-types = "0.3"
+openssl-sys = { version = "0.9.118", features = ["vendored"] }
+ossl = { version = "1.5.5", default-features = false, features = ["openssl-sys", "rfc9580"] }

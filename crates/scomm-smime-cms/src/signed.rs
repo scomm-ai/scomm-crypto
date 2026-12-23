@@ -124,6 +124,17 @@ impl SignAlg {
         })
     }
 
+    /// RFC 8551 section 3.5.3 name of [`Self::digest`].
+    fn micalg(self) -> &'static str {
+        match self {
+            SignAlg::RsaPkcs1 | SignAlg::RsaPss => "sha-256",
+            SignAlg::Ecdsa(crate::ec::Curve::P256) => "sha-256",
+            SignAlg::Ecdsa(crate::ec::Curve::P384) => "sha-384",
+            SignAlg::Ecdsa(crate::ec::Curve::P521) => "sha-512",
+            SignAlg::Ed25519 | SignAlg::MlDsa65 | SignAlg::MlDsa87 => "sha-512",
+        }
+    }
+
     /// Which bundle entries can sign with this algorithm.
     pub(crate) fn matches_entry(self, alg: &str) -> bool {
         match self {
@@ -334,6 +345,43 @@ fn classical_signer(bundle: &KeyBundle) -> Option<(&KeyEntry, SignAlg)> {
         .filter_map(|e| rank(e).map(|(r, alg)| (r, e, alg)))
         .min_by_key(|(r, _, _)| *r)
         .map(|(_, e, alg)| (e, alg))
+}
+
+/// The algorithm mail is signed with by this bundle and the `micalg` value
+/// that goes with it. `pqc` asks for the post-quantum signature, which is
+/// always hybrid. Without it an ML-DSA key in the bundle is never used.
+pub fn mail_sign_algorithm(secret_bundle: &[u8], pqc: bool) -> Result<(&'static str, String)> {
+    let bundle = KeyBundle::parse(secret_bundle)?;
+    if pqc {
+        let (_, classical) = classical_signer(&bundle).ok_or(SmimeError::NoSuitableSigningKey)?;
+        let micalg = format!("{},sha-512", classical.micalg());
+        return Ok((ALG_HYBRID_MLDSA65, micalg));
+    }
+    let has = |matches: &dyn Fn(&KeyEntry) -> bool| bundle.signing_entries().any(|e| matches(e));
+    let certified_rsa = has(&|e| {
+        e.alg.contains("rsa")
+            && e.cert_pem.contains("BEGIN CERTIFICATE")
+            && e.pkcs8_b64.as_deref().is_some_and(|k| !k.is_empty())
+    });
+    let ecdsa = bundle
+        .signing_entries()
+        .find_map(|e| match e.alg.as_str() {
+            ALG_ECDSA_P256 => Some(ALG_ECDSA_P256),
+            ALG_ECDSA_P384 => Some(ALG_ECDSA_P384),
+            ALG_ECDSA_P521 => Some(ALG_ECDSA_P521),
+            _ => None,
+        });
+    let name = if certified_rsa {
+        ALG_RSA_PKCS1
+    } else if let Some(name) = ecdsa {
+        name
+    } else if has(&|e| e.alg == ALG_ED25519) {
+        ALG_ED25519
+    } else {
+        ALG_RSA_PSS
+    };
+    let alg = SignAlg::from_name(name).ok_or(SmimeError::NoSuitableSigningKey)?;
+    Ok((name, alg.micalg().to_string()))
 }
 
 /// Audit 2026-12-08 S3: a post-quantum S/MIME signature is never pure. The

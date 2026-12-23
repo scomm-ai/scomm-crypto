@@ -5,11 +5,12 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::slice;
 
-mod prims;
-
+use scomm_prims as prims;
 use scomm_openpgp_core::*;
 use scomm_openpgp_sequoia::SequoiaOpenPgp;
 use serde_json::{json, Value};
+
+mod vault;
 
 thread_local! {
     static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };

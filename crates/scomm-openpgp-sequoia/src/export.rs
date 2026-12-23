@@ -3,7 +3,7 @@
 use scomm_openpgp_core::*;
 use sequoia_openpgp::crypto::Password;
 use sequoia_openpgp::serialize::SerializeInto;
-use sequoia_openpgp::Packet;
+use sequoia_openpgp::{Cert, Packet};
 
 use crate::{parse_cert, reject_librepgp};
 
@@ -18,13 +18,21 @@ pub fn export_secret(
     current_passphrase: Option<&str>,
     export_password: &str,
 ) -> Result<Vec<u8>> {
+    let cert = parse_cert(private_key)?;
+    reject_librepgp(&cert)?;
+    relock(cert, current_passphrase, export_password)
+}
+
+pub(crate) fn relock(
+    cert: Cert,
+    current_passphrase: Option<&str>,
+    export_password: &str,
+) -> Result<Vec<u8>> {
     if export_password.is_empty() {
         return Err(OpenPgpError::InvalidArgument(
             "export password required".into(),
         ));
     }
-    let cert = parse_cert(private_key)?;
-    reject_librepgp(&cert)?;
     if !cert.is_tsk() {
         return Err(OpenPgpError::InvalidKey("no secret key material".into()));
     }
@@ -58,10 +66,6 @@ pub fn export_secret(
     let (cert, _) = cert
         .insert_packets(packets)
         .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
-    let armored = cert
-        .as_tsk()
-        .armored()
-        .to_vec()
-        .map_err(|e| OpenPgpError::Internal(e.to_string()));
-    armored
+    let armored = cert.as_tsk().armored().to_vec();
+    armored.map_err(|e| OpenPgpError::Internal(e.to_string()))
 }

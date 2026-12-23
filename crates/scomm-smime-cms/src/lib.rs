@@ -11,6 +11,7 @@ mod cms_envelop;
 mod kekri;
 mod legacy;
 mod legacy_writer;
+mod material;
 mod pqc;
 mod reader;
 mod revocation;
@@ -38,6 +39,7 @@ pub use classify::{
     inspect_public_envelope, EnvelopeDetails, RecipientRecord, MAX_MESSAGE_LEN, MAX_PLAINTEXT_LEN,
 };
 pub use ee_cert::reissue_self_signed;
+pub use material::{covers_private_keys, holds_private_key, private_pem, raw_curve_secret};
 pub use pqc::add_mldsa_certificates;
 pub use trust::{
     add_intermediates, check_certificate, set_org_anchors, set_trust_roots, with_verify_time,
@@ -61,7 +63,7 @@ pub fn rsa_certificate_ders(key: &[u8]) -> Vec<Vec<u8>> {
     let _ = openssl::error::ErrorStack::get();
     out
 }
-pub use signed::{signature_digest_oid, SignatureAlgorithms};
+pub use signed::{mail_sign_algorithm, signature_digest_oid, SignatureAlgorithms};
 
 use scomm_smime_core::*;
 

@@ -1147,6 +1147,86 @@ pub unsafe extern "C" fn scomm_smime_decrypt_ex(
     })
 }
 
+/// The `format` output of a decryption: format, algorithm and the CA
+/// certificates the message carried.
+pub fn decrypt_meta(envelope: &DecryptEnvelope, opened: &DecryptResult) -> String {
+    let ca_certs = envelope.details.as_ref().map(|d| &d.ca_certs_pem);
+    json!({
+        "format": opened.format,
+        "algorithm": opened.algorithm,
+        "ca_certs_pem": ca_certs.cloned().unwrap_or_default(),
+    })
+    .to_string()
+}
+
+/// The security evidence of a decryption, also of a failed one.
+pub fn decrypt_evidence(
+    envelope: &DecryptEnvelope,
+    opened: std::result::Result<&DecryptResult, &SmimeError>,
+) -> String {
+    let mut evidence = json!({});
+    if let Some(format) = envelope.format {
+        evidence["container"] = json!({"state":"declared","value":format});
+    }
+    if let Some(count) = envelope.recipient_records {
+        evidence["recipientRecordCount"] = json!({"state":"declared","value":count});
+    }
+    // ABI 17: the content cipher (observed once the content opened) and
+    // the recipient records by issuer and serial or key id.
+    let cipher_state = if opened.is_ok() {
+        "observed"
+    } else {
+        "declared"
+    };
+    if let Some(d) = envelope.details.as_ref() {
+        if let Some(oid) = d.content_cipher_oid.as_ref() {
+            evidence["contentCipher"] =
+                json!({"state":cipher_state,"value":{"namespace":"oid","id":oid}});
+        }
+        evidence["recipients"] = json!({
+            "complete": envelope.recipient_records == Some(d.recipients.len()),
+            "knownCount": envelope.recipient_records,
+            "entries": d.recipients.iter().map(|r| json!({
+                "kind": r.kind,
+                "issuer": r.issuer,
+                "serial": r.serial,
+                "keyId": r.key_id,
+                "keyAlgorithm": r.key_algorithm,
+                "matched": r.matched,
+            })).collect::<Vec<_>>(),
+        });
+    }
+    let state = match opened {
+        Ok(pt) => {
+            evidence["format"] = json!({"state":"observed","value":pt.format});
+            evidence["integrity"] = match pt.format.as_str() {
+                FORMAT_F1 => json!({"state":"verified","value":"aead_passed"}),
+                FORMAT_F0_STD | FORMAT_F0_SCOMM => {
+                    json!({"state":"observed","value":"no_authenticated_integrity"})
+                }
+                _ => json!({"state":"unavailable"}),
+            };
+            "succeeded"
+        }
+        Err(error) => {
+            let (state, reason) = match error {
+                SmimeError::UnsupportedAlgorithm(_) => ("unsupported", "unsupported_algorithm"),
+                SmimeError::WrongPrivateKey => ("failed", "no_matching_key"),
+                SmimeError::InvalidKey(_) => ("failed", "key_unavailable"),
+                SmimeError::MalformedMessage => ("failed", "malformed_message"),
+                _ => ("failed", "decryption_failed"),
+            };
+            evidence["failure"] = json!({"state":"observed","value":reason});
+            state
+        }
+    };
+    json!({
+        "version": 1, "protocol": "smime", "source": "native_operation",
+        "operation": "decrypt", "state": state, "evidence": evidence,
+    })
+    .to_string()
+}
+
 // Added independently of the existing ABI version and verdict payload.
 #[no_mangle]
 pub unsafe extern "C" fn scomm_smime_decrypt_with_details_v1(
@@ -1187,83 +1267,15 @@ pub unsafe extern "C" fn scomm_smime_decrypt_with_details_v1(
             read_slice(private_key, private_key_len),
             &mut envelope,
         );
-        let mut evidence = json!({});
-        if let Some(format) = envelope.format {
-            evidence["container"] = json!({"state":"declared","value":format});
-        }
-        if let Some(count) = envelope.recipient_records {
-            evidence["recipientRecordCount"] = json!({"state":"declared","value":count});
-        }
-        // ABI 17: the content cipher (observed once the content opened) and
-        // the recipient records by issuer and serial or key id.
-        let cipher_state = if opened.is_ok() {
-            "observed"
-        } else {
-            "declared"
-        };
-        let ca_certs = envelope
-            .details
-            .as_ref()
-            .map(|d| d.ca_certs_pem.clone())
-            .unwrap_or_default();
-        if let Some(d) = envelope.details.as_ref() {
-            if let Some(oid) = d.content_cipher_oid.as_ref() {
-                evidence["contentCipher"] =
-                    json!({"state":cipher_state,"value":{"namespace":"oid","id":oid}});
-            }
-            evidence["recipients"] = json!({
-                "complete": envelope.recipient_records == Some(d.recipients.len()),
-                "knownCount": envelope.recipient_records,
-                "entries": d.recipients.iter().map(|r| json!({
-                    "kind": r.kind,
-                    "issuer": r.issuer,
-                    "serial": r.serial,
-                    "keyId": r.key_id,
-                    "keyAlgorithm": r.key_algorithm,
-                    "matched": r.matched,
-                })).collect::<Vec<_>>(),
-            });
-        }
+        let evidence = decrypt_evidence(&envelope, opened.as_ref());
         let pt = match opened {
             Ok(result) => result,
             Err(error) => {
-                let (state, reason) = match error {
-                    SmimeError::UnsupportedAlgorithm(_) => ("unsupported", "unsupported_algorithm"),
-                    SmimeError::WrongPrivateKey => ("failed", "no_matching_key"),
-                    SmimeError::InvalidKey(_) => ("failed", "key_unavailable"),
-                    SmimeError::MalformedMessage => ("failed", "malformed_message"),
-                    _ => ("failed", "decryption_failed"),
-                };
-                evidence["failure"] = json!({"state":"observed","value":reason});
-                let report = json!({
-                    "version": 1, "protocol": "smime", "source": "native_operation",
-                    "operation": "decrypt", "state": state, "evidence": evidence,
-                })
-                .to_string();
-                write_buf(report.as_bytes(), details, details_len);
+                write_buf(evidence.as_bytes(), details, details_len);
                 return Err(error);
             }
         };
-        let meta = json!({
-            "format": pt.format,
-            "algorithm": pt.algorithm,
-            "ca_certs_pem": ca_certs,
-        })
-        .to_string();
-        let integrity = match pt.format.as_str() {
-            FORMAT_F1 => json!({"state":"verified","value":"aead_passed"}),
-            FORMAT_F0_STD | FORMAT_F0_SCOMM => {
-                json!({"state":"observed","value":"no_authenticated_integrity"})
-            }
-            _ => json!({"state":"unavailable"}),
-        };
-        evidence["format"] = json!({"state":"observed","value":pt.format});
-        evidence["integrity"] = integrity;
-        let evidence = json!({
-            "version": 1, "protocol": "smime", "source": "native_operation",
-            "operation": "decrypt", "state": "succeeded", "evidence": evidence,
-        })
-        .to_string();
+        let meta = decrypt_meta(&envelope, &pt);
         write_buf(pt.plaintext, out, out_len);
         write_buf(meta.as_bytes(), format, format_len);
         write_buf(evidence.as_bytes(), details, details_len);

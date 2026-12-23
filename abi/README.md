@@ -36,16 +36,18 @@ decrypt with a PIN for one operation (`scomm_smime_pkcs11_sign_v2`,
 `scomm_openpgp_generate_with_capabilities` and S/MIME ABI 24 adds
 `scomm_smime_generate_with_capabilities`: generation with only the
 signing and/or encryption capability asked for (secMail10 openspec
-`update-my-keys-capability-generation`).
+`update-my-keys-capability-generation`). `scomm_vault.h` is the key vault, with
+its own version, 1: signing and decrypting by key id, with keys that no call
+returns (secMail0 openspec `refactor-vault-to-native-key-operations`).
 
 | File | Source | Content |
 |---|---|---|
-| `exports.txt` | `dumpbin /exports`, `nm -D` | The 129 `scomm_*` symbols of the built library |
+| `exports.txt` | `dumpbin /exports`, `nm -D` | The 149 `scomm_*` symbols of the built library |
 | `signatures.txt` | `crates/*-ffi/src` | Every `extern "C"` export, normalised |
-| `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (99) |
-| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (125) |
+| `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (119) |
+| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (145) |
 | `crosscheck.txt` | all three | Exports not in a header (30) or not bound in Dart (4) |
-| `error-codes.tsv` | `crates/*-core/src/error.rs` | Every error code per family. Codes 12 and 13 mean different things in the two families. |
+| `error-codes.tsv` | `crates/*-core/src/error.rs` | Every error code per family. Codes 12 and 13 mean different things in the two families. The vault's own codes are in `scomm_vault.h`. |
 | `headers/`, `headers.sha256` | `include/*.h` | The headers, byte for byte (LF) |
 
 Check a checkout, and a built library, against it:

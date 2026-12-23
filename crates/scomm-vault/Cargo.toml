@@ -1,0 +1,30 @@
+[package]
+name = "scomm-vault"
+version.workspace = true
+edition.workspace = true
+license = "LGPL-2.0-or-later AND Apache-2.0"
+publish.workspace = true
+description = "Opens the key vault (CKVF) and signs and decrypts by key id. Private keys never leave this crate."
+
+[features]
+# Lets tests keep vault keys in memory instead of the user's key store.
+test-keystore = []
+
+[dependencies]
+scomm-prims.workspace = true
+scomm-openpgp-core.workspace = true
+scomm-openpgp-sequoia = { path = "../scomm-openpgp-sequoia", default-features = false }
+scomm-smime-core.workspace = true
+scomm-smime-cms = { path = "../scomm-smime-cms" }
+sequoia-openpgp.workspace = true
+openssl-sys = { version = "0.9.118", features = ["vendored"] }
+serde_json = "1"
+
+[dev-dependencies]
+# Issue the certificates of the tests, and check proofs as the directory does.
+openssl = { version = "0.10.82", features = ["vendored"] }
+ossl = { version = "1.5.5", default-features = false, features = ["openssl-sys"] }
+scomm-vault = { path = ".", features = ["test-keystore"] }
+
+[build-dependencies]
+cc = "1"

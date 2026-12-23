@@ -46,6 +46,9 @@ class ScommCryptoFlutterPlugin : FlutterPlugin, ActivityAware {
     private val main = Handler(Looper.getMainLooper())
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        // Dart opens the library too, but only this shows it the Java classes
+        // (VaultKeyStore).
+        System.loadLibrary("scomm_crypto")
         channel = MethodChannel(binding.binaryMessenger, CHANNEL).also {
             it.setMethodCallHandler(::onCall)
         }

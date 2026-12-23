@@ -14,7 +14,8 @@ import sys
 import tempfile
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-C_TYPE = {"u32": "uint32_t", "i32": "int32_t", "i64": "int64_t", "usize": "size_t", "void": "void",
+C_TYPE = {"u32": "uint32_t", "i32": "int32_t", "i64": "int64_t", "u64": "uint64_t", "usize": "size_t",
+          "void": "void", "u64 *": "uint64_t *",
           "u8 c*": "const uint8_t *", "u8 *": "uint8_t *", "void *": "void *",
           "void c*": "const void *",
           "u8 * *": "uint8_t **", "usize *": "size_t *", "i32 *": "int32_t *"}

@@ -15,8 +15,10 @@ error codes and licence. Nothing in it contacts a network.
 crates/
   scomm-openpgp-core  scomm-openpgp-sequoia  scomm-openpgp-ffi   OpenPGP (Sequoia 2.5.1)
   scomm-smime-core    scomm-smime-cms        scomm-smime-ffi     S/MIME (OpenSSL CMS)
-include/              scomm_openpgp.h, scomm_smime.h (unchanged), scomm_crypto.h (includes both)
-dart/scomm_crypto/    Flutter FFI plugin: scomm_openpgp.dart, scomm_smime.dart, scomm_crypto.dart
+  scomm-vault                                                    key vault: sign and decrypt by key id
+  scomm-prims                                                    shared primitives on OpenSSL
+include/              scomm_openpgp.h, scomm_smime.h, scomm_vault.h, scomm_crypto.h (includes all)
+dart/scomm_crypto/    Flutter FFI plugin: scomm_openpgp.dart, scomm_smime.dart, scomm_vault.dart, scomm_crypto.dart
 abi/                  frozen ABI contract (exports, signatures, error codes, headers)
 tests/contract/       differential harness: an old and a new library side by side
 prebuilt/<triple>/    committed release libraries (published by prebuilt.yml)
@@ -26,9 +28,15 @@ docs/                 architecture, the two original READMEs, verification matri
 ```
 
 `scomm-openpgp-ffi` builds the `scomm_crypto` library (cdylib and staticlib).
-It links `scomm-smime-ffi`, so the one library exports `scomm_openpgp_*`
-(ABI 7), `scomm_prims_*` and `scomm_smime_*` (ABI 13): 95 symbols, the same
-as the `scomm_openpgp` library it replaces. Only the file name changed.
+It links `scomm-smime-ffi` and `scomm-vault`, so the one library exports
+`scomm_openpgp_*`, `scomm_prims_*`, `scomm_smime_*` and `scomm_vault_*`.
+`abi/` lists every symbol.
+
+`scomm-vault` keeps private keys inside the engine. It opens a CKVF container
+with a device key it holds in the system's key store (DPAPI, Keychain, Secret
+Service, Android Keystore), and signs and decrypts by key id. No
+`scomm_vault_*` call returns a private key; exports for the user are encrypted
+under the user's password. See `include/scomm_vault.h`.
 
 ## Build and test
 

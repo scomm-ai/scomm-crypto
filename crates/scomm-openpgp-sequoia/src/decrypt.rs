@@ -270,6 +270,15 @@ pub fn decrypt(
 ) -> Result<DecryptOutcome> {
     let secret = parse_cert(private_key)?;
     reject_librepgp(&secret)?;
+    decrypt_with_cert(ciphertext, secret, passphrase, signer_public_keys)
+}
+
+pub(crate) fn decrypt_with_cert(
+    ciphertext: &[u8],
+    secret: Cert,
+    passphrase: Option<&str>,
+    signer_public_keys: &[&[u8]],
+) -> Result<DecryptOutcome> {
     let mut signers = Vec::new();
     for b in signer_public_keys {
         let c = parse_cert(b)?;
