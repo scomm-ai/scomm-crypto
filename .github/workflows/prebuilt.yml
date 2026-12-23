@@ -44,6 +44,8 @@ jobs:
       android: ${{ steps.out.outputs.android }}
       desktop: ${{ steps.out.outputs.desktop }}
       ios: ${{ steps.out.outputs.ios }}
+      not_apple: ${{ steps.out.outputs.not_apple }}
+      apple: ${{ steps.out.outputs.apple }}
     steps:
       - id: out
         env:
@@ -63,7 +65,6 @@ jobs:
               "x86_64-linux-android",
               "i686-linux-android",
           ]
-          # Apple targets build on Intel Macs, which are rarely all taken.
           desktop_all = [
               {"os": "windows-latest", "target": "x86_64-pc-windows-msvc", "lib": "scomm_crypto.dll"},
               {"os": "windows-latest", "target": "i686-pc-windows-msvc", "lib": "scomm_crypto.dll"},
@@ -71,8 +72,8 @@ jobs:
               {"os": "ubuntu-latest", "target": "x86_64-unknown-linux-gnu", "lib": "libscomm_crypto.so"},
               {"os": "ubuntu-latest", "target": "i686-unknown-linux-gnu", "lib": "libscomm_crypto.so"},
               {"os": "ubuntu-latest", "target": "aarch64-unknown-linux-gnu", "lib": "libscomm_crypto.so"},
-              {"os": "macos-15-intel", "target": "aarch64-apple-darwin", "lib": "libscomm_crypto.dylib"},
-              {"os": "macos-15-intel", "target": "x86_64-apple-darwin", "lib": "libscomm_crypto.dylib"},
+              {"os": "macos", "target": "aarch64-apple-darwin", "lib": "libscomm_crypto.dylib"},
+              {"os": "macos", "target": "x86_64-apple-darwin", "lib": "libscomm_crypto.dylib"},
           ]
           ios_all = [
               {"target": "aarch64-apple-ios", "sdk": "iphoneos"},
@@ -87,7 +88,12 @@ jobs:
               android, desktop, ios = [], [], []
           else:
               android, desktop, ios = android_all, desktop_all, ios_all
+          is_apple = lambda row: "-apple-" in row["target"]
+          not_apple = [row for row in desktop if not is_apple(row)]
+          apple = " ".join([r["target"] for r in desktop if is_apple(r)] + [r["target"] for r in ios])
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"not_apple={json.dumps(not_apple)}\n")
+              out.write(f"apple={apple}\n")
               out.write(f"android={json.dumps(android)}\n")
               out.write(f"desktop={json.dumps(desktop)}\n")
               out.write(f"ios={json.dumps(ios)}\n")
@@ -95,12 +101,12 @@ jobs:
   desktop:
     name: ${{ matrix.target }}
     needs: select
-    if: needs.select.outputs.desktop != '[]'
+    if: needs.select.outputs.not_apple != '[]'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.select.outputs.desktop) }}
+        include: ${{ fromJSON(needs.select.outputs.not_apple) }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -144,8 +150,6 @@ jobs:
           CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_LINKER: i686-linux-gnu-gcc
           CC_i686_unknown_linux_gnu: i686-linux-gnu-gcc
           AR_i686_unknown_linux_gnu: i686-linux-gnu-ar
-          CFLAGS_x86_64_apple_darwin: -arch x86_64
-          CC_x86_64_apple_darwin: clang
         run: cargo build --locked --release --target ${{ matrix.target }} -p scomm-openpgp-ffi
       # Without its assembler (clang-cl on Windows ARM64) OpenSSL silently falls
       # back to C, which is several times slower.
@@ -208,43 +212,46 @@ jobs:
           path: target/${{ matrix.target }}/release/libscomm_crypto.so
           if-no-files-found: error
 
-  ios:
-    name: ios ${{ matrix.target }}
+  # One job for all Apple targets: Mac runners are scarce, and a job that gets
+  # none within 15 minutes is cancelled.
+  apple:
     needs: select
-    if: needs.select.outputs.ios != '[]'
+    if: needs.select.outputs.apple != ''
     runs-on: macos-15-intel
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.select.outputs.ios) }}
+    env:
+      TARGETS: ${{ needs.select.outputs.apple }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
       - name: Build
+        env:
+          CFLAGS_x86_64_apple_darwin: -arch x86_64
+          CC_x86_64_apple_darwin: clang
         run: |
-          export SDKROOT="$(xcrun --sdk ${{ matrix.sdk }} --show-sdk-path)"
-          export IPHONEOS_DEPLOYMENT_TARGET=14.0
-          cargo build --locked --release --target ${{ matrix.target }} -p scomm-openpgp-ffi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/libscomm_crypto.dylib
-          if-no-files-found: error
-
-  package-ios-xcframework:
-    name: ios xcframework
-    needs: [select, ios]
-    if: needs.select.outputs.ios != '[]'
-    runs-on: macos-15-intel
-    steps:
-      - name: Download iOS dylibs
-        uses: actions/download-artifact@v4
-        with:
-          pattern: "*-apple-ios*"
-          path: ios-dylibs
+          set -euo pipefail
+          for target in $TARGETS; do
+            rustup target add "$target"
+            # Set for iOS only: they would turn the Mac builds into iOS ones.
+            case "$target" in
+              aarch64-apple-ios) sdk=iphoneos ;;
+              aarch64-apple-ios-sim) sdk=iphonesimulator ;;
+              *) sdk= ;;
+            esac
+            (
+              if [ -n "$sdk" ]; then
+                SDKROOT="$(xcrun --sdk "$sdk" --show-sdk-path)"
+                export SDKROOT IPHONEOS_DEPLOYMENT_TARGET=14.0
+              fi
+              cargo build --locked --release --target "$target" -p scomm-openpgp-ffi
+            )
+            lib="target/$target/release/libscomm_crypto.dylib"
+            # Without its assembler OpenSSL silently falls back to C.
+            grep -aq CRYPTOGAMS "$lib"
+            mkdir -p "out/$target"
+            cp "$lib" "out/$target/"
+          done
       - name: Wrap device and simulator slices
+        if: needs.select.outputs.ios != '[]'
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/crypto-xcframework"
@@ -293,8 +300,8 @@ jobs:
             codesign --force --sign - --timestamp=none "$fw"
           }
 
-          device="ios-dylibs/aarch64-apple-ios/libscomm_crypto.dylib"
-          sim="ios-dylibs/aarch64-apple-ios-sim/libscomm_crypto.dylib"
+          device="out/aarch64-apple-ios/libscomm_crypto.dylib"
+          sim="out/aarch64-apple-ios-sim/libscomm_crypto.dylib"
           test -f "$device"
           test -f "$sim"
           make_framework "$device" "$work/ios-arm64" "iPhoneOS"
@@ -303,15 +310,15 @@ jobs:
             -framework "$work/ios-arm64/libscomm_crypto.framework" \
             -framework "$work/ios-arm64-simulator/libscomm_crypto.framework" \
             -output "$work/libscomm_crypto.xcframework"
-          cp -R "$work/libscomm_crypto.xcframework" "$RUNNER_TEMP/libscomm_crypto.xcframework"
+          cp -R "$work/libscomm_crypto.xcframework" out/ios-xcframework
       - uses: actions/upload-artifact@v4
         with:
-          name: ios-xcframework
-          path: ${{ runner.temp }}/libscomm_crypto.xcframework
+          name: apple
+          path: out
           if-no-files-found: error
 
   publish:
-    needs: [select, desktop, android, ios, package-ios-xcframework]
+    needs: [select, desktop, android, apple]
     if: >-
       always() && !cancelled() &&
       !contains(needs.*.result, 'failure') &&
@@ -328,6 +335,8 @@ jobs:
         with:
           path: fresh
         continue-on-error: true
+      - name: Unpack the Apple targets
+        run: if [ -d fresh/apple ]; then mv fresh/apple/* fresh/ && rmdir fresh/apple; fi
       - name: Fill gaps from an earlier run
         if: inputs.reuse_run != ''
         env:
@@ -341,7 +350,8 @@ jobs:
             rm -rf /tmp/reuse
             gh run download "$run_id" --repo "${{ github.repository }}" --dir /tmp/reuse
             shopt -s nullglob
-            for dir in /tmp/reuse/*; do
+            for dir in /tmp/reuse/*/ /tmp/reuse/apple/*/; do
+              [ "$(basename "$dir")" = apple ] && continue
               name="$(basename "$dir")"
               [ -e "fresh/$name" ] || cp -a "$dir" "fresh/$name"
             done
