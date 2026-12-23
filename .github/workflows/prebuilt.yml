@@ -63,6 +63,7 @@ jobs:
               "x86_64-linux-android",
               "i686-linux-android",
           ]
+          # Apple targets build on Intel Macs, which are rarely all taken.
           desktop_all = [
               {"os": "windows-latest", "target": "x86_64-pc-windows-msvc", "lib": "scomm_crypto.dll"},
               {"os": "windows-latest", "target": "i686-pc-windows-msvc", "lib": "scomm_crypto.dll"},
@@ -70,8 +71,8 @@ jobs:
               {"os": "ubuntu-latest", "target": "x86_64-unknown-linux-gnu", "lib": "libscomm_crypto.so"},
               {"os": "ubuntu-latest", "target": "i686-unknown-linux-gnu", "lib": "libscomm_crypto.so"},
               {"os": "ubuntu-latest", "target": "aarch64-unknown-linux-gnu", "lib": "libscomm_crypto.so"},
-              {"os": "macos-latest", "target": "aarch64-apple-darwin", "lib": "libscomm_crypto.dylib"},
-              {"os": "macos-latest", "target": "x86_64-apple-darwin", "lib": "libscomm_crypto.dylib"},
+              {"os": "macos-15-intel", "target": "aarch64-apple-darwin", "lib": "libscomm_crypto.dylib"},
+              {"os": "macos-15-intel", "target": "x86_64-apple-darwin", "lib": "libscomm_crypto.dylib"},
           ]
           ios_all = [
               {"target": "aarch64-apple-ios", "sdk": "iphoneos"},
@@ -211,7 +212,7 @@ jobs:
     name: ios ${{ matrix.target }}
     needs: select
     if: needs.select.outputs.ios != '[]'
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     strategy:
       fail-fast: false
       matrix:
@@ -236,7 +237,7 @@ jobs:
     name: ios xcframework
     needs: [select, ios]
     if: needs.select.outputs.ios != '[]'
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - name: Download iOS dylibs
         uses: actions/download-artifact@v4
@@ -321,29 +322,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
-      # Otherwise the committed library of a target whose build is missing
-      # would count as built, and "publish" would leave it at an older version.
-      - name: Remove the libraries this run replaces
-        env:
-          ANDROID: ${{ needs.select.outputs.android }}
-          DESKTOP: ${{ needs.select.outputs.desktop }}
-        run: |
-          python3 << 'PY'
-          import json, os, shutil
-          targets = json.loads(os.environ["ANDROID"])
-          targets += [r["target"] for r in json.loads(os.environ["DESKTOP"])]
-          for target in targets:
-              shutil.rmtree(f"prebuilt/{target}", ignore_errors=True)
-          PY
+      # Into its own folder: next to the committed libraries, a target whose
+      # build is missing would look built and stay at an older version.
       - uses: actions/download-artifact@v4
         with:
-          path: prebuilt
+          path: fresh
         continue-on-error: true
       - name: Fill gaps from an earlier run
         if: inputs.reuse_run != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          mkdir -p fresh
           IFS=',' read -ra runs <<< "${{ inputs.reuse_run }}"
           for run_id in "${runs[@]}"; do
             run_id="${run_id// /}"
@@ -353,10 +343,7 @@ jobs:
             shopt -s nullglob
             for dir in /tmp/reuse/*; do
               name="$(basename "$dir")"
-              mkdir -p "prebuilt/$name"
-              if [ -z "$(ls -A "prebuilt/$name")" ]; then
-                cp -a "$dir"/. "prebuilt/$name/"
-              fi
+              [ -e "fresh/$name" ] || cp -a "$dir" "fresh/$name"
             done
           done
       - name: Refuse to publish an incomplete set
@@ -366,15 +353,20 @@ jobs:
           IOS: ${{ needs.select.outputs.ios }}
         run: |
           python3 << 'PY'
-          import json, os, pathlib, sys
+          import json, os, pathlib, shutil, sys
           want = [(t, "libscomm_crypto.so") for t in json.loads(os.environ["ANDROID"])]
           want += [(r["target"], r["lib"]) for r in json.loads(os.environ["DESKTOP"])]
           if json.loads(os.environ["IOS"]):
               want.append(("ios-xcframework", "Info.plist"))
           missing = [f"{t}/{lib}" for t, lib in want
-                     if not any(pathlib.Path("prebuilt", t).rglob(lib))]
+                     if not any(pathlib.Path("fresh", t).rglob(lib))]
           if missing:
               sys.exit("missing selected libraries: " + ", ".join(missing))
+          for new in sorted(pathlib.Path("fresh").iterdir()):
+              old = pathlib.Path("prebuilt", new.name)
+              shutil.rmtree(old, ignore_errors=True)
+              shutil.move(new, old)
+              print("new:", new.name)
           PY
       - name: Commit libraries
         run: |
