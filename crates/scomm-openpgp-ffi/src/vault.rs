@@ -418,7 +418,7 @@ pub unsafe extern "C" fn scomm_vault_abort(session: u64) -> i32 {
 }
 
 /// Keys for the user to keep, encrypted under `password`, which must not be
-/// empty.
+/// empty. The kind `public` gives a whole public key and needs no password.
 #[no_mangle]
 pub unsafe extern "C" fn scomm_vault_export(
     session: u64,

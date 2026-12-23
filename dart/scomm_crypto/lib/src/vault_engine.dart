@@ -354,6 +354,12 @@ class VaultSession {
   /// It was not stored: go on with the vault as it was.
   void abort() => _check(_abort(_id));
 
+  /// The whole public key of [keyId], as others need it. The one in [list] is
+  /// only what the container identifies the key by.
+  Future<String> publicKey(String keyId) async => utf8.decode(
+        await export({'kind': 'public', 'key': keyId}, password: ''),
+      );
+
   /// Keys for the user to keep, encrypted under [password].
   Future<Uint8List> export(
     Map<String, Object?> request, {

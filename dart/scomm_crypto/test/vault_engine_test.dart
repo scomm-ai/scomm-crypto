@@ -133,6 +133,10 @@ void main() {
       session.decrypt(garbage, smime: true),
       throwsA(isA<ScommSmimeException>()),
     );
+    expect(
+      await session.publicKey('${((await session.list())['keys']! as List).first['absolute_key_id']}'),
+      contains('BEGIN'),
+    );
     await fails(
       session.export({'kind': 'backup'}, password: ''),
       VaultErrorCode.invalidArgument,

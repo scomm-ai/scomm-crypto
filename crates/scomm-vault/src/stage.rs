@@ -182,6 +182,14 @@ fn openpgp_binary(file: &[u8]) -> Result<Vec<u8>> {
     Ok(SequoiaOpenPgp::new().dearmor(file)?)
 }
 
+/// The whole public key that goes with a private one, as others need it.
+pub(crate) fn public_key_of(family: Family, private: &[u8]) -> Result<String> {
+    match family {
+        Family::OpenPgp => openpgp_public(&SequoiaOpenPgp::new().export_public_key(private)?),
+        Family::Smime => public_text(CmsSmime::new().export_public_key(private)?),
+    }
+}
+
 fn public_text(public: Vec<u8>) -> Result<String> {
     String::from_utf8(public).map_err(|_| VaultError::Internal("public key is not text".into()))
 }
@@ -433,12 +441,7 @@ fn smime_csr_key(pkcs8: &[u8]) -> Result<Value> {
 fn key_package(file: &[u8], password: &[u8]) -> Result<Value> {
     let opened = package::open(file, password)?;
     let family = opened.family;
-    let public_key = match family {
-        Family::OpenPgp => openpgp_public(
-            &SequoiaOpenPgp::new().export_public_key(&opened.private)?,
-        )?,
-        Family::Smime => public_text(CmsSmime::new().export_public_key(&opened.private)?)?,
-    };
+    let public_key = public_key_of(family, &opened.private)?;
     let locked = family == Family::OpenPgp
         && SequoiaOpenPgp::new()
             .inspect_key(&opened.private)?

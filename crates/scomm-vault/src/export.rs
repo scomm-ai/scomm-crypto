@@ -1,5 +1,5 @@
 //! Private keys for the user to keep, always encrypted under a password the
-//! user chose.
+//! user chose, and the public key that goes with one of them.
 
 use serde_json::{Map, Value};
 
@@ -11,10 +11,19 @@ use crate::extensions::{self, KEY_SECRETS};
 use crate::package;
 use crate::request::{opt_text, opt_texts, text};
 use crate::session::{Family, Session};
+use crate::stage::public_key_of;
 
 const PKCS12_ITERATIONS: u32 = 600_000;
 
 pub fn export(session: &Session, request: &Value, password: &[u8]) -> Result<Vec<u8>> {
+    if text(request, "kind")? == "public" {
+        let state = session.state();
+        let key = state.key(text(request, "key")?)?;
+        let public = key
+            .material()?
+            .with_private(|private| public_key_of(key.family, private))?;
+        return Ok(public.into_bytes());
+    }
     if password.is_empty() {
         return Err(VaultError::argument("password"));
     }

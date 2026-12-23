@@ -326,6 +326,29 @@ fn a_key_package_moves_one_key() {
     assert_eq!(code(opened), 1);
 }
 
+/// A device that restored a backup has only the vault to take it from.
+#[test]
+fn the_whole_public_key_comes_from_the_vault() {
+    let mut vault = Vault::new();
+    let openpgp = [vault.openpgp(0, ""), vault.openpgp(1, "words")];
+    let (_, smime) = vault.smime(0);
+    let session = vault.session();
+    let public = |id: &str| {
+        let file = export(&session, &json!({"kind": "public", "key": id}), b"").unwrap();
+        let text = String::from_utf8(file).unwrap();
+        assert!(!text.contains("PRIVATE"));
+        text
+    };
+    for key in &openpgp {
+        let message = encrypt_openpgp(&[&public(&key.id)], PLAIN);
+        let opened = vault.decrypt(json!({"family": "openpgp"}), &message).unwrap();
+        assert_eq!(plain(&opened), PLAIN);
+    }
+    let message = encrypt_smime(&[&public(&smime.id)], PLAIN);
+    let opened = vault.decrypt(json!({"family": "smime"}), &message).unwrap();
+    assert_eq!(plain(&opened), PLAIN);
+}
+
 #[test]
 fn an_openpgp_export_is_locked_with_the_new_password() {
     let mut vault = Vault::new();
