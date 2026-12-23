@@ -109,6 +109,21 @@ fn status_changes_follow_the_rules() {
 }
 
 #[test]
+fn metadata_can_be_changed_and_removed() {
+    let mut vault = Vault::new();
+    let key = vault.openpgp(0, "");
+    vault
+        .apply(json!([{"op": "set_metadata", "key": key.id,
+                       "meta": {"key_id": "abc", "locator": null, "fingerprint": "f1"}}]))
+        .unwrap();
+    let extensions = vault.reopened().list()["extensions"].clone();
+    let metadata = extensions.as_array().unwrap().iter().find_map(|e| e["data"].get(&key.id));
+    assert_eq!(metadata, Some(&json!({"key_id": "abc", "fingerprint": "f1"})));
+    let unknown = json!([{"op": "set_metadata", "key": "nobody", "meta": {}}]);
+    assert_eq!(code(vault.apply(unknown)), 6);
+}
+
+#[test]
 fn importing_a_key_again_never_loses_the_one_that_is_there() {
     let mut vault = Vault::new();
     let made = generate(

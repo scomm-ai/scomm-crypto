@@ -282,6 +282,18 @@ impl Change<'_> {
             "reactivate" => self.set_status(text(op, "key")?, "active"),
             "rotate_signing_key" => self.rotate_signing_key(op),
             "set_preferred" => self.set_preferred(op),
+            "set_metadata" => {
+                let id = text(op, "key")?;
+                self.key(id)?;
+                self.edit_metadata(id, op, |meta, name, value| {
+                    if value.is_null() {
+                        meta.remove(name);
+                    } else {
+                        meta.insert(name.into(), value.clone());
+                    }
+                })?;
+                Ok(json!({}))
+            }
             "delete_private" => self.delete_private(op),
             "reissue_self_signed" => {
                 let userid = text(op, "userid")?;
@@ -361,7 +373,10 @@ impl Change<'_> {
             self.add(op, family, &public, &private)?;
             self.set_passphrase(&id, &staged);
         }
-        self.add_metadata(&id, op)?;
+        // Fills in what the key's metadata lacks; nothing is overwritten.
+        self.edit_metadata(&id, op, |meta, name, value| {
+            meta.entry(name).or_insert_with(|| value.clone());
+        })?;
         if flag(op, "reactivate", false)? && self.key(&id)?.status == "retired" {
             self.set_status(&id, "active")?;
         }
@@ -482,8 +497,13 @@ impl Change<'_> {
         });
     }
 
-    /// Fills in what the key's metadata lacks; nothing is overwritten.
-    fn add_metadata(&mut self, id: &str, op: &Value) -> Result<()> {
+    /// Calls `edit` with the key's metadata for each field of `meta` in `op`.
+    fn edit_metadata(
+        &mut self,
+        id: &str,
+        op: &Value,
+        edit: impl Fn(&mut Map<String, Value>, &str, &Value),
+    ) -> Result<()> {
         let new = match op.get("meta") {
             None | Some(Value::Null) => return Ok(()),
             Some(meta) => meta
@@ -496,7 +516,7 @@ impl Change<'_> {
                 .or_insert_with(|| Value::Object(Map::new()));
             if let Some(meta) = meta.as_object_mut() {
                 for (name, value) in new {
-                    meta.entry(name).or_insert_with(|| value.clone());
+                    edit(meta, name, value);
                 }
             }
         });
@@ -568,23 +588,25 @@ impl Change<'_> {
             return Err(VaultError::argument("not an S/MIME key"));
         }
         let old = self.private_of(id)?.ok_or(VaultError::KeyNotFound)?;
-        let Some(new) = rewrite(&old)?.map(SecretBytes::from) else {
-            return Ok(json!({"changed": false}));
-        };
-        let old = b64::encode(&old);
-        for key in &mut self.payload.keys {
-            if key.private_key.as_ref().is_some_and(|p| p.reveal() == old) {
-                key.private_key = Some(b64::encode(&new).into());
-            }
-        }
-        scomm_prims::wipe(&mut old.into_bytes());
+        let new = rewrite(&old)?.map(SecretBytes::from);
+        // Also without a change: the caller may have missed the last one.
         let public = scomm_smime_core::SmimeProvider::export_public_key(
             &scomm_smime_cms::CmsSmime::new(),
-            &new,
+            new.as_deref().unwrap_or(&old),
         )?;
         let public = String::from_utf8(public)
             .map_err(|_| VaultError::Internal("public key is not text".into()))?;
-        Ok(json!({"changed": true, "public_key": public}))
+        let changed = new.is_some();
+        if let Some(new) = new {
+            let old = b64::encode(&old);
+            for key in &mut self.payload.keys {
+                if key.private_key.as_ref().is_some_and(|p| p.reveal() == old) {
+                    key.private_key = Some(b64::encode(&new).into());
+                }
+            }
+            scomm_prims::wipe(&mut old.into_bytes());
+        }
+        Ok(json!({"changed": changed, "public_key": public}))
     }
 
     fn store_pending_csr(&mut self, op: &Value) -> Result<Value> {
