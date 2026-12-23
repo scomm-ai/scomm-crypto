@@ -4,6 +4,7 @@
 //! by OpenSSL. The two shapes only older Scomm builds write, which OpenSSL
 //! rejects, are parsed field by field in [crate::legacy].
 
+use std::borrow::Cow;
 use std::ffi::{c_char, c_int, c_void};
 
 use foreign_types::ForeignType;
@@ -93,12 +94,13 @@ pub(crate) enum Kind {
     Other,
 }
 
-pub(crate) struct Parsed {
-    pub der: Vec<u8>,
+pub(crate) struct Parsed<'a> {
+    /// Borrowed from the input unless it was armored.
+    pub der: Cow<'a, [u8]>,
     pub kind: Kind,
 }
 
-pub(crate) fn classify(input: &[u8]) -> Result<Parsed> {
+pub(crate) fn classify(input: &[u8]) -> Result<Parsed<'_>> {
     if input.len() > MAX_ARMORED_LEN {
         return Err(too_large());
     }
@@ -114,17 +116,17 @@ pub(crate) fn classify(input: &[u8]) -> Result<Parsed> {
 }
 
 /// PEM only when the input starts with an armor line; DER starts with 0x30.
-pub(crate) fn unarmor(input: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn unarmor(input: &[u8]) -> Result<Cow<'_, [u8]>> {
     let start = input
         .iter()
         .position(|b| !b.is_ascii_whitespace())
         .unwrap_or(0);
     if !input[start..].starts_with(b"-----BEGIN ") {
-        return Ok(input.to_vec());
+        return Ok(Cow::Borrowed(input));
     }
     let p = ::pem::parse(&input[start..]).map_err(|_| SmimeError::MalformedMessage)?;
     match p.tag() {
-        "PKCS7" | "CMS" => Ok(p.into_contents()),
+        "PKCS7" | "CMS" => Ok(Cow::Owned(p.into_contents())),
         _ => Err(SmimeError::MalformedMessage),
     }
 }

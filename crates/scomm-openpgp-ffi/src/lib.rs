@@ -27,7 +27,10 @@ fn clear_error() {
     LAST_ERROR.with(|slot| *slot.borrow_mut() = None);
 }
 
-unsafe fn write_buf(bytes: &[u8], out: *mut *mut u8, out_len: *mut usize) {
+/// Hands `bytes` to the caller. A `Vec` is moved, not copied, so return large
+/// results by value.
+unsafe fn write_buf(bytes: impl Into<Vec<u8>>, out: *mut *mut u8, out_len: *mut usize) {
+    let bytes: Vec<u8> = bytes.into();
     // Every caller runs inside `run` or `guarded`, so this becomes an error
     // code instead of a write through a null pointer.
     assert!(
@@ -39,7 +42,7 @@ unsafe fn write_buf(bytes: &[u8], out: *mut *mut u8, out_len: *mut usize) {
         *out_len = 0;
         return;
     }
-    let boxed = bytes.to_vec().into_boxed_slice();
+    let boxed = bytes.into_boxed_slice();
     let len = boxed.len();
     *out = Box::into_raw(boxed) as *mut u8;
     *out_len = len;
@@ -202,7 +205,7 @@ pub unsafe extern "C" fn scomm_openpgp_inspect(
     json_out: *mut *mut u8,
     json_len: *mut usize,
 ) -> i32 {
-    let key = read_slice(key, key_len).to_vec();
+    let key = read_slice(key, key_len);
     run(|| {
         clear_error();
         let info = engine().inspect_key(&key)?;
@@ -337,8 +340,8 @@ pub unsafe extern "C" fn scomm_openpgp_generate_with_capabilities(
             encrypt: capabilities & GENERATE_ENCRYPT != 0,
         })?;
         unsafe {
-            write_buf(&generated.public, public_out, public_len);
-            write_buf(&generated.secret, secret_out, secret_len);
+            write_buf(generated.public, public_out, public_len);
+            write_buf(generated.secret, secret_out, secret_len);
             write_buf(
                 key_info_json(&generated.info).as_bytes(),
                 json_out,
@@ -365,11 +368,11 @@ pub unsafe extern "C" fn scomm_openpgp_export_public(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let key = read_slice(key, key_len).to_vec();
+    let key = read_slice(key, key_len);
     run(|| {
         clear_error();
         let public = engine().export_public_key(&key)?;
-        unsafe { write_buf(&public, out, out_len) };
+        unsafe { write_buf(public, out, out_len) };
         Ok(0)
     })
 }
@@ -382,11 +385,11 @@ pub unsafe extern "C" fn scomm_openpgp_armor(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let binary = read_slice(binary, binary_len).to_vec();
+    let binary = read_slice(binary, binary_len);
     run(|| {
         clear_error();
         let armored = engine().armor(armor_kind(kind)?, &binary)?;
-        unsafe { write_buf(&armored, out, out_len) };
+        unsafe { write_buf(armored, out, out_len) };
         Ok(0)
     })
 }
@@ -401,8 +404,8 @@ pub unsafe extern "C" fn scomm_openpgp_encrypt(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let plaintext = read_slice(plaintext, plaintext_len).to_vec();
-    let recipients = read_slice(recipients, recipients_len).to_vec();
+    let plaintext = read_slice(plaintext, plaintext_len);
+    let recipients = read_slice(recipients, recipients_len);
     run(|| {
         clear_error();
         let recips = parse_recipients(&recipients)?;
@@ -414,7 +417,7 @@ pub unsafe extern "C" fn scomm_openpgp_encrypt(
                 armored: armored != 0,
             },
         )?;
-        unsafe { write_buf(&ct, out, out_len) };
+        unsafe { write_buf(ct, out, out_len) };
         Ok(0)
     })
 }
@@ -430,8 +433,8 @@ pub unsafe extern "C" fn scomm_openpgp_decrypt(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let ciphertext = read_slice(ciphertext, ciphertext_len).to_vec();
-    let private_key = read_slice(private_key, private_key_len).to_vec();
+    let ciphertext = read_slice(ciphertext, ciphertext_len);
+    let private_key = read_slice(private_key, private_key_len);
     let pass = if passphrase.is_null() || passphrase_len == 0 {
         None
     } else {
@@ -440,7 +443,7 @@ pub unsafe extern "C" fn scomm_openpgp_decrypt(
     run(|| {
         clear_error();
         let pt = engine().decrypt(&ciphertext, &private_key, pass.as_deref())?;
-        unsafe { write_buf(&pt.plaintext, out, out_len) };
+        unsafe { write_buf(pt.plaintext, out, out_len) };
         Ok(0)
     })
 }
@@ -458,8 +461,8 @@ pub unsafe extern "C" fn scomm_openpgp_sign(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let data = read_slice(data, data_len).to_vec();
-    let private_key = read_slice(private_key, private_key_len).to_vec();
+    let data = read_slice(data, data_len);
+    let private_key = read_slice(private_key, private_key_len);
     let pass = if passphrase.is_null() || passphrase_len == 0 {
         None
     } else {
@@ -476,7 +479,7 @@ pub unsafe extern "C" fn scomm_openpgp_sign(
                 detached: detached != 0,
             },
         )?;
-        unsafe { write_buf(&sig.bytes, out, out_len) };
+        unsafe { write_buf(sig.bytes, out, out_len) };
         Ok(0)
     })
 }
@@ -491,9 +494,9 @@ pub unsafe extern "C" fn scomm_openpgp_verify(
     public_key_len: usize,
     valid_out: *mut i32,
 ) -> i32 {
-    let data = read_slice(data, data_len).to_vec();
-    let signature = read_slice(signature, signature_len).to_vec();
-    let public_key = read_slice(public_key, public_key_len).to_vec();
+    let data = read_slice(data, data_len);
+    let signature = read_slice(signature, signature_len);
+    let public_key = read_slice(public_key, public_key_len);
     run(|| {
         clear_error();
         let v = engine().verify(&data, &signature, &public_key)?;
@@ -518,9 +521,9 @@ pub unsafe extern "C" fn scomm_openpgp_verify_detached(
     json_out: *mut *mut u8,
     json_len: *mut usize,
 ) -> i32 {
-    let data = read_slice(data, data_len).to_vec();
-    let signature = read_slice(signature, signature_len).to_vec();
-    let public_key = read_slice(public_key, public_key_len).to_vec();
+    let data = read_slice(data, data_len);
+    let signature = read_slice(signature, signature_len);
+    let public_key = read_slice(public_key, public_key_len);
     *json_out = ptr::null_mut();
     *json_len = 0;
     run(|| {
@@ -576,7 +579,7 @@ pub unsafe extern "C" fn scomm_openpgp_decrypt_with_details_v1(
             &[],
         )?;
         let details_text = decrypt_details(&result);
-        write_buf(&result.plaintext, out, out_len);
+        write_buf(result.plaintext, out, out_len);
         write_buf(details_text.as_bytes(), details, details_len);
         Ok(0)
     })
@@ -648,9 +651,9 @@ pub unsafe extern "C" fn scomm_openpgp_decrypt_split_v1(
             Some(pass.as_ref()),
             &[],
         )?;
-        write_buf(&result.plaintext, out, out_len);
-        write_buf(&result.signature_packets, signature, signature_len);
         write_buf(decrypt_details(&result).as_bytes(), details, details_len);
+        write_buf(result.plaintext, out, out_len);
+        write_buf(result.signature_packets, signature, signature_len);
         Ok(0)
     })
 }
@@ -683,7 +686,7 @@ pub unsafe extern "C" fn scomm_openpgp_export_secret_v1(
             Some(pass.as_ref()),
             export,
         )?;
-        write_buf(&armored, out, out_len);
+        write_buf(armored, out, out_len);
         Ok(0)
     })
 }
@@ -864,7 +867,7 @@ pub unsafe extern "C" fn scomm_openpgp_test_passphrase(
     passphrase: *const u8,
     passphrase_len: usize,
 ) -> i32 {
-    let private_key = read_slice(private_key, private_key_len).to_vec();
+    let private_key = read_slice(private_key, private_key_len);
     let pass = if passphrase.is_null() || passphrase_len == 0 {
         None
     } else {
@@ -887,7 +890,7 @@ pub unsafe extern "C" fn scomm_openpgp_export_curve_secret(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let private_key = read_slice(private_key, private_key_len).to_vec();
+    let private_key = read_slice(private_key, private_key_len);
     let pass = if passphrase.is_null() || passphrase_len == 0 {
         None
     } else {
@@ -896,7 +899,7 @@ pub unsafe extern "C" fn scomm_openpgp_export_curve_secret(
     run(|| {
         clear_error();
         let secret = engine().export_curve_secret(&private_key, pass.as_deref(), signing != 0)?;
-        unsafe { write_buf(&secret, out, out_len) };
+        unsafe { write_buf(secret, out, out_len) };
         Ok(0)
     })
 }
@@ -914,8 +917,8 @@ pub unsafe extern "C" fn scomm_openpgp_sign_pop(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let data = read_slice(data, data_len).to_vec();
-    let private_key = read_slice(private_key, private_key_len).to_vec();
+    let data = read_slice(data, data_len);
+    let private_key = read_slice(private_key, private_key_len);
     let notation = String::from_utf8_lossy(read_slice(notation, notation_len)).into_owned();
     let pass = if passphrase.is_null() || passphrase_len == 0 {
         None
@@ -925,7 +928,7 @@ pub unsafe extern "C" fn scomm_openpgp_sign_pop(
     run(|| {
         clear_error();
         let sig = engine().sign_pop(&data, &private_key, pass.as_deref(), &notation)?;
-        unsafe { write_buf(&sig, out, out_len) };
+        unsafe { write_buf(sig, out, out_len) };
         Ok(0)
     })
 }
@@ -945,8 +948,8 @@ pub unsafe extern "C" fn scomm_openpgp_pop_sign_raw(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let data = read_slice(data, data_len).to_vec();
-    let private_key = read_slice(private_key, private_key_len).to_vec();
+    let data = read_slice(data, data_len);
+    let private_key = read_slice(private_key, private_key_len);
     let algorithm = String::from_utf8_lossy(read_slice(algorithm, algorithm_len)).into_owned();
     let pass = if passphrase.is_null() || passphrase_len == 0 {
         None
@@ -956,7 +959,7 @@ pub unsafe extern "C" fn scomm_openpgp_pop_sign_raw(
     run(|| {
         clear_error();
         let sig = engine().pop_sign_raw(&data, &private_key, pass.as_deref(), &algorithm)?;
-        unsafe { write_buf(&sig, out, out_len) };
+        unsafe { write_buf(sig, out, out_len) };
         Ok(0)
     })
 }
@@ -976,9 +979,9 @@ pub unsafe extern "C" fn scomm_openpgp_pop_ecdh_shared(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let private_key = read_slice(private_key, private_key_len).to_vec();
+    let private_key = read_slice(private_key, private_key_len);
     let algorithm = String::from_utf8_lossy(read_slice(algorithm, algorithm_len)).into_owned();
-    let peer = read_slice(peer_spki, peer_spki_len).to_vec();
+    let peer = read_slice(peer_spki, peer_spki_len);
     let pass = if passphrase.is_null() || passphrase_len == 0 {
         None
     } else {
@@ -987,7 +990,7 @@ pub unsafe extern "C" fn scomm_openpgp_pop_ecdh_shared(
     run(|| {
         clear_error();
         let shared = engine().pop_ecdh_shared(&private_key, pass.as_deref(), &algorithm, &peer)?;
-        unsafe { write_buf(&shared, out, out_len) };
+        unsafe { write_buf(shared, out, out_len) };
         Ok(0)
     })
 }
@@ -1021,7 +1024,7 @@ fn prim_out(
     match result {
         Ok(bytes) => {
             clear_error();
-            unsafe { write_buf(&bytes, out, out_len) };
+            unsafe { write_buf(bytes, out, out_len) };
             0
         }
         Err(err) => {
@@ -1172,8 +1175,8 @@ pub unsafe extern "C" fn scomm_prims_aes256gcm_encrypt(
         ) {
             Ok((ct, tag)) => {
                 clear_error();
-                write_buf(&ct, ct_out, ct_len);
-                write_buf(&tag, tag_out, tag_len);
+                write_buf(ct, ct_out, ct_len);
+                write_buf(tag, tag_out, tag_len);
                 0
             }
             Err(err) => {
@@ -1615,8 +1618,8 @@ unsafe fn write_pair(
     match pair {
         Ok((a, b)) => {
             clear_error();
-            write_buf(&a, a_out, a_len);
-            write_buf(&b, b_out, b_len);
+            write_buf(a, a_out, a_len);
+            write_buf(b, b_out, b_len);
             0
         }
         Err(err) => {

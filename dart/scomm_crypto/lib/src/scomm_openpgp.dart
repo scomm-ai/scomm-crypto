@@ -702,7 +702,7 @@ class ScommOpenPgp {
   }
 
   Uint8List exportPublicKey(List<int> secretOrPublic) {
-    return Uint8List.fromList(_call1(secretOrPublic, _exportPublic));
+    return _call1(secretOrPublic, _exportPublic);
   }
 
   String armorPublicKey(List<int> binary) {
@@ -743,7 +743,7 @@ class ScommOpenPgp {
       if (code != 0) {
         throw ScommOpenPgpException(code, _readLastError());
       }
-      return Uint8List.fromList(_take(outPtr.value, outLen.value));
+      return _take(outPtr.value, outLen.value);
     });
   }
 
@@ -771,7 +771,7 @@ class ScommOpenPgp {
       if (code != 0) {
         throw ScommOpenPgpException(code, _readLastError());
       }
-      return Uint8List.fromList(_take(outPtr.value, outLen.value));
+      return _take(outPtr.value, outLen.value);
     });
   }
 
@@ -802,7 +802,7 @@ class ScommOpenPgp {
       if (code != 0) {
         throw ScommOpenPgpException(code, _readLastError());
       }
-      return Uint8List.fromList(_take(outPtr.value, outLen.value));
+      return _take(outPtr.value, outLen.value);
     });
   }
 
@@ -954,7 +954,7 @@ class ScommOpenPgp {
       if (code != 0) {
         throw ScommOpenPgpException(code, _readLastError());
       }
-      return Uint8List.fromList(_take(out.value, outLen.value));
+      return _take(out.value, outLen.value);
     });
   }
 
@@ -994,7 +994,7 @@ class ScommOpenPgp {
       if (code != 0) {
         throw ScommOpenPgpException(code, _readLastError());
       }
-      return Uint8List.fromList(_take(outPtr.value, outLen.value));
+      return _take(outPtr.value, outLen.value);
     });
   }
 
@@ -1021,7 +1021,7 @@ class ScommOpenPgp {
       final code = fn(d.ptr, d.len, sk.ptr, sk.len, pass.ptr, pass.len, alg.ptr,
           alg.len, out, outLen);
       if (code != 0) throw ScommOpenPgpException(code, _readLastError());
-      return Uint8List.fromList(_take(out.value, outLen.value));
+      return _take(out.value, outLen.value);
     });
   }
 
@@ -1048,7 +1048,7 @@ class ScommOpenPgp {
       final code = fn(sk.ptr, sk.len, pass.ptr, pass.len, alg.ptr, alg.len,
           peer.ptr, peer.len, out, outLen);
       if (code != 0) throw ScommOpenPgpException(code, _readLastError());
-      return Uint8List.fromList(_take(out.value, outLen.value));
+      return _take(out.value, outLen.value);
     });
   }
 
@@ -1059,7 +1059,7 @@ class ScommOpenPgp {
     }
   }
 
-  List<int> _call1(
+  Uint8List _call1(
     List<int> input,
     int Function(
       ffi.Pointer<ffi.Uint8>,
@@ -1111,7 +1111,7 @@ class ScommOpenPgp {
       if (rc != 0) {
         throw ScommOpenPgpException(rc, _readLastError());
       }
-      return Uint8List.fromList(_take(outPtr.value, outLen.value));
+      return _take(outPtr.value, outLen.value);
     });
   }
 
@@ -1186,8 +1186,8 @@ class ScommOpenPgp {
       final sig = _take(signature.value, signatureLength.value);
       if (code != 0) throw ScommOpenPgpException(code, _readLastError());
       return (
-        plaintext: Uint8List.fromList(bytes),
-        signature: Uint8List.fromList(sig),
+        plaintext: bytes,
+        signature: sig,
         evidence: details,
       );
     });
@@ -1224,7 +1224,7 @@ class ScommOpenPgp {
       );
       final bytes = _take(out.value, outLength.value);
       if (code != 0) throw ScommOpenPgpException(code, _readLastError());
-      return Uint8List.fromList(bytes);
+      return bytes;
     });
   }
 
@@ -1389,13 +1389,16 @@ class ScommOpenPgp {
 
       if (code != 0) throw ScommOpenPgpException(code, _readLastError());
 
-      return (result: Uint8List.fromList(bytes), evidence: details);
+      return (result: bytes, evidence: details);
     });
   }
 
-  List<int> _take(ffi.Pointer<ffi.Uint8> ptr, int len) {
-    if (ptr == ffi.nullptr || len == 0) return const [];
-    final bytes = ptr.asTypedList(len).toList(growable: false);
+  /// The engine's buffer as a Dart list, then freed. Copied once and never
+  /// wrapped: a list backed by native memory is freed with the isolate that
+  /// made it, so it cannot be returned from `Isolate.run`.
+  Uint8List _take(ffi.Pointer<ffi.Uint8> ptr, int len) {
+    if (ptr == ffi.nullptr || len == 0) return Uint8List(0);
+    final bytes = Uint8List.fromList(ptr.asTypedList(len));
     _bufferFree(ptr, len);
     return bytes;
   }

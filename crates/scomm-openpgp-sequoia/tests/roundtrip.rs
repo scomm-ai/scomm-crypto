@@ -548,3 +548,22 @@ fn mail_to_a_v4_key_is_seipdv1() {
     assert_eq!(seen, (true, true));
     assert_eq!(pgp().decrypt(&ct, &key.secret, None).unwrap().plaintext, b"hi");
 }
+
+/// A message larger than the engine's hold-back buffer is checked while it
+/// is read, so damage near the end must still fail and return nothing.
+#[test]
+fn a_large_damaged_message_fails() {
+    let key = gen("Large <large@example.com>");
+    let plaintext = vec![b'x'; 3 * 1024 * 1024 + 7];
+    let message = pgp()
+        .encrypt(&plaintext, &[&key.public], &EncryptOptions::default())
+        .unwrap();
+    let opened = pgp().decrypt(&message, &key.secret, None).unwrap();
+    assert_eq!(opened.plaintext, plaintext);
+    for from_end in [1, 10, 1000, message.len() / 2] {
+        let mut damaged = message.clone();
+        let at = damaged.len() - from_end;
+        damaged[at] ^= 1;
+        assert!(pgp().decrypt(&damaged, &key.secret, None).is_err(), "{from_end}");
+    }
+}

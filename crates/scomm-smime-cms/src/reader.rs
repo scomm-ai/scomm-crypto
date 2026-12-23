@@ -2,8 +2,9 @@
 //! (`design.md` D1, D2, D4, D5): AuthEnvelopedData (F1) and other clients'
 //! EnvelopedData (F0-std) with RSA key transport.
 
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{c_char, c_int, c_long, c_void};
 use std::ptr;
+use std::sync::OnceLock;
 
 use foreign_types::ForeignType;
 use openssl::cms::CmsContentInfo;
@@ -27,6 +28,81 @@ extern "C" {
     ) -> c_int;
     fn OPENSSL_cleanse(ptr: *mut c_void, len: usize);
     fn BIO_free(b: *mut ffi::BIO) -> c_int;
+    fn CMS_get0_content(cms: *mut ffi::CMS_ContentInfo) -> *mut *mut ffi::ASN1_OCTET_STRING;
+    fn BIO_meth_new(kind: c_int, name: *const c_char) -> *mut ffi::BIO_METHOD;
+    fn BIO_meth_set_write(
+        method: *mut ffi::BIO_METHOD,
+        write: unsafe extern "C" fn(*mut ffi::BIO, *const c_char, c_int) -> c_int,
+    ) -> c_int;
+    fn BIO_meth_set_ctrl(
+        method: *mut ffi::BIO_METHOD,
+        ctrl: unsafe extern "C" fn(*mut ffi::BIO, c_int, c_long, *mut c_void) -> c_long,
+    ) -> c_int;
+    fn BIO_set_data(b: *mut ffi::BIO, data: *mut c_void);
+    fn BIO_get_data(b: *mut ffi::BIO) -> *mut c_void;
+    fn BIO_set_init(b: *mut ffi::BIO, init: c_int);
+}
+
+/// `BIO_TYPE_SOURCE_SINK` and `BIO_CTRL_FLUSH` from `openssl/bio.h`.
+const BIO_TYPE_SOURCE_SINK: c_int = 0x0400;
+const BIO_CTRL_FLUSH: c_int = 11;
+
+/// Collects decrypted content in the buffer the caller will receive. Wiped
+/// unless [`PlaintextSink::take`] hands it out.
+struct PlaintextSink(Vec<u8>);
+
+impl PlaintextSink {
+    fn write(&mut self, data: &[u8]) {
+        if self.0.capacity() - self.0.len() < data.len() {
+            // Grow by hand, so the outgrown buffer is wiped.
+            let mut larger = Vec::with_capacity((self.0.len() + data.len()) * 2);
+            larger.extend_from_slice(&self.0);
+            cleanse(&mut self.0);
+            self.0 = larger;
+        }
+        self.0.extend_from_slice(data);
+    }
+
+    fn take(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl Drop for PlaintextSink {
+    fn drop(&mut self) {
+        cleanse(&mut self.0);
+    }
+}
+
+unsafe extern "C" fn sink_write(b: *mut ffi::BIO, data: *const c_char, len: c_int) -> c_int {
+    let sink = BIO_get_data(b).cast::<PlaintextSink>();
+    if sink.is_null() || data.is_null() || len < 0 {
+        return -1;
+    }
+    (*sink).write(std::slice::from_raw_parts(data.cast(), len as usize));
+    len
+}
+
+unsafe extern "C" fn sink_ctrl(
+    _: *mut ffi::BIO,
+    command: c_int,
+    _: c_long,
+    _: *mut c_void,
+) -> c_long {
+    c_long::from(command == BIO_CTRL_FLUSH)
+}
+
+/// The BIO type that writes into a [`PlaintextSink`], made once.
+fn sink_method() -> *mut ffi::BIO_METHOD {
+    static METHOD: OnceLock<usize> = OnceLock::new();
+    *METHOD.get_or_init(|| unsafe {
+        let method = BIO_meth_new(BIO_TYPE_SOURCE_SINK, c"scomm plaintext".as_ptr());
+        if !method.is_null() {
+            BIO_meth_set_write(method, sink_write);
+            BIO_meth_set_ctrl(method, sink_ctrl);
+        }
+        method as usize
+    }) as *mut ffi::BIO_METHOD
 }
 
 /// Drains OpenSSL's error queue so a failure here does not leak into the
@@ -50,7 +126,8 @@ const GCM_TAG_LEN: std::ops::RangeInclusive<usize> = 12..=16;
 const AUTH_ENVELOPED_ARCS: &[u64] = &[1, 2, 840, 113549, 1, 9, 16, 1, 23];
 
 /// Length of the AuthEnvelopedData `mac`, or `None` for any other content
-/// type. `der` is OpenSSL's own DER re-encoding, so BER input is covered.
+/// type. `der` is OpenSSL's own DER re-encoding, so BER input is covered; the
+/// encrypted content may be left out of it.
 /// `mac` is the only universal OCTET STRING directly inside
 /// AuthEnvelopedData (RFC 5083 section 2.1).
 fn auth_tag_len(der: &[u8]) -> Result<Option<usize>> {
@@ -83,18 +160,39 @@ fn auth_tag_len(der: &[u8]) -> Result<Option<usize>> {
 /// D5: decrypts the content with the CEK a recipient already set. Bytes leave
 /// only if OpenSSL reports success; the buffer is cleansed either way.
 pub(crate) unsafe fn release_plaintext(cms: &CmsContentInfo) -> Result<Vec<u8>> {
-    let der = cms
-        .to_der()
-        .map_err(|_| ossl_failed(SmimeError::MalformedMessage))?;
+    // Encode everything but the content, which can be many megabytes and is
+    // not needed to read the tag length. It is an OPTIONAL field.
+    let slot = CMS_get0_content(cms.as_ptr());
+    if slot.is_null() {
+        return Err(ossl_failed(SmimeError::MalformedMessage));
+    }
+    let content = ptr::replace(slot, ptr::null_mut());
+    let encoded = cms.to_der();
+    *slot = content;
+    let der = encoded.map_err(|_| ossl_failed(SmimeError::MalformedMessage))?;
     if let Some(n) = auth_tag_len(&der)? {
         if !GCM_TAG_LEN.contains(&n) {
             return Err(SmimeError::DecryptionFailed);
         }
     }
-    let out = ffi::BIO_new(ffi::BIO_s_mem());
+    // Decryption never makes the content longer.
+    let expected = if content.is_null() {
+        0
+    } else {
+        ffi::ASN1_STRING_length(content.cast()).max(0) as usize
+    };
+    let mut sink = PlaintextSink(Vec::with_capacity(expected));
+    let method = sink_method();
+    let out = if method.is_null() {
+        ptr::null_mut()
+    } else {
+        ffi::BIO_new(method)
+    };
     if out.is_null() {
         return Err(ossl_failed(SmimeError::Internal("BIO".into())));
     }
+    BIO_set_data(out, ptr::from_mut(&mut sink).cast());
+    BIO_set_init(out, 1);
     let ok = ffi::CMS_decrypt(
         cms.as_ptr(),
         ptr::null_mut(),
@@ -103,22 +201,12 @@ pub(crate) unsafe fn release_plaintext(cms: &CmsContentInfo) -> Result<Vec<u8>> 
         out,
         ffi::CMS_BINARY,
     );
-    let mut data: *mut c_char = ptr::null_mut();
-    let n = ffi::BIO_get_mem_data(out, &mut data).max(0) as usize;
-    let result = if ok == 1 {
-        Ok(if n == 0 {
-            Vec::new()
-        } else {
-            std::slice::from_raw_parts(data as *const u8, n).to_vec()
-        })
+    BIO_free(out);
+    if ok == 1 {
+        Ok(sink.take())
     } else {
         Err(ossl_failed(SmimeError::DecryptionFailed))
-    };
-    if n > 0 {
-        OPENSSL_cleanse(data.cast(), n);
     }
-    BIO_free(out);
-    result
 }
 
 /// Opens a standard enveloped message with the bundle's RSA keys (D2).

@@ -30,13 +30,16 @@ fn clear_error() {
     LAST_ERROR.with(|slot| *slot.borrow_mut() = None);
 }
 
-unsafe fn write_buf(bytes: &[u8], out: *mut *mut u8, out_len: *mut usize) {
+/// Hands `bytes` to the caller. A `Vec` is moved, not copied, so return large
+/// results by value.
+unsafe fn write_buf(bytes: impl Into<Vec<u8>>, out: *mut *mut u8, out_len: *mut usize) {
+    let bytes: Vec<u8> = bytes.into();
     if bytes.is_empty() {
         *out = ptr::null_mut();
         *out_len = 0;
         return;
     }
-    let boxed = bytes.to_vec().into_boxed_slice();
+    let boxed = bytes.into_boxed_slice();
     let len = boxed.len();
     *out = Box::into_raw(boxed) as *mut u8;
     *out_len = len;
@@ -267,7 +270,7 @@ pub unsafe extern "C" fn scomm_smime_inspect(
     json_out: *mut *mut u8,
     json_len: *mut usize,
 ) -> i32 {
-    let key = read_slice(key, key_len).to_vec();
+    let key = read_slice(key, key_len);
     run(|| {
         clear_error();
         let info = engine().inspect_key(&key)?;
@@ -400,8 +403,8 @@ pub unsafe extern "C" fn scomm_smime_generate_with_capabilities(
             encrypt: capabilities & GENERATE_ENCRYPT != 0,
         })?;
         unsafe {
-            write_buf(&generated.public, public_out, public_len);
-            write_buf(&generated.secret, secret_out, secret_len);
+            write_buf(generated.public, public_out, public_len);
+            write_buf(generated.secret, secret_out, secret_len);
             write_buf(
                 key_info_json(&generated.info).as_bytes(),
                 json_out,
@@ -424,11 +427,11 @@ pub unsafe extern "C" fn scomm_smime_export_public(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let key = read_slice(key, key_len).to_vec();
+    let key = read_slice(key, key_len);
     run(|| {
         clear_error();
         let public = engine().export_public_key(&key)?;
-        unsafe { write_buf(&public, out, out_len) };
+        unsafe { write_buf(public, out, out_len) };
         Ok(0)
     })
 }
@@ -443,8 +446,8 @@ pub unsafe extern "C" fn scomm_smime_encrypt(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let plaintext = read_slice(plaintext, plaintext_len).to_vec();
-    let recipients = read_slice(recipients, recipients_len).to_vec();
+    let plaintext = read_slice(plaintext, plaintext_len);
+    let recipients = read_slice(recipients, recipients_len);
     run(|| {
         clear_error();
         let recips = parse_recipients(&recipients)?;
@@ -456,7 +459,7 @@ pub unsafe extern "C" fn scomm_smime_encrypt(
                 armored: armored != 0,
             },
         )?;
-        unsafe { write_buf(&ct, out, out_len) };
+        unsafe { write_buf(ct, out, out_len) };
         Ok(0)
     })
 }
@@ -472,8 +475,8 @@ pub unsafe extern "C" fn scomm_smime_decrypt(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let ciphertext = read_slice(ciphertext, ciphertext_len).to_vec();
-    let private_key = read_slice(private_key, private_key_len).to_vec();
+    let ciphertext = read_slice(ciphertext, ciphertext_len);
+    let private_key = read_slice(private_key, private_key_len);
     let pass = if passphrase.is_null() || passphrase_len == 0 {
         None
     } else {
@@ -485,7 +488,7 @@ pub unsafe extern "C" fn scomm_smime_decrypt(
     run(|| {
         clear_error();
         let pt = engine().decrypt(&ciphertext, &private_key, pass.as_deref())?;
-        unsafe { write_buf(&pt.plaintext, out, out_len) };
+        unsafe { write_buf(pt.plaintext, out, out_len) };
         Ok(0)
     })
 }
@@ -503,14 +506,14 @@ pub unsafe extern "C" fn scomm_smime_sign(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let data = read_slice(data, data_len).to_vec();
-    let private_key = read_slice(private_key, private_key_len).to_vec();
+    let data = read_slice(data, data_len);
+    let private_key = read_slice(private_key, private_key_len);
     let pass = if passphrase.is_null() || passphrase_len == 0 {
         None
     } else {
         Some(String::from_utf8_lossy(read_slice(passphrase, passphrase_len)).into_owned())
     };
-    let algorithm = read_slice(algorithm, algorithm_len).to_vec();
+    let algorithm = read_slice(algorithm, algorithm_len);
     run(|| {
         clear_error();
         let options = SignOptions {
@@ -518,7 +521,7 @@ pub unsafe extern "C" fn scomm_smime_sign(
             algorithm: sign_algorithm(&algorithm)?,
         };
         let sig = engine().sign(&data, &private_key, pass.as_deref(), &options)?;
-        unsafe { write_buf(&sig, out, out_len) };
+        unsafe { write_buf(sig, out, out_len) };
         Ok(0)
     })
 }
@@ -533,9 +536,9 @@ pub unsafe extern "C" fn scomm_smime_verify(
     public_key_len: usize,
     valid_out: *mut i32,
 ) -> i32 {
-    let data = read_slice(data, data_len).to_vec();
-    let signature = read_slice(signature, signature_len).to_vec();
-    let public_key = read_slice(public_key, public_key_len).to_vec();
+    let data = read_slice(data, data_len);
+    let signature = read_slice(signature, signature_len);
+    let public_key = read_slice(public_key, public_key_len);
     run(|| {
         clear_error();
         let v = engine().verify(&data, &signature, &public_key)?;
@@ -552,7 +555,7 @@ pub unsafe extern "C" fn scomm_smime_inspect_message(
     json_out: *mut *mut u8,
     json_len: *mut usize,
 ) -> i32 {
-    let message = read_slice(message, message_len).to_vec();
+    let message = read_slice(message, message_len);
     run(|| {
         clear_error();
         let info = engine().inspect_message(&message)?;
@@ -576,7 +579,7 @@ pub unsafe extern "C" fn scomm_smime_test_passphrase(
     passphrase: *const u8,
     passphrase_len: usize,
 ) -> i32 {
-    let private_key = read_slice(private_key, private_key_len).to_vec();
+    let private_key = read_slice(private_key, private_key_len);
     let pass = if passphrase.is_null() || passphrase_len == 0 {
         None
     } else {
@@ -600,8 +603,8 @@ pub unsafe extern "C" fn scomm_smime_pop_sign_mldsa(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let data = read_slice(data, data_len).to_vec();
-    let private_key = read_slice(private_key, private_key_len).to_vec();
+    let data = read_slice(data, data_len);
+    let private_key = read_slice(private_key, private_key_len);
     let pass = if passphrase.is_null() || passphrase_len == 0 {
         None
     } else {
@@ -610,7 +613,7 @@ pub unsafe extern "C" fn scomm_smime_pop_sign_mldsa(
     run(|| {
         clear_error();
         let sig = engine().pop_sign_mldsa(&data, &private_key, pass.as_deref())?;
-        unsafe { write_buf(&sig, out, out_len) };
+        unsafe { write_buf(sig, out, out_len) };
         Ok(0)
     })
 }
@@ -628,9 +631,9 @@ pub unsafe extern "C" fn scomm_smime_pop_hybrid_shared(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let private_key = read_slice(private_key, private_key_len).to_vec();
-    let kem = read_slice(kem_ciphertext, kem_ciphertext_len).to_vec();
-    let eph = read_slice(ephemeral_x25519, ephemeral_x25519_len).to_vec();
+    let private_key = read_slice(private_key, private_key_len);
+    let kem = read_slice(kem_ciphertext, kem_ciphertext_len);
+    let eph = read_slice(ephemeral_x25519, ephemeral_x25519_len);
     let pass = if passphrase.is_null() || passphrase_len == 0 {
         None
     } else {
@@ -639,7 +642,7 @@ pub unsafe extern "C" fn scomm_smime_pop_hybrid_shared(
     run(|| {
         clear_error();
         let shared = engine().pop_hybrid_shared(&private_key, pass.as_deref(), &kem, &eph)?;
-        unsafe { write_buf(&shared, out, out_len) };
+        unsafe { write_buf(shared, out, out_len) };
         Ok(0)
     })
 }
@@ -655,8 +658,8 @@ pub unsafe extern "C" fn scomm_smime_pop_sign_classical(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let data = read_slice(data, data_len).to_vec();
-    let private_key = read_slice(private_key, private_key_len).to_vec();
+    let data = read_slice(data, data_len);
+    let private_key = read_slice(private_key, private_key_len);
     let pass = if passphrase.is_null() || passphrase_len == 0 {
         None
     } else {
@@ -665,7 +668,7 @@ pub unsafe extern "C" fn scomm_smime_pop_sign_classical(
     run(|| {
         clear_error();
         let sig = engine().pop_sign_classical(&data, &private_key, pass.as_deref())?;
-        unsafe { write_buf(&sig, out, out_len) };
+        unsafe { write_buf(sig, out, out_len) };
         Ok(0)
     })
 }
@@ -684,8 +687,8 @@ pub unsafe extern "C" fn scomm_smime_pop_rsa_decrypt_v2(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let ciphertext = read_slice(ciphertext, ciphertext_len).to_vec();
-    let private_key = read_slice(private_key, private_key_len).to_vec();
+    let ciphertext = read_slice(ciphertext, ciphertext_len);
+    let private_key = read_slice(private_key, private_key_len);
     let pass = if passphrase.is_null() || passphrase_len == 0 {
         None
     } else {
@@ -694,7 +697,7 @@ pub unsafe extern "C" fn scomm_smime_pop_rsa_decrypt_v2(
     run(|| {
         clear_error();
         let plaintext = engine().pop_rsa_decrypt(&ciphertext, &private_key, pass.as_deref())?;
-        unsafe { write_buf(&plaintext, out, out_len) };
+        unsafe { write_buf(plaintext, out, out_len) };
         Ok(0)
     })
 }
@@ -712,13 +715,13 @@ pub unsafe extern "C" fn scomm_smime_pop_sign_raw(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let data = read_slice(data, data_len).to_vec();
-    let private_key = read_slice(private_key, private_key_len).to_vec();
+    let data = read_slice(data, data_len);
+    let private_key = read_slice(private_key, private_key_len);
     let algorithm = String::from_utf8_lossy(read_slice(algorithm, algorithm_len)).into_owned();
     run(|| {
         clear_error();
         let sig = engine().pop_sign_raw(&data, &private_key, &algorithm, None)?;
-        unsafe { write_buf(&sig, out, out_len) };
+        unsafe { write_buf(sig, out, out_len) };
         Ok(0)
     })
 }
@@ -736,13 +739,13 @@ pub unsafe extern "C" fn scomm_smime_pop_ecdh_shared(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let private_key = read_slice(private_key, private_key_len).to_vec();
+    let private_key = read_slice(private_key, private_key_len);
     let algorithm = String::from_utf8_lossy(read_slice(algorithm, algorithm_len)).into_owned();
-    let peer = read_slice(peer_spki, peer_spki_len).to_vec();
+    let peer = read_slice(peer_spki, peer_spki_len);
     run(|| {
         clear_error();
         let shared = engine().pop_ecdh_shared(&private_key, &algorithm, &peer, None)?;
-        unsafe { write_buf(&shared, out, out_len) };
+        unsafe { write_buf(shared, out, out_len) };
         Ok(0)
     })
 }
@@ -762,10 +765,10 @@ pub unsafe extern "C" fn scomm_smime_verify_detached(
     json_out: *mut *mut u8,
     json_len: *mut usize,
 ) -> i32 {
-    let data = read_slice(data, data_len).to_vec();
-    let signature = read_slice(signature, signature_len).to_vec();
+    let data = read_slice(data, data_len);
+    let signature = read_slice(signature, signature_len);
     let public_key = (!public_key.is_null() && public_key_len > 0)
-        .then(|| read_slice(public_key, public_key_len).to_vec());
+        .then(|| read_slice(public_key, public_key_len));
     let sender = read_opt_str(sender, sender_len);
     *json_out = ptr::null_mut();
     *json_len = 0;
@@ -797,10 +800,10 @@ pub unsafe extern "C" fn scomm_smime_sign_detached(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let data = read_slice(data, data_len).to_vec();
-    let private_key = read_slice(private_key, private_key_len).to_vec();
+    let data = read_slice(data, data_len);
+    let private_key = read_slice(private_key, private_key_len);
     let pass = read_opt_str(passphrase, passphrase_len);
-    let algorithm = read_slice(algorithm, algorithm_len).to_vec();
+    let algorithm = read_slice(algorithm, algorithm_len);
     *out = ptr::null_mut();
     *out_len = 0;
     run(|| {
@@ -810,7 +813,7 @@ pub unsafe extern "C" fn scomm_smime_sign_detached(
             algorithm: sign_algorithm(&algorithm)?,
         };
         let sig = engine().sign(&data, &private_key, pass.as_deref(), &options)?;
-        unsafe { write_buf(&sig, out, out_len) };
+        unsafe { write_buf(sig, out, out_len) };
         Ok(0)
     })
 }
@@ -823,7 +826,7 @@ pub unsafe extern "C" fn scomm_smime_cert_info(
     json_out: *mut *mut u8,
     json_len: *mut usize,
 ) -> i32 {
-    let cert = read_slice(cert, cert_len).to_vec();
+    let cert = read_slice(cert, cert_len);
     *json_out = ptr::null_mut();
     *json_len = 0;
     run(|| {
@@ -843,7 +846,7 @@ pub unsafe extern "C" fn scomm_smime_set_trust_roots(
     pem_len: usize,
     count_out: *mut usize,
 ) -> i32 {
-    let pem = read_slice(pem, pem_len).to_vec();
+    let pem = read_slice(pem, pem_len);
     run(|| {
         clear_error();
         let n = set_trust_roots(&pem)?;
@@ -861,7 +864,7 @@ pub unsafe extern "C" fn scomm_smime_set_org_anchors_v1(
     json_len: usize,
     count_out: *mut usize,
 ) -> i32 {
-    let json = read_slice(json, json_len).to_vec();
+    let json = read_slice(json, json_len);
     run(|| {
         clear_error();
         let n = set_org_anchors(&json)?;
@@ -879,7 +882,7 @@ pub unsafe extern "C" fn scomm_smime_add_intermediates_v1(
     pem_len: usize,
     count_out: *mut usize,
 ) -> i32 {
-    let pem = read_slice(pem, pem_len).to_vec();
+    let pem = read_slice(pem, pem_len);
     run(|| {
         clear_error();
         let n = add_intermediates(&pem)?;
@@ -898,7 +901,7 @@ pub unsafe extern "C" fn scomm_smime_add_revocation_v1(
     source: i32,
     count_out: *mut usize,
 ) -> i32 {
-    let data = read_slice(data, data_len).to_vec();
+    let data = read_slice(data, data_len);
     run(|| {
         clear_error();
         let source = match source {
@@ -922,14 +925,14 @@ pub unsafe extern "C" fn scomm_smime_ocsp_request_v1(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let cert_pem = read_slice(cert_pem, cert_pem_len).to_vec();
-    let issuer_pem = read_slice(issuer_pem, issuer_pem_len).to_vec();
+    let cert_pem = read_slice(cert_pem, cert_pem_len);
+    let issuer_pem = read_slice(issuer_pem, issuer_pem_len);
     *out = ptr::null_mut();
     *out_len = 0;
     run(|| {
         clear_error();
         let der = ocsp_request(&cert_pem, &issuer_pem)?;
-        unsafe { write_buf(&der, out, out_len) };
+        unsafe { write_buf(der, out, out_len) };
         Ok(0)
     })
 }
@@ -946,7 +949,7 @@ pub unsafe extern "C" fn scomm_smime_check_certificate(
     json_out: *mut *mut u8,
     json_len: *mut usize,
 ) -> i32 {
-    let cert_pem = read_slice(cert_pem, cert_pem_len).to_vec();
+    let cert_pem = read_slice(cert_pem, cert_pem_len);
     let email = read_opt_str(email, email_len);
     *json_out = ptr::null_mut();
     *json_len = 0;
@@ -983,14 +986,14 @@ pub unsafe extern "C" fn scomm_smime_add_mldsa_certificates(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let secret = read_slice(secret, secret_len).to_vec();
+    let secret = read_slice(secret, secret_len);
     let email = read_opt_str(email, email_len).unwrap_or_default();
     *out = ptr::null_mut();
     *out_len = 0;
     run(|| {
         clear_error();
         if let Some(updated) = add_mldsa_certificates(&secret, &email)? {
-            unsafe { write_buf(&updated, out, out_len) };
+            unsafe { write_buf(updated, out, out_len) };
         }
         Ok(0)
     })
@@ -1009,14 +1012,14 @@ pub unsafe extern "C" fn scomm_smime_reissue_self_signed_v1(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let secret = read_slice(secret, secret_len).to_vec();
+    let secret = read_slice(secret, secret_len);
     let userid = read_opt_str(userid, userid_len).unwrap_or_default();
     *out = ptr::null_mut();
     *out_len = 0;
     run(|| {
         clear_error();
         if let Some(updated) = reissue_self_signed(&secret, &userid)? {
-            unsafe { write_buf(&updated, out, out_len) };
+            unsafe { write_buf(updated, out, out_len) };
         }
         Ok(0)
     })
@@ -1033,8 +1036,8 @@ pub unsafe extern "C" fn scomm_smime_remove_entries(
     out: *mut *mut u8,
     out_len: *mut usize,
 ) -> i32 {
-    let secret = read_slice(secret, secret_len).to_vec();
-    let spkis = read_slice(spkis, spkis_len).to_vec();
+    let secret = read_slice(secret, secret_len);
+    let spkis = read_slice(spkis, spkis_len);
     *out = ptr::null_mut();
     *out_len = 0;
     run(|| {
@@ -1042,7 +1045,7 @@ pub unsafe extern "C" fn scomm_smime_remove_entries(
         let spkis: Vec<String> = serde_json::from_slice(&spkis)
             .map_err(|_| SmimeError::InvalidArgument("spkis must be a JSON string array".into()))?;
         let updated = remove_entries(&secret, &spkis)?;
-        unsafe { write_buf(&updated, out, out_len) };
+        unsafe { write_buf(updated, out, out_len) };
         Ok(0)
     })
 }
@@ -1064,14 +1067,14 @@ pub unsafe extern "C" fn scomm_smime_import(
     json_out: *mut *mut u8,
     json_len: *mut usize,
 ) -> i32 {
-    let files = read_slice(files, files_len).to_vec();
-    let password = read_slice(password, password_len).to_vec();
+    let files = read_slice(files, files_len);
+    let password = read_slice(password, password_len);
     *json_out = ptr::null_mut();
     *json_len = 0;
     run(|| {
         clear_error();
         let files = parse_recipients(&files)?;
-        let password = String::from_utf8(password)
+        let password = String::from_utf8(password.to_vec())
             .map_err(|_| SmimeError::InvalidArgument("password must be UTF-8".into()))?;
         let result = import(&files, &password)?;
         let text =
@@ -1094,7 +1097,7 @@ pub unsafe extern "C" fn scomm_smime_create_csr(
     json_out: *mut *mut u8,
     json_len: *mut usize,
 ) -> i32 {
-    let request = read_slice(request, request_len).to_vec();
+    let request = read_slice(request, request_len);
     *json_out = ptr::null_mut();
     *json_len = 0;
     run(|| {
@@ -1124,8 +1127,8 @@ pub unsafe extern "C" fn scomm_smime_decrypt_ex(
     json_out: *mut *mut u8,
     json_len: *mut usize,
 ) -> i32 {
-    let ciphertext = read_slice(ciphertext, ciphertext_len).to_vec();
-    let private_key = read_slice(private_key, private_key_len).to_vec();
+    let ciphertext = read_slice(ciphertext, ciphertext_len);
+    let private_key = read_slice(private_key, private_key_len);
     let pass = read_opt_str(passphrase, passphrase_len);
     // D5: a failure leaves the caller with no buffer at all.
     *out = ptr::null_mut();
@@ -1137,7 +1140,7 @@ pub unsafe extern "C" fn scomm_smime_decrypt_ex(
         let pt = engine().decrypt(&ciphertext, &private_key, pass.as_deref())?;
         let meta = json!({"format": pt.format, "algorithm": pt.algorithm}).to_string();
         unsafe {
-            write_buf(&pt.plaintext, out, out_len);
+            write_buf(pt.plaintext, out, out_len);
             write_buf(meta.as_bytes(), json_out, json_len);
         }
         Ok(0)
@@ -1261,7 +1264,7 @@ pub unsafe extern "C" fn scomm_smime_decrypt_with_details_v1(
             "operation": "decrypt", "state": "succeeded", "evidence": evidence,
         })
         .to_string();
-        write_buf(&pt.plaintext, out, out_len);
+        write_buf(pt.plaintext, out, out_len);
         write_buf(meta.as_bytes(), format, format_len);
         write_buf(evidence.as_bytes(), details, details_len);
         Ok(0)
@@ -1365,8 +1368,8 @@ pub unsafe extern "C" fn scomm_smime_split_attached_v1(
     run(|| {
         clear_error();
         let (data, detached) = scomm_smime_cms::split_attached(read_slice(signed, signed_len))?;
-        write_buf(&data, content, content_len);
-        write_buf(&detached, signature, signature_len);
+        write_buf(data, content, content_len);
+        write_buf(detached, signature, signature_len);
         Ok(0)
     })
 }
@@ -1416,9 +1419,9 @@ pub unsafe extern "C" fn scomm_smime_encrypt_v2(
     }
     *out = ptr::null_mut();
     *out_len = 0;
-    let plaintext = read_slice(plaintext, plaintext_len).to_vec();
-    let recipients = read_slice(recipients, recipients_len).to_vec();
-    let options = read_slice(options, options_len).to_vec();
+    let plaintext = read_slice(plaintext, plaintext_len);
+    let recipients = read_slice(recipients, recipients_len);
+    let options = read_slice(options, options_len);
     run(|| {
         clear_error();
         // `content_cipher` "gcm": every recipient reads AES-256-GCM; anything
@@ -1453,7 +1456,7 @@ pub unsafe extern "C" fn scomm_smime_encrypt_v2(
                 },
             )
         })?;
-        unsafe { write_buf(&ct, out, out_len) };
+        unsafe { write_buf(ct, out, out_len) };
         Ok(0)
     })
 }
@@ -1744,13 +1747,13 @@ unsafe fn os_store_list(
     json_out: *mut *mut u8,
     json_len: *mut usize,
 ) -> i32 {
-    let store = read_slice(store, store_len).to_vec();
+    let store = read_slice(store, store_len);
     *json_out = ptr::null_mut();
     *json_len = 0;
     run(|| {
         clear_error();
         os.check()?;
-        let store = String::from_utf8(store)
+        let store = String::from_utf8(store.to_vec())
             .map_err(|_| SmimeError::InvalidArgument("store name".into()))?;
         let text = scomm_smime_cms::winstore::store_list(&store)?;
         unsafe { write_buf(text.as_bytes(), json_out, json_len) };
@@ -1772,12 +1775,12 @@ pub unsafe extern "C" fn scomm_smime_winstore_list_v1(
 }
 
 unsafe fn os_store_changed(os: OsStore, store: *const u8, store_len: usize) -> i32 {
-    let store = read_slice(store, store_len).to_vec();
+    let store = read_slice(store, store_len);
     if !os.available() {
         return 0;
     }
     catch_unwind(AssertUnwindSafe(|| {
-        String::from_utf8(store)
+        String::from_utf8(store.to_vec())
             .map(|s| scomm_smime_cms::winstore::store_changed(&s) as i32)
             .unwrap_or(0)
     }))
@@ -1803,7 +1806,7 @@ pub unsafe extern "C" fn scomm_smime_recipients_v1(
     json_out: *mut *mut u8,
     json_len: *mut usize,
 ) -> i32 {
-    let message = read_slice(message, message_len).to_vec();
+    let message = read_slice(message, message_len);
     *json_out = ptr::null_mut();
     *json_len = 0;
     run(|| {
@@ -1826,8 +1829,8 @@ unsafe fn os_store_sign(
     micalg_out: *mut *mut u8,
     micalg_len: *mut usize,
 ) -> i32 {
-    let data = read_slice(data, data_len).to_vec();
-    let request = read_slice(request, request_len).to_vec();
+    let data = read_slice(data, data_len);
+    let request = read_slice(request, request_len);
     *out = ptr::null_mut();
     *out_len = 0;
     *micalg_out = ptr::null_mut();
@@ -1856,7 +1859,7 @@ unsafe fn os_store_sign(
             pin,
         )?;
         unsafe {
-            write_buf(&sig, out, out_len);
+            write_buf(sig, out, out_len);
             write_buf(micalg.as_bytes(), micalg_out, micalg_len);
         }
         Ok(0)
@@ -1905,8 +1908,8 @@ unsafe fn os_store_decrypt(
     details_out: *mut *mut u8,
     details_len: *mut usize,
 ) -> i32 {
-    let message = read_slice(message, message_len).to_vec();
-    let request = read_slice(request, request_len).to_vec();
+    let message = read_slice(message, message_len);
+    let request = read_slice(request, request_len);
     *plaintext_out = ptr::null_mut();
     *plaintext_len = 0;
     *details_out = ptr::null_mut();
@@ -1929,7 +1932,7 @@ unsafe fn os_store_decrypt(
         })
         .to_string();
         unsafe {
-            write_buf(&result.plaintext, plaintext_out, plaintext_len);
+            write_buf(result.plaintext, plaintext_out, plaintext_len);
             write_buf(details.as_bytes(), details_out, details_len);
         }
         Ok(0)
@@ -2153,13 +2156,13 @@ pub unsafe extern "C" fn scomm_smime_os_public_certificates_v1(
     json_out: *mut *mut u8,
     json_len: *mut usize,
 ) -> i32 {
-    let email = read_slice(email, email_len).to_vec();
+    let email = read_slice(email, email_len);
     *json_out = ptr::null_mut();
     *json_len = 0;
     run(|| {
         clear_error();
         let email =
-            String::from_utf8(email).map_err(|_| SmimeError::InvalidArgument("email".into()))?;
+            String::from_utf8(email.to_vec()).map_err(|_| SmimeError::InvalidArgument("email".into()))?;
         let text = scomm_smime_cms::winstore::store_public(&email)?;
         unsafe { write_buf(text.as_bytes(), json_out, json_len) };
         Ok(0)
@@ -2276,8 +2279,8 @@ pub unsafe extern "C" fn scomm_smime_pkcs11_login_v1(
     json_out: *mut *mut u8,
     json_len: *mut usize,
 ) -> i32 {
-    let store = read_slice(store, store_len).to_vec();
-    let cert = read_slice(cert, cert_len).to_vec();
+    let store = read_slice(store, store_len);
+    let cert = read_slice(cert, cert_len);
     let pin = if pin_pad != 0 {
         None
     } else {
@@ -2288,9 +2291,9 @@ pub unsafe extern "C" fn scomm_smime_pkcs11_login_v1(
     run(|| {
         clear_error();
         OsStore::Pkcs11.check()?;
-        let store = String::from_utf8(store)
+        let store = String::from_utf8(store.to_vec())
             .map_err(|_| SmimeError::InvalidArgument("store name".into()))?;
-        let cert = String::from_utf8(cert)
+        let cert = String::from_utf8(cert.to_vec())
             .map_err(|_| SmimeError::InvalidArgument("certificate hash".into()))?;
         let text = scomm_smime_cms::winstore::store_login(&store, &cert, pin)?;
         unsafe { write_buf(text.as_bytes(), json_out, json_len) };
@@ -2307,14 +2310,14 @@ pub unsafe extern "C" fn scomm_smime_pkcs11_logout_v1(
     cert: *const u8,
     cert_len: usize,
 ) -> i32 {
-    let store = read_slice(store, store_len).to_vec();
-    let cert = read_slice(cert, cert_len).to_vec();
+    let store = read_slice(store, store_len);
+    let cert = read_slice(cert, cert_len);
     run(|| {
         clear_error();
         OsStore::Pkcs11.check()?;
-        let store = String::from_utf8(store)
+        let store = String::from_utf8(store.to_vec())
             .map_err(|_| SmimeError::InvalidArgument("store name".into()))?;
-        let cert = String::from_utf8(cert)
+        let cert = String::from_utf8(cert.to_vec())
             .map_err(|_| SmimeError::InvalidArgument("certificate hash".into()))?;
         scomm_smime_cms::winstore::store_logout(&store, &cert)?;
         Ok(0)
@@ -2385,9 +2388,9 @@ pub unsafe extern "C" fn scomm_smime_extkey_sign_v1(
     json_out: *mut *mut u8,
     json_len: *mut usize,
 ) -> i32 {
-    let cert = read_slice(cert, cert_len).to_vec();
-    let data = read_slice(data, data_len).to_vec();
-    let mut answers = read_slice(answers, answers_len).to_vec();
+    let cert = read_slice(cert, cert_len);
+    let data = read_slice(data, data_len);
+    let answers = read_slice(answers, answers_len);
     *json_out = ptr::null_mut();
     *json_len = 0;
     run(|| {
@@ -2395,7 +2398,6 @@ pub unsafe extern "C" fn scomm_smime_extkey_sign_v1(
         use scomm_smime_cms::extkey::{ext_sign, ExtOutcome};
         clear_error();
         let parsed = ext_answers(&answers);
-        scomm_smime_cms::wipe(&mut answers);
         let answers = parsed?;
         let value = match ext_sign(&data, &cert, signing_time, &answers)? {
             ExtOutcome::Done((signature, micalg)) => serde_json::json!({
@@ -2425,9 +2427,9 @@ pub unsafe extern "C" fn scomm_smime_extkey_decrypt_v1(
     json_out: *mut *mut u8,
     json_len: *mut usize,
 ) -> i32 {
-    let cert = read_slice(cert, cert_len).to_vec();
-    let message = read_slice(message, message_len).to_vec();
-    let mut answers = read_slice(answers, answers_len).to_vec();
+    let cert = read_slice(cert, cert_len);
+    let message = read_slice(message, message_len);
+    let answers = read_slice(answers, answers_len);
     *json_out = ptr::null_mut();
     *json_len = 0;
     run(|| {
@@ -2435,7 +2437,6 @@ pub unsafe extern "C" fn scomm_smime_extkey_decrypt_v1(
         use scomm_smime_cms::extkey::{ext_decrypt, ExtOutcome};
         clear_error();
         let parsed = ext_answers(&answers);
-        scomm_smime_cms::wipe(&mut answers);
         let answers = parsed?;
         let value = match ext_decrypt(&message, &cert, &answers)? {
             ExtOutcome::Done(mut r) => {
@@ -2497,8 +2498,8 @@ pub unsafe extern "C" fn scomm_smime_extkey_sign_v2(
     json_out: *mut *mut u8,
     json_len: *mut usize,
 ) -> i32 {
-    let cert = read_slice(cert, cert_len).to_vec();
-    let data = read_slice(data, data_len).to_vec();
+    let cert = read_slice(cert, cert_len);
+    let data = read_slice(data, data_len);
     let answers = read_slice(answers, answers_len);
     *json_out = ptr::null_mut();
     *json_len = 0;
@@ -2537,8 +2538,8 @@ pub unsafe extern "C" fn scomm_smime_extkey_decrypt_v2(
     json_out: *mut *mut u8,
     json_len: *mut usize,
 ) -> i32 {
-    let cert = read_slice(cert, cert_len).to_vec();
-    let message = read_slice(message, message_len).to_vec();
+    let cert = read_slice(cert, cert_len);
+    let message = read_slice(message, message_len);
     let answers = read_slice(answers, answers_len);
     *plaintext_out = ptr::null_mut();
     *plaintext_len = 0;
@@ -2549,9 +2550,8 @@ pub unsafe extern "C" fn scomm_smime_extkey_decrypt_v2(
         clear_error();
         let answers = ext_answers_bin(answers)?;
         let value = match ext_decrypt(&message, &cert, &answers)? {
-            ExtOutcome::Done(mut r) => {
-                unsafe { write_buf(&r.plaintext, plaintext_out, plaintext_len) };
-                scomm_smime_cms::wipe(&mut r.plaintext);
+            ExtOutcome::Done(r) => {
+                unsafe { write_buf(r.plaintext, plaintext_out, plaintext_len) };
                 serde_json::json!({
                     "done": true,
                     "format": r.format,
@@ -2578,13 +2578,13 @@ pub unsafe extern "C" fn scomm_smime_extkey_describe_v1(
     json_out: *mut *mut u8,
     json_len: *mut usize,
 ) -> i32 {
-    let cert = read_slice(cert, cert_len).to_vec();
-    let storage = read_slice(storage, storage_len).to_vec();
+    let cert = read_slice(cert, cert_len);
+    let storage = read_slice(storage, storage_len);
     *json_out = ptr::null_mut();
     *json_len = 0;
     run(|| {
         clear_error();
-        let storage = String::from_utf8(storage)
+        let storage = String::from_utf8(storage.to_vec())
             .map_err(|_| SmimeError::InvalidArgument("storage".into()))?;
         let text = scomm_smime_cms::extkey::ext_describe(&cert, &storage);
         unsafe { write_buf(text.as_bytes(), json_out, json_len) };

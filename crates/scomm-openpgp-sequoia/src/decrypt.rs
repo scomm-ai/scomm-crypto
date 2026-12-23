@@ -19,12 +19,28 @@ use crate::{
 /// above this is refused instead of exhausting memory.
 const MAX_PLAINTEXT_BYTES: u64 = 256 * 1024 * 1024;
 
-fn read_limited(reader: impl io::Read, limit: u64) -> Result<Vec<u8>> {
-    let mut plaintext = Vec::new();
+/// Sequoia holds back this much plaintext, twice over, until it is verified.
+/// Its default is 25 MiB. A small value is safe here: nothing is returned
+/// before the whole message was read and its integrity checked.
+const HELD_BACK_BYTES: usize = 1024 * 1024;
+
+/// The same error whether a bad message is found before or during reading.
+fn open_error(message: &str) -> OpenPgpError {
+    if message.contains("decrypt") {
+        OpenPgpError::DecryptionFailed
+    } else {
+        OpenPgpError::MalformedMessage
+    }
+}
+
+/// `expected` sizes the buffer: a message without compression is never longer
+/// decrypted than encrypted, so it is not reallocated.
+fn read_limited(reader: impl io::Read, limit: u64, expected: usize) -> Result<Vec<u8>> {
+    let mut plaintext = Vec::with_capacity(expected.min(limit as usize));
     reader
         .take(limit + 1)
         .read_to_end(&mut plaintext)
-        .map_err(|_| OpenPgpError::DecryptionFailed)?;
+        .map_err(|e| open_error(&e.to_string()))?;
     if plaintext.len() as u64 > limit {
         return Err(OpenPgpError::MalformedMessage);
     }
@@ -264,16 +280,10 @@ pub fn decrypt(
     let p = decrypt_policy();
     let mut decryptor = DecryptorBuilder::from_bytes(ciphertext)
         .map_err(|_| OpenPgpError::MalformedMessage)?
+        .buffer_size(HELD_BACK_BYTES)
         .with_policy(&p, None, helper)
-        .map_err(|e| {
-            let s = e.to_string();
-            if s.contains("decrypt") {
-                OpenPgpError::DecryptionFailed
-            } else {
-                OpenPgpError::MalformedMessage
-            }
-        })?;
-    let plaintext = read_limited(&mut decryptor, MAX_PLAINTEXT_BYTES)?;
+        .map_err(|e| open_error(&e.to_string()))?;
+    let plaintext = read_limited(&mut decryptor, MAX_PLAINTEXT_BYTES, ciphertext.len())?;
     let helper = decryptor.into_helper();
     // No session key was decrypted: the message was never encrypted (a bare
     // literal or compressed packet). Returning it would show unencrypted
@@ -397,9 +407,9 @@ mod tests {
 
     #[test]
     fn read_limited_accepts_the_limit_and_refuses_more() {
-        assert_eq!(read_limited(&b"abcd"[..], 4).unwrap(), b"abcd");
+        assert_eq!(read_limited(&b"abcd"[..], 4, 0).unwrap(), b"abcd");
         assert!(matches!(
-            read_limited(&b"abcde"[..], 4),
+            read_limited(&b"abcde"[..], 4, 5),
             Err(OpenPgpError::MalformedMessage)
         ));
     }

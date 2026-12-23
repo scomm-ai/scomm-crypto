@@ -1015,7 +1015,7 @@ class ScommSmime {
       if (code != 0) {
         throw ScommSmimeException(code, _readLastError());
       }
-      return Uint8List.fromList(_take(outPtr.value, outLen.value));
+      return _take(outPtr.value, outLen.value);
     });
   }
 
@@ -1133,7 +1133,7 @@ class ScommSmime {
       if (code != 0) {
         throw ScommSmimeException(code, _readLastError());
       }
-      return Uint8List.fromList(_take(outPtr.value, outLen.value));
+      return _take(outPtr.value, outLen.value);
     });
   }
 
@@ -1192,7 +1192,7 @@ class ScommSmime {
         throw ScommSmimeException(code, _readLastError());
       }
       final out = _take(outPtr.value, outLen.value);
-      return out.isEmpty ? null : Uint8List.fromList(out);
+      return out.isEmpty ? null : out;
     });
   }
 
@@ -1226,7 +1226,7 @@ class ScommSmime {
         throw ScommSmimeException(code, _readLastError());
       }
       final out = _take(outPtr.value, outLen.value);
-      return out.isEmpty ? null : Uint8List.fromList(out);
+      return out.isEmpty ? null : out;
     });
   }
 
@@ -1253,7 +1253,7 @@ class ScommSmime {
       if (code != 0) {
         throw ScommSmimeException(code, _readLastError());
       }
-      return Uint8List.fromList(_take(outPtr.value, outLen.value));
+      return _take(outPtr.value, outLen.value);
     });
   }
 
@@ -1370,7 +1370,7 @@ class ScommSmime {
       if (code != 0) {
         throw ScommSmimeException(code, _readLastError());
       }
-      final plaintext = Uint8List.fromList(_take(outPtr.value, outLen.value));
+      final plaintext = _take(outPtr.value, outLen.value);
       final meta = jsonDecode(
         utf8.decode(_take(jsonPtr.value, jsonLen.value)),
       ) as Map<String, dynamic>;
@@ -1502,7 +1502,7 @@ class ScommSmime {
   }
 
   Uint8List exportPublicKey(List<int> secretOrPublic) {
-    return Uint8List.fromList(_call1(secretOrPublic, _exportPublic));
+    return _call1(secretOrPublic, _exportPublic);
   }
 
   late final _EncryptV2D? _encryptV2 = _lib
@@ -1571,7 +1571,7 @@ class ScommSmime {
       if (code != 0) {
         throw ScommSmimeException(code, _readLastError());
       }
-      return Uint8List.fromList(_take(outPtr.value, outLen.value));
+      return _take(outPtr.value, outLen.value);
     });
   }
 
@@ -1599,7 +1599,7 @@ class ScommSmime {
       if (code != 0) {
         throw ScommSmimeException(code, _readLastError());
       }
-      return Uint8List.fromList(_take(outPtr.value, outLen.value));
+      return _take(outPtr.value, outLen.value);
     });
   }
 
@@ -1633,7 +1633,7 @@ class ScommSmime {
       if (code != 0) {
         throw ScommSmimeException(code, _readLastError());
       }
-      return Uint8List.fromList(_take(outPtr.value, outLen.value));
+      return _take(outPtr.value, outLen.value);
     });
   }
 
@@ -1698,7 +1698,7 @@ class ScommSmime {
       if (code != 0) {
         throw ScommSmimeException(code, _readLastError());
       }
-      return Uint8List.fromList(_take(outPtr.value, outLen.value));
+      return _take(outPtr.value, outLen.value);
     });
   }
 
@@ -1730,7 +1730,7 @@ class ScommSmime {
       if (code != 0) {
         throw ScommSmimeException(code, _readLastError());
       }
-      return Uint8List.fromList(_take(outPtr.value, outLen.value));
+      return _take(outPtr.value, outLen.value);
     });
   }
 
@@ -1761,7 +1761,7 @@ class ScommSmime {
       if (code != 0) {
         throw ScommSmimeException(code, _readLastError());
       }
-      return Uint8List.fromList(_take(outPtr.value, outLen.value));
+      return _take(outPtr.value, outLen.value);
     });
   }
 
@@ -1813,7 +1813,7 @@ class ScommSmime {
       if (code != 0) {
         throw ScommSmimeException(code, _readLastError());
       }
-      return Uint8List.fromList(_take(outPtr.value, outLen.value));
+      return _take(outPtr.value, outLen.value);
     });
   }
 
@@ -1847,11 +1847,11 @@ class ScommSmime {
       if (code != 0) {
         throw ScommSmimeException(code, _readLastError());
       }
-      return Uint8List.fromList(_take(outPtr.value, outLen.value));
+      return _take(outPtr.value, outLen.value);
     });
   }
 
-  List<int> _call1(
+  Uint8List _call1(
     List<int> input,
     int Function(
       ffi.Pointer<ffi.Uint8>,
@@ -2001,10 +2001,8 @@ class ScommSmime {
         throw ScommSmimeException(code, _readLastError());
       }
       return (
-        content: Uint8List.fromList(_take(content.value, contentLength.value)),
-        signature: Uint8List.fromList(
-          _take(signature.value, signatureLength.value),
-        ),
+        content: _take(content.value, contentLength.value),
+        signature: _take(signature.value, signatureLength.value),
       );
     });
   }
@@ -2140,7 +2138,7 @@ class ScommSmime {
       final meta = jsonDecode(utf8.decode(formatBytes)) as Map<String, dynamic>;
       return (
         result: SmimeDecryptResult(
-          plaintext: Uint8List.fromList(bytes),
+          plaintext: bytes,
           format: meta['format'] as String? ?? '',
           algorithm: meta['algorithm'] as String? ?? '',
           caCertsPem: [
@@ -2343,7 +2341,7 @@ class ScommSmime {
         return f(d.ptr, d.len, r.ptr, r.len, p, pl, mode, o1, l1, o2, l2);
       },
     );
-    return (signature: Uint8List.fromList(sig), micalg: utf8.decode(mic));
+    return (signature: sig, micalg: utf8.decode(mic));
   }
 
   /// As [pkcs11Decrypt] with the PIN for one key (ABI 23): [candidates]
@@ -2373,7 +2371,7 @@ class ScommSmime {
     );
     final details = jsonDecode(utf8.decode(det)) as Map<String, Object?>;
     return (
-      plaintext: Uint8List.fromList(plain),
+      plaintext: plain,
       format: details['format']! as String,
       candidate: details['candidate']! as int,
     );
@@ -2381,7 +2379,7 @@ class ScommSmime {
 
   /// Runs [call] with [pin] in native memory (or the PIN-pad mode) and wipes
   /// that memory afterwards. Returns the two output buffers.
-  (List<int>, List<int>) _withPin(
+  (Uint8List, Uint8List) _withPin(
     Uint8List? pin,
     bool pinPad,
     int Function(
@@ -2480,9 +2478,7 @@ class ScommSmime {
               .cast<String, Object?>();
       return (
         json: json,
-        plaintext: json['done'] == true
-            ? Uint8List.fromList(_take(pt.value, ptLen.value))
-            : null,
+        plaintext: json['done'] == true ? _take(pt.value, ptLen.value) : null,
       );
     });
   }
@@ -2822,7 +2818,7 @@ class ScommSmime {
         throw ScommSmimeException(code, _readLastError());
       }
       return (
-        signature: Uint8List.fromList(_take(out.value, outLen.value)),
+        signature: _take(out.value, outLen.value),
         micalg: utf8.decode(_take(mic.value, micLen.value)),
       );
     });
@@ -2885,7 +2881,7 @@ class ScommSmime {
       if (code != 0) {
         throw ScommSmimeException(code, _readLastError());
       }
-      final plaintext = Uint8List.fromList(_take(out.value, outLen.value));
+      final plaintext = _take(out.value, outLen.value);
       final details = jsonDecode(
         utf8.decode(_take(det.value, detLen.value)),
       ) as Map<String, Object?>;
@@ -2897,9 +2893,12 @@ class ScommSmime {
     });
   }
 
-  List<int> _take(ffi.Pointer<ffi.Uint8> ptr, int len) {
-    if (ptr == ffi.nullptr || len == 0) return const [];
-    final bytes = ptr.asTypedList(len).toList(growable: false);
+  /// The engine's buffer as a Dart list, then freed. Copied once and never
+  /// wrapped: a list backed by native memory is freed with the isolate that
+  /// made it, so it cannot be returned from `Isolate.run`.
+  Uint8List _take(ffi.Pointer<ffi.Uint8> ptr, int len) {
+    if (ptr == ffi.nullptr || len == 0) return Uint8List(0);
+    final bytes = Uint8List.fromList(ptr.asTypedList(len));
     _bufferFree(ptr, len);
     return bytes;
   }
