@@ -87,6 +87,48 @@ fn every_smime_profile_reads_and_signs() {
 }
 
 #[test]
+fn a_post_quantum_key_borrows_a_classical_signer() {
+    let mut vault = Vault::new();
+    let (classical, encryption) = vault.smime(4);
+    let made = generate(
+        json!({"kind": "smime_generate", "userid": EMAIL, "profile": 3}),
+        "",
+    );
+    let public = text(&made["public_key"]);
+    let mut bundle: serde_json::Value = serde_json::from_str(&public).unwrap();
+    let entries = bundle["entries"].as_array_mut().unwrap();
+    entries.retain(|e| text(&e["alg"]).contains("mldsa"));
+    let spkis: Vec<_> = serde_json::from_str::<serde_json::Value>(&public).unwrap()["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| !text(&e["alg"]).contains("mldsa"))
+        .map(|e| e["spki_b64"].clone())
+        .collect();
+    let mut op = smime_import_op(&made["staged"], &bundle.to_string(), "signing");
+    op["meta"] = json!({});
+    let info = vault.apply(json!([op])).unwrap();
+    let key = info["results"][0]["key"].clone();
+    if !spkis.is_empty() {
+        vault
+            .apply(json!([{"op": "remove_entries", "key": key, "spkis": spkis}]))
+            .unwrap();
+    }
+
+    let alone = vault.sign(json!({"key": key, "pqc": true}), PLAIN);
+    assert_eq!(alone.map(|_| ()).unwrap_err().code(), 207);
+    let pair = json!({"key": key, "pqc": true, "classical_key": classical.id});
+    let signed = vault.sign(pair, PLAIN).unwrap();
+    assert_eq!(signed.details["micalg"], "sha-256,sha-512");
+    assert!(smime_signature_is_valid(PLAIN, &signed.signature, &classical.public));
+    // The lending key must be one that may sign.
+    for (id, code) in [(json!(encryption.id), 9), (json!("nope"), 6)] {
+        let refused = vault.sign(json!({"key": key, "pqc": true, "classical_key": id}), PLAIN);
+        assert_eq!(refused.map(|_| ()).unwrap_err().code(), code);
+    }
+}
+
+#[test]
 fn the_right_key_opens_a_message_whatever_its_status() {
     let mut vault = Vault::new();
     let keys: Vec<Key> = (0..4).map(|_| vault.openpgp(0, "")).collect();

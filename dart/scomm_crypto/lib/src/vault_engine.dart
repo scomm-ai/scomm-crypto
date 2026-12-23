@@ -257,14 +257,20 @@ class VaultSession {
 
   /// A detached mail signature, verified before it is returned. [details]
   /// has `algorithm` and `micalg` for S/MIME. [pqc] false signs with the
-  /// classical key of a bundle that has both.
+  /// classical key of a bundle that has both. [classicalKeyId] lends its
+  /// classical signer to a post-quantum key that has none.
   Future<({Uint8List signature, Map<String, Object?> details})> sign(
     List<int> data, {
     required String keyId,
     bool? pqc,
+    String? classicalKeyId,
   }) {
     final session = _id;
-    final request = _json({'key': keyId, if (pqc != null) 'pqc': pqc});
+    final request = _json({
+      'key': keyId,
+      if (pqc != null) 'pqc': pqc,
+      if (classicalKeyId != null) 'classical_key': classicalKeyId,
+    });
     return _call(
       _run,
       [request, data],

@@ -63,7 +63,10 @@ pub fn rsa_certificate_ders(key: &[u8]) -> Vec<Vec<u8>> {
     let _ = openssl::error::ErrorStack::get();
     out
 }
-pub use signed::{check_new_signature, mail_sign_algorithm, signature_digest_oid, SignatureAlgorithms};
+pub use signed::{
+    check_new_signature, mail_sign_algorithm, signature_digest_oid, with_classical_signer,
+    SignatureAlgorithms,
+};
 
 use scomm_smime_core::*;
 

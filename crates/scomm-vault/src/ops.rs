@@ -4,14 +4,17 @@ use std::sync::Arc;
 
 use scomm_openpgp_core::{OpenPgpError, OpenPgpProvider, SignOptions};
 use scomm_openpgp_sequoia::{message_recipients, DecryptOutcome, SecretCert, SequoiaOpenPgp};
-use scomm_smime_cms::{check_new_signature, mail_sign_algorithm, CmsSmime, DecryptEnvelope};
+use scomm_smime_cms::{
+    check_new_signature, mail_sign_algorithm, with_classical_signer, CmsSmime, DecryptEnvelope,
+};
 use scomm_smime_core as smime;
 use scomm_smime_core::{SmimeError, SmimeProvider};
 use serde_json::{json, Value};
 
 use crate::error::{Result, VaultError};
-use crate::request::{flag, opt_texts, text};
-use crate::session::{Family, KeyMaterial, Session, StoredKey};
+use crate::ckvf::secret::SecretBytes;
+use crate::request::{flag, opt_text, opt_texts, text};
+use crate::session::{Family, KeyMaterial, Session, State, StoredKey};
 use crate::stage;
 
 pub enum Plaintext {
@@ -143,24 +146,44 @@ pub struct Signed {
     pub details: Value,
 }
 
-/// A detached mail signature. `request`: `key`, and for S/MIME `pqc`.
+/// A detached mail signature. `request`: `key`, and for S/MIME `pqc` and
+/// `classical_key`, which lends its classical signer to a post-quantum key
+/// that has none of its own.
 pub fn sign(session: &Session, request: &Value, data: &[u8]) -> Result<Signed> {
     let state = session.state();
-    let key = state.key(text(request, "key")?)?;
-    let material = key.material()?;
+    let key = signing_key(&state, text(request, "key")?)?;
+    match key.family {
+        Family::OpenPgp => Ok(Signed {
+            signature: sign_openpgp(&*session.cert(key)?, data)?,
+            details: json!({}),
+        }),
+        Family::Smime => {
+            let pqc = flag(request, "pqc", false)?;
+            let material = key.material()?;
+            match opt_text(request, "classical_key")? {
+                Some(id) if pqc => {
+                    let classical = signing_key(&state, id)?.material()?;
+                    let both = material.with_private(|pq| {
+                        classical.with_private(|classical| with_classical_signer(pq, classical))
+                    })?;
+                    sign_smime(&SecretBytes::from(both), data, pqc)
+                }
+                _ => material.with_private(|private| sign_smime(private, data, pqc)),
+            }
+        }
+    }
+}
+
+fn signing_key<'a>(state: &'a State, id: &str) -> Result<&'a StoredKey> {
+    let key = state.key(id)?;
+    key.material()?;
     if key.is_revoked() {
         return Err(VaultError::KeyRevoked);
     }
     if !key.may("sign") {
         return Err(VaultError::Refused("not a signing key"));
     }
-    match key.family {
-        Family::OpenPgp => Ok(Signed {
-            signature: sign_openpgp(&*session.cert(key)?, data)?,
-            details: json!({}),
-        }),
-        Family::Smime => sign_smime(material, data, flag(request, "pqc", false)?),
-    }
+    Ok(key)
 }
 
 /// The engine checks the signature before it returns it.
@@ -172,19 +195,17 @@ fn sign_openpgp(cert: &SecretCert, data: &[u8]) -> Result<Vec<u8>> {
     Ok(cert.sign(data, &options)?.bytes)
 }
 
-fn sign_smime(key: &KeyMaterial, data: &[u8], pqc: bool) -> Result<Signed> {
-    key.with_private(|private| {
-        let (algorithm, micalg) = mail_sign_algorithm(private, pqc)?;
-        let options = smime::SignOptions {
-            detached: true,
-            algorithm,
-        };
-        let signature = CmsSmime::new().sign(data, private, None, &options)?;
-        check_new_signature(&signature)?;
-        Ok(Signed {
-            signature,
-            details: json!({"algorithm": algorithm, "micalg": micalg}),
-        })
+fn sign_smime(private: &[u8], data: &[u8], pqc: bool) -> Result<Signed> {
+    let (algorithm, micalg) = mail_sign_algorithm(private, pqc)?;
+    let options = smime::SignOptions {
+        detached: true,
+        algorithm,
+    };
+    let signature = CmsSmime::new().sign(data, private, None, &options)?;
+    check_new_signature(&signature)?;
+    Ok(Signed {
+        signature,
+        details: json!({"algorithm": algorithm, "micalg": micalg}),
     })
 }
 
@@ -250,10 +271,10 @@ fn test_openpgp(cert: &SecretCert, probe: &[u8], signs: bool, encrypts: bool) ->
 }
 
 fn test_smime(key: &KeyMaterial, probe: &[u8], signs: bool, encrypts: bool) -> Result<()> {
-    if signs {
-        sign_smime(key, probe, false)?;
-    }
     key.with_private(|private| {
+        if signs {
+            sign_smime(private, probe, false)?;
+        }
         let engine = CmsSmime::new();
         engine.test_passphrase(private, None)?;
         if encrypts {

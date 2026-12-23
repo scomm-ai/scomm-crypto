@@ -84,7 +84,8 @@ int32_t scomm_vault_decrypt(uint64_t session, const uint8_t *request, size_t req
                             uint8_t **json_out, size_t *json_out_len);
 
 /* A detached mail signature, verified before it is returned. request: {key,
- * pqc? (S/MIME)}. json for S/MIME: {algorithm, micalg}. */
+ * pqc? (S/MIME), classical_key? (whose classical signer joins a post-quantum
+ * key that has none)}. json for S/MIME: {algorithm, micalg}. */
 int32_t scomm_vault_sign(uint64_t session, const uint8_t *request, size_t request_len,
                          const uint8_t *data, size_t data_len,
                          uint8_t **out, size_t *out_len,

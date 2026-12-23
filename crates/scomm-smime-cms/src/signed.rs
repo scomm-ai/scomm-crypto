@@ -385,6 +385,16 @@ pub fn mail_sign_algorithm(secret_bundle: &[u8], pqc: bool) -> Result<(&'static 
     Ok((name, alg.micalg().to_string()))
 }
 
+/// `pqc_bundle` with the classical signer of `classical_bundle` added, so one
+/// bundle holds both halves of a hybrid signature.
+pub fn with_classical_signer(pqc_bundle: &[u8], classical_bundle: &[u8]) -> Result<Vec<u8>> {
+    let mut bundle = KeyBundle::parse(pqc_bundle)?;
+    let other = KeyBundle::parse(classical_bundle)?;
+    let (classical, _) = classical_signer(&other).ok_or(SmimeError::NoSuitableSigningKey)?;
+    bundle.entries.push(classical.clone());
+    bundle.to_secret_json()
+}
+
 /// Audit 2026-12-08 S3: a post-quantum S/MIME signature is never pure. The
 /// SignedData carries two SignerInfos, a classical one (which standard
 /// clients check) and ML-DSA-65, and [verify] requires both. The bundle
