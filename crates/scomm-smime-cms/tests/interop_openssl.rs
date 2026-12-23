@@ -205,8 +205,8 @@ fn openssl_to_scomm() {
     }
 
     // OpenSSL's CMS only does key agreement for "EC", "DH" and "DHX" keys, so it
-    // cannot write RFC 8418 X25519. A Curve25519 S/MIME default has to build this
-    // on OpenSSL's X25519. If this starts working, that work may be unnecessary.
+    // cannot write RFC 8418 X25519; `x25519_kari.rs` does. If this starts
+    // working, OpenSSL's own writer can replace it.
     m.case(
         "OpenSSL itself writes X25519 KeyAgreeRecipientInfo (RFC 8418)",
         Gap("OpenSSL CMS"),

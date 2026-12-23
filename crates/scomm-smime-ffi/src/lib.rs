@@ -159,6 +159,7 @@ fn validity_name(v: SignatureValidity) -> &'static str {
         SignatureValidity::UnknownSigner => "unknown-signer",
         SignatureValidity::MalformedSignature => "malformed",
         SignatureValidity::UnsupportedAlgorithm => "unsupported",
+        SignatureValidity::RefusedAlgorithm => "refused",
     }
 }
 
@@ -237,6 +238,26 @@ fn verdict_json_with(v: &SignatureVerdict, a: &SignatureAlgorithms) -> String {
     out["chain_detail"] = json!(a.chain_detail);
     out["signing_time"] = json!(a.signing_time);
     out["smime_capabilities"] = json!(a.capabilities);
+    out["signers"] = a
+        .signers
+        .iter()
+        .map(|s| {
+            json!({
+                "validity": validity_name(s.validity),
+                "hybrid": s.hybrid,
+                "name": s.name,
+                "emails": s.emails,
+                "fingerprint": s.fingerprint,
+                "cert_pem": s.cert_pem,
+                "chain": s.chain.map(chain_name),
+                "email_match": s.email_match,
+                "weak_algorithm": s.weak_algorithm,
+                "digest_oid": s.digest_oid,
+                "signature_oid": s.signature_oid,
+                "signing_time": s.signing_time,
+            })
+        })
+        .collect();
     out.to_string()
 }
 

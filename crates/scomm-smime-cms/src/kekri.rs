@@ -46,6 +46,7 @@ use crate::bundle::{b64_decode, KeyBundle, KeyEntry};
 use crate::cert::{x25519_dh, x25519_public};
 use crate::cms_envelop::oid;
 use crate::pqc;
+use crate::x25519_kari::{self, Carrier};
 use crate::reader::{ossl_failed, release_plaintext};
 
 const OID_AUTH_ENVELOPED: &str = "1.2.840.113549.1.9.16.1.23";
@@ -938,6 +939,7 @@ pub(crate) fn encrypt(
     plaintext: &[u8],
     recipients: &[Recipient],
     rsa: &[X509],
+    x25519: &[X509],
     cipher: ContentCipher,
 ) -> Result<(Vec<u8>, Vec<Written>)> {
     let len = c_int::try_from(plaintext.len())
@@ -968,6 +970,9 @@ pub(crate) fn encrypt(
         for cert in rsa {
             add_certificate_recipient(&cms, cert)?;
         }
+        let carrier = (!x25519.is_empty())
+            .then(|| Carrier::add_to(&cms))
+            .transpose()?;
         let input = ffi::BIO_new_mem_buf(plaintext.as_ptr().cast(), len);
         if input.is_null() {
             return Err(ossl_failed(SmimeError::Internal("BIO".into())));
@@ -980,7 +985,21 @@ pub(crate) fn encrypt(
         let der = cms
             .to_der()
             .map_err(|e| SmimeError::Internal(e.to_string()))?;
-        Ok((der, written))
+        let Some(carrier) = carrier else {
+            return Ok((der, written));
+        };
+        let recipients = x25519
+            .iter()
+            .map(|cert| {
+                let key = cert.public_key().and_then(|k| k.raw_public_key());
+                let key = key.ok().and_then(|k| k.try_into().ok());
+                let key = key.ok_or_else(|| {
+                    ossl_failed(SmimeError::InvalidKey("certificate public key".into()))
+                })?;
+                Ok((cert.as_ref(), key))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok((x25519_kari::address(&der, &carrier, &recipients)?, written))
     }
 }
 
@@ -1122,8 +1141,9 @@ pub fn with_write_options<R>(options: WriteOptions, f: impl FnOnce() -> R) -> R 
 /// knows every recipient reads AES-256-GCM.
 pub(crate) fn encrypt_entries(plaintext: &[u8], entries: &[&KeyEntry]) -> Result<Vec<u8>> {
     let standard = entries.iter().any(|e| {
-        Scheme::WRITTEN.into_iter().all(|s| !s.matches_entry(&e.alg))
-            && (e.alg.contains("rsa") || crate::ec::Curve::from_encryption(&e.alg).is_some())
+        has_x25519_certificate(e)
+            || Scheme::WRITTEN.into_iter().all(|s| !s.matches_entry(&e.alg))
+                && (e.alg.contains("rsa") || crate::ec::Curve::from_encryption(&e.alg).is_some())
     });
     let cipher = if standard && !WRITE.with_borrow(|w| w.gcm) {
         ContentCipher::Cbc
@@ -1140,16 +1160,20 @@ pub(crate) fn encrypt_entries_with(
 ) -> Result<Vec<u8>> {
     let mut publics = Vec::new();
     let mut rsa = Vec::new();
+    let mut x25519 = Vec::new();
+    let certificate = |e: &KeyEntry| {
+        X509::from_pem(e.cert_pem.as_bytes())
+            .map_err(|_| ossl_failed(SmimeError::InvalidKey("X.509".into())))
+    };
     for e in entries {
-        if let Some(scheme) = Scheme::WRITTEN.into_iter().find(|s| s.matches_entry(&e.alg)) {
+        if has_x25519_certificate(e) {
+            x25519.push(certificate(e)?);
+        } else if let Some(scheme) = Scheme::WRITTEN.into_iter().find(|s| s.matches_entry(&e.alg)) {
             publics.push((scheme, b64_decode(&e.spki_b64)?));
         } else if (e.alg.contains("rsa") || crate::ec::Curve::from_encryption(&e.alg).is_some())
             && !e.cert_pem.is_empty()
         {
-            rsa.push(
-                X509::from_pem(e.cert_pem.as_bytes())
-                    .map_err(|_| ossl_failed(SmimeError::InvalidKey("X.509".into())))?,
-            );
+            rsa.push(certificate(e)?);
         } else {
             return Err(SmimeError::NoSuitableEncryptionKey);
         }
@@ -1161,7 +1185,13 @@ pub(crate) fn encrypt_entries_with(
             public,
         })
         .collect();
-    Ok(encrypt(plaintext, &recipients, &rsa, cipher)?.0)
+    Ok(encrypt(plaintext, &recipients, &rsa, &x25519, cipher)?.0)
+}
+
+/// An X25519 key with a certificate gets the standard recipient
+/// (RFC 8418); one without gets Scomm's own, which names it by its key.
+fn has_x25519_certificate(e: &KeyEntry) -> bool {
+    e.alg == ALG_X25519 && !e.cert_pem.is_empty()
 }
 
 /// D3/D4 over a secret bundle: every entry whose scheme appears among the

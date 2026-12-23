@@ -13,6 +13,10 @@ use super::*;
 use crate::cert::{ed25519_sign_entry, rsa_sign_entry};
 use crate::classify::{classify, Kind};
 
+extern "C" {
+    fn CMS_SignerInfo_get0_signature(si: *mut c_void) -> *mut ffi::ASN1_OCTET_STRING;
+}
+
 const DATA: &[u8] = b"Content-Type: text/plain\r\n\r\nsigned body\r\n";
 
 /// Self-signed certificate for a test ML-DSA entry (task 3.4 makes the real
@@ -333,41 +337,57 @@ fn a_signature_without_certificate_needs_a_known_key() {
     assert_eq!(known.validity, SignatureValidity::CryptographicallyValid);
 }
 
+/// TSP-05.08: each signature has its own outcome, and the one that names the
+/// sender speaks for the message.
 #[test]
-fn more_than_one_signer_is_malformed() {
+fn several_signers_are_judged_one_by_one() {
+    use SignatureValidity::*;
     let a = rsa_sign_entry("a@example.com").unwrap();
     let b = rsa_sign_entry("b@example.com").unwrap();
-    let sig = unsafe {
-        let flags = CMS_DETACHED | CMS_BINARY | CMS_NOSMIMECAP;
-        let cms = CmsContentInfo::from_ptr(CMS_sign_ex(
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            flags | CMS_PARTIAL,
-            ptr::null_mut(),
-            ptr::null(),
-        ));
-        for e in [&a, &b] {
-            let cert = X509::from_pem(e.cert_pem.as_bytes()).unwrap();
-            let key = rsa_from_pkcs8(e.pkcs8_b64.as_ref().unwrap().as_bytes()).unwrap();
-            assert!(!CMS_add1_signer(
-                cms.as_ptr(),
-                cert.as_ptr(),
-                key.as_ptr(),
-                ffi::EVP_sha256(),
-                flags
-            )
-            .is_null());
+    let c = rsa_sign_entry("c@example.com").unwrap();
+    let d = SignAlg::RsaPkcs1.digest();
+    let signers = [&a, &b, &c].map(|e| (e, SignAlg::RsaPkcs1, d));
+    let sig = sign_signers(DATA, &signers, None).unwrap();
+    fn judge(data: &[u8], sig: &[u8], sender: Option<&str>) -> (SignatureVerdict, Vec<SignerDetail>) {
+        let mut details = SignatureAlgorithms::default();
+        let v = verify_with_algorithms(data, sig, &[], sender, Some(&mut details)).unwrap();
+        (v, details.signers)
+    }
+    let (v, all) = judge(DATA, &sig, Some("b@example.com"));
+    assert_eq!(v.validity, CryptographicallyValid);
+    assert_eq!(v.email_match, Some(true));
+    assert_eq!(all.len(), 3);
+    assert!(all.iter().all(|s| s.validity == CryptographicallyValid && !s.hybrid));
+
+    // Break one signature value; the others still hold.
+    let broken = {
+        let cms = CmsContentInfo::from_der(&sig).unwrap();
+        unsafe {
+            let infos = CMS_get0_SignerInfos(cms.as_ptr());
+            let value = CMS_SignerInfo_get0_signature(ffi::OPENSSL_sk_value(infos, 1));
+            let len = ffi::ASN1_STRING_length(value.cast()) as usize;
+            let bytes = ffi::ASN1_STRING_get0_data(value.cast()).cast_mut();
+            *bytes.add(len / 2) ^= 1;
         }
-        let input = ffi::BIO_new_mem_buf(DATA.as_ptr().cast(), DATA.len() as c_int);
-        assert_eq!(CMS_final(cms.as_ptr(), input, ptr::null_mut(), flags), 1);
-        BIO_free(input);
         cms.to_der().unwrap()
     };
-    let v = verify_detached(DATA, &sig, None, None).unwrap();
-    assert_eq!(v.validity, SignatureValidity::MalformedSignature);
-    assert_eq!(v.format, Some(SignatureFormat::S1));
+    let outcomes = |all: &[SignerDetail]| {
+        let mut out: Vec<_> = all.iter().map(|s| (s.emails.join(","), s.validity)).collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    };
+    let bad = judge(DATA, &broken, None).1;
+    let bad_ones: Vec<_> = outcomes(&bad)
+        .into_iter()
+        .filter(|o| o.1 != CryptographicallyValid)
+        .collect();
+    assert_eq!(bad_ones.len(), 1);
+    assert_eq!(bad_ones[0].1, CryptographicallyInvalid);
+    for (email, validity) in outcomes(&bad) {
+        assert_eq!(judge(DATA, &broken, Some(&email)).0.validity, validity, "{email}");
+    }
+    let (_, none) = judge(b"other text", &sig, None);
+    assert!(none.iter().all(|s| s.validity == CryptographicallyInvalid));
 }
 
 #[test]
@@ -379,6 +399,14 @@ fn sha1_digests_and_short_rsa_keys_are_weak() {
     assert!(v.weak_algorithm);
     // ABI 17: the digest a rewrapped opaque signature names in `micalg`.
     assert_eq!(signature_digest_oid(&sha1).as_deref(), Some("1.3.14.3.2.26"));
+
+    // An MD5 signature proves nothing, so it is not even judged.
+    let md5 = sign_with_digest(DATA, &rsa, SignAlg::RsaPkcs1, unsafe { ffi::EVP_md5() }, None);
+    if let Ok(md5) = md5 {
+        let v = verify_detached(DATA, &md5, None, None).unwrap();
+        assert_eq!(v.validity, SignatureValidity::RefusedAlgorithm);
+        assert!(v.weak_algorithm);
+    }
 
     let pkcs8 = crate::cert::rsa_pkcs8(1024).unwrap();
     let mut short = rsa.clone();
@@ -497,17 +525,22 @@ fn hybrid_signature_fails_when_either_half_fails() {
 }
 
 #[test]
-fn hybrid_pair_from_two_identities_is_invalid() {
+fn two_identities_are_two_signers_not_a_hybrid_pair() {
     let bundle = hybrid_bundle("h@example.com", "mallory@example.com");
     let sig = sign_hybrid(DATA, &bundle).unwrap();
-    let v = verify(DATA, &sig, &[], Some("h@example.com")).unwrap();
-    assert_eq!(v.validity, SignatureValidity::CryptographicallyInvalid);
+    let mut details = SignatureAlgorithms::default();
+    let sender = Some("h@example.com");
+    let v = verify_with_algorithms(DATA, &sig, &[], sender, Some(&mut details)).unwrap();
+    assert_eq!(v.validity, SignatureValidity::CryptographicallyValid);
+    assert!(v.pq_signer_cert_pem.is_none(), "never shown as post-quantum");
+    assert_eq!(details.signers.len(), 2);
+    assert!(details.signers.iter().all(|s| !s.hybrid));
 }
 
 #[test]
 fn two_classical_signers_are_not_a_hybrid_pair() {
     let a = rsa_sign_entry("a@example.com").unwrap();
-    let b = rsa_sign_entry("a@example.com").unwrap();
+    let b = rsa_sign_entry("b@example.com").unwrap();
     let d = SignAlg::RsaPkcs1.digest();
     let sig = sign_signers(
         DATA,
@@ -515,8 +548,11 @@ fn two_classical_signers_are_not_a_hybrid_pair() {
         None,
     )
     .unwrap();
-    let v = verify(DATA, &sig, &[], None).unwrap();
-    assert_eq!(v.validity, SignatureValidity::MalformedSignature);
+    let mut details = SignatureAlgorithms::default();
+    let v = verify_with_algorithms(DATA, &sig, &[], None, Some(&mut details)).unwrap();
+    assert_eq!(v.validity, SignatureValidity::CryptographicallyValid);
+    assert!(v.pq_signer_cert_pem.is_none());
+    assert_eq!(details.signers.len(), 2);
 }
 
 #[test]

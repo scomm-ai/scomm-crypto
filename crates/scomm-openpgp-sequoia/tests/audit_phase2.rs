@@ -7,7 +7,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use scomm_openpgp_core::*;
-use scomm_openpgp_sequoia::{decrypt, export_secret, SequoiaOpenPgp};
+use scomm_openpgp_sequoia::{
+    decrypt, export_secret, verify_detached_with_details, SequoiaOpenPgp,
+};
 
 fn file(name: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -49,6 +51,51 @@ fn signatures_of_a_gnupg_signed_message_verify_detached() {
         )
         .unwrap();
     assert_eq!(verdict.validity, SignatureValidity::CryptographicallyValid);
+}
+
+/// TSP-05.08: two signers, one key at hand; one signature is then broken.
+#[test]
+fn every_signature_of_a_file_has_its_own_outcome() {
+    use SignatureValidity::*;
+    let (a, b) = (generate(), generate());
+    let sign = |k: &GeneratedKey, data: &[u8]| {
+        let options = SignOptions {
+            armored: false,
+            detached: true,
+        };
+        pgp().sign(data, &k.secret, None, &options).unwrap().bytes
+    };
+    let mut both = sign(&a, b"hello");
+    both.extend(sign(&b, b"hello"));
+    let v = verify_detached_with_details(b"hello", &both, &a.public).unwrap();
+    assert_eq!(v.result.validity, CryptographicallyValid);
+    let outcomes: Vec<_> = v.signatures.iter().map(|s| s.validity).collect();
+    assert_eq!(outcomes, [CryptographicallyValid, UnknownSigner]);
+    assert!(v.signatures.iter().all(|s| s.key_id.is_some() && s.created_at.is_some()));
+    assert_ne!(v.signatures[0].key_id, v.signatures[1].key_id);
+
+    // A broken one by the known key counts before an unknown signer.
+    let mut broken = sign(&a, b"other text");
+    broken.extend(sign(&b, b"hello"));
+    let v = verify_detached_with_details(b"hello", &broken, &a.public).unwrap();
+    assert_eq!(v.result.validity, CryptographicallyInvalid);
+}
+
+/// ECO-10.10: a damaged message is told apart from one for another key.
+#[test]
+fn damage_is_not_a_missing_key() {
+    let key = file("nistp256.sec");
+    let mut damaged = file("nistp256.default.pgp");
+    let end = damaged.len() - 30;
+    damaged[end] ^= 1;
+    assert_eq!(
+        decrypt(&damaged, &key, None, &[]).err(),
+        Some(OpenPgpError::IntegrityFailed)
+    );
+    assert_eq!(
+        decrypt(&file("nistp256.default.pgp"), &generate().secret, None, &[]).err(),
+        Some(OpenPgpError::DecryptionFailed)
+    );
 }
 
 #[test]

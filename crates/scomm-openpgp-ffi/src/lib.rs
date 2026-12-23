@@ -530,15 +530,8 @@ pub unsafe extern "C" fn scomm_openpgp_verify_detached(
     run(|| {
         clear_error();
         let v = engine().verify(&data, &signature, &public_key)?;
-        let validity = match v.validity {
-            SignatureValidity::CryptographicallyValid => "valid",
-            SignatureValidity::CryptographicallyInvalid => "invalid",
-            SignatureValidity::UnknownSigner => "unknown-signer",
-            SignatureValidity::MalformedSignature => "malformed",
-            SignatureValidity::UnsupportedAlgorithm => "unsupported",
-        };
         let text = json!({
-            "validity": validity,
+            "validity": validity_name(v.validity),
             "signer_fingerprint": v.signer_fingerprint.map(|f| f.to_hex()),
             "signer_primary_fingerprint": v.signer_primary_fingerprint.map(|f| f.to_hex()),
             "signer_key_id": v.signer_key_id.map(|k| k.to_hex()),
@@ -595,6 +588,10 @@ fn decrypt_details(result: &scomm_openpgp_sequoia::DecryptOutcome) -> String {
     if let Some(id) = result.aead {
         evidence["aeadMode"] = algorithm("observed", "openpgp.aead", id);
         evidence["integrity"] = json!({"state":"verified","value":"aead_passed"});
+    } else {
+        // Version 1 containers carry an MDC, which was checked; the one
+        // container without any is refused.
+        evidence["integrity"] = json!({"state":"verified","value":"mdc_passed"});
     }
     if let Some(id) = result.recipient_algorithm {
         evidence["recipientAlgorithm"] = algorithm("observed", "openpgp.public_key", id);
@@ -714,17 +711,20 @@ pub unsafe extern "C" fn scomm_openpgp_verify_detached_with_details_v1(
     *details_len = 0;
     run(|| {
         clear_error();
-        let (result, algorithms) = scomm_openpgp_sequoia::verify_detached_with_details(
+        let verified = scomm_openpgp_sequoia::verify_detached_with_details(
             read_slice(data, data_len),
             read_slice(signature, signature_len),
             read_slice(public_key, public_key_len),
         )?;
+        let signatures: Vec<Value> = verified.signatures.iter().map(signature_json).collect();
+        let (result, algorithms) = (verified.result, verified.algorithms);
         let (validity, state) = match result.validity {
             SignatureValidity::CryptographicallyValid => ("valid", "succeeded"),
             SignatureValidity::CryptographicallyInvalid => ("invalid", "failed"),
             SignatureValidity::UnknownSigner => ("unknown-signer", "incomplete"),
             SignatureValidity::MalformedSignature => ("malformed", "failed"),
             SignatureValidity::UnsupportedAlgorithm => ("unsupported", "unsupported"),
+            SignatureValidity::RefusedAlgorithm => ("refused", "unsupported"),
         };
         let mut evidence = json!({});
         if let Some((version, public_key, hash)) = algorithms {
@@ -745,6 +745,7 @@ pub unsafe extern "C" fn scomm_openpgp_verify_detached_with_details_v1(
             "signer_primary_fingerprint":result.signer_primary_fingerprint.map(|f| f.to_hex()),
             "signer_key_id":result.signer_key_id.map(|k| k.to_hex()),
             "weak_algorithm":result.weak_algorithm,
+            "signatures":signatures,
         })
         .to_string();
         let details_text = json!({
@@ -755,6 +756,30 @@ pub unsafe extern "C" fn scomm_openpgp_verify_detached_with_details_v1(
         write_buf(verdict_text.as_bytes(), verdict, verdict_len);
         write_buf(details_text.as_bytes(), details, details_len);
         Ok(0)
+    })
+}
+
+fn validity_name(validity: SignatureValidity) -> &'static str {
+    match validity {
+        SignatureValidity::CryptographicallyValid => "valid",
+        SignatureValidity::CryptographicallyInvalid => "invalid",
+        SignatureValidity::UnknownSigner => "unknown-signer",
+        SignatureValidity::MalformedSignature => "malformed",
+        SignatureValidity::UnsupportedAlgorithm => "unsupported",
+        SignatureValidity::RefusedAlgorithm => "refused",
+    }
+}
+
+/// One signature of a file that may hold several, judged with one key.
+fn signature_json(s: &scomm_openpgp_sequoia::SignatureDetail) -> Value {
+    json!({
+        "validity": validity_name(s.validity),
+        "key_id": s.key_id.as_ref().map(|k| k.to_hex()),
+        "fingerprint": s.fingerprint.as_ref().map(|f| f.to_hex()),
+        "version": s.algorithms.map(|a| a.0),
+        "public_key": s.algorithms.map(|a| a.1),
+        "hash": s.algorithms.map(|a| a.2),
+        "created_at": s.created_at,
     })
 }
 

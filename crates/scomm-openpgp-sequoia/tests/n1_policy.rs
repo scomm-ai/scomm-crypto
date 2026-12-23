@@ -224,7 +224,11 @@ fn modern_and_sha1_signatures_report_weakness() {
         let s = &out.signatures[0];
         assert_eq!(
             s.validity,
-            SignatureValidity::CryptographicallyValid,
+            if weak {
+                SignatureValidity::RefusedAlgorithm
+            } else {
+                SignatureValidity::CryptographicallyValid
+            },
             "{hash:?}"
         );
         assert_eq!(s.weak_algorithm, weak, "{hash:?}");
@@ -232,7 +236,7 @@ fn modern_and_sha1_signatures_report_weakness() {
 }
 
 /// Detached PGP/MIME signatures run under the current policy: modern ones
-/// verify and name the primary key; SHA-1 ones do not verify.
+/// verify and name the primary key; SHA-1 ones are refused, not "invalid".
 #[test]
 fn detached_signatures_use_the_current_policy() {
     use sequoia_openpgp::serialize::stream::Signer;
@@ -274,9 +278,10 @@ fn detached_signatures_use_the_current_policy() {
                 "pins use the primary key"
             );
         } else {
-            assert_ne!(
+            assert!(v.weak_algorithm);
+            assert_eq!(
                 v.validity,
-                SignatureValidity::CryptographicallyValid,
+                SignatureValidity::RefusedAlgorithm,
                 "{hash:?}"
             );
         }

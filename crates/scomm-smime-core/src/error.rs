@@ -32,6 +32,9 @@ pub enum SmimeError {
     KeyUnavailable(String),
     /// The key's owner or policy refused the operation (ABI 17).
     AccessDenied(String),
+    /// The message was opened with the right key, but its authentication
+    /// failed: it was changed or damaged. No content is handed out.
+    IntegrityFailed,
     Internal(String),
 }
 
@@ -54,6 +57,7 @@ impl SmimeError {
             Self::UserCancelled => 15,
             Self::KeyUnavailable(_) => 16,
             Self::AccessDenied(_) => 17,
+            Self::IntegrityFailed => 18,
             Self::Internal(_) => 99,
         }
     }
@@ -82,6 +86,7 @@ impl fmt::Display for SmimeError {
             Self::UserCancelled => write!(f, "cancelled by the user"),
             Self::KeyUnavailable(m) => write!(f, "key unavailable: {m}"),
             Self::AccessDenied(m) => write!(f, "access denied: {m}"),
+            Self::IntegrityFailed => write!(f, "message integrity check failed"),
             Self::Internal(m) => write!(f, "internal error: {m}"),
         }
     }

@@ -24,6 +24,9 @@ pub enum OpenPgpError {
     MalformedMessage,
     UnsupportedPacket,
     LibrePgpKyber,
+    /// The message was opened with the right key, but its integrity check
+    /// failed: it was changed or damaged. No content is handed out.
+    IntegrityFailed,
     Internal(String),
 }
 
@@ -43,6 +46,7 @@ impl OpenPgpError {
             Self::MalformedMessage => 11,
             Self::UnsupportedPacket => 12,
             Self::LibrePgpKyber => 13,
+            Self::IntegrityFailed => 14,
             Self::Internal(_) => 99,
         }
     }
@@ -72,6 +76,7 @@ impl fmt::Display for OpenPgpError {
                 f,
                 "LibrePGP Kyber is not RFC 9980; import a classical or RFC 9980 composite key"
             ),
+            Self::IntegrityFailed => write!(f, "message integrity check failed"),
             Self::Internal(m) => write!(f, "internal error: {m}"),
         }
     }

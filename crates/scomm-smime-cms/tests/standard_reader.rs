@@ -107,7 +107,7 @@ fn a_matching_certificate_with_the_wrong_key_releases_nothing() {
     let (a, other) = (identity("a", 1), identity("other", 2));
     let cms = encrypt(&[&a], Cipher::aes_256_gcm());
     let err = decrypt(&cms, &bundle(&a.cert, &other.key)).unwrap_err();
-    assert!(matches!(err, SmimeError::DecryptionFailed), "{err:?}");
+    assert!(matches!(err, SmimeError::IntegrityFailed), "{err:?}");
 }
 
 /// The engine's own RSA output: F1 (standard KTRI) once the Release 2 switch

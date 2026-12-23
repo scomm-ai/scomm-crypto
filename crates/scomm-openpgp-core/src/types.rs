@@ -199,7 +199,12 @@ pub enum SignatureValidity {
     CryptographicallyInvalid,
     UnknownSigner,
     MalformedSignature,
+    /// The engine cannot compute this algorithm. Says nothing about the
+    /// signature.
     UnsupportedAlgorithm,
+    /// The algorithm or the signer's key is too weak to prove anything
+    /// (MD5, SHA-1, DSA, short RSA). Never a valid signature.
+    RefusedAlgorithm,
 }
 
 #[derive(Clone, Debug)]

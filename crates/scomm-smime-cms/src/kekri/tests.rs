@@ -20,7 +20,7 @@ fn encrypt(
     recipients: &[Recipient],
     rsa: &[X509],
 ) -> Result<(Vec<u8>, Vec<Written>)> {
-    super::encrypt(pt, recipients, rsa, ContentCipher::Gcm)
+    super::encrypt(pt, recipients, rsa, &[], ContentCipher::Gcm)
 }
 
 fn unhex(s: &str) -> Vec<u8> {
@@ -591,12 +591,12 @@ fn every_bound_field_rejects_tampering() {
             (
                 "GCM tag",
                 flip(&der, &der[der.len() - 16..]),
-                SmimeError::DecryptionFailed,
+                SmimeError::IntegrityFailed,
             ),
             (
                 "ciphertext",
                 flip(&der, &der[der.len() - 80..der.len() - 60]),
-                SmimeError::DecryptionFailed,
+                SmimeError::IntegrityFailed,
             ),
         ];
         match scheme {
@@ -682,7 +682,7 @@ fn bad_tag_releases_no_plaintext() {
         "OpenSSL released {} unverified bytes",
         leaked.len()
     );
-    assert_eq!(open(&tampered, &k), Err(SmimeError::DecryptionFailed));
+    assert_eq!(open(&tampered, &k), Err(SmimeError::IntegrityFailed));
 }
 
 fn cli() -> Option<String> {
@@ -922,7 +922,7 @@ fn f1_reader_reports_no_key_and_bad_content_apart() {
     for entry in [&x, &r] {
         assert_eq!(
             engine_decrypt(&bad, &[entry]).err(),
-            Some(SmimeError::DecryptionFailed)
+            Some(SmimeError::IntegrityFailed)
         );
     }
 }
@@ -1209,7 +1209,7 @@ fn f1_short_gcm_tag_is_refused() {
         for n in [11usize, 8, 4, 1] {
             assert_eq!(
                 engine_decrypt(&with_short_mac(&der, n), &[entry]).err(),
-                Some(SmimeError::DecryptionFailed),
+                Some(SmimeError::IntegrityFailed),
                 "{}: {n}-byte tag",
                 entry.alg
             );

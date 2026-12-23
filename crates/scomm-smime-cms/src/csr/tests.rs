@@ -126,7 +126,7 @@ fn rsa_3072() {
 fn bad_requests_are_refused() {
     let bits = |b| CsrRequest { key_bits: b, ..request(None, true, true) };
     assert!(matches!(create_csr(&bits(1024)), Err(SmimeError::UnsupportedAlgorithm(_))));
-    assert!(matches!(create_csr(&bits(4096)), Err(SmimeError::UnsupportedAlgorithm(_))));
+    assert!(matches!(create_csr(&bits(8192)), Err(SmimeError::UnsupportedAlgorithm(_))));
     assert!(matches!(create_csr(&request(None, false, false)), Err(SmimeError::InvalidArgument(_))));
     for email in ["", "alice", "a@b", "a b@example.com", "a@@example.com", "@example.com", "ä@example.com"] {
         let req = CsrRequest { email: email.into(), ..request(None, true, true) };
@@ -139,7 +139,7 @@ fn bad_requests_are_refused() {
 
 #[test]
 fn ec_requests_use_key_agreement_and_complete_on_import() {
-    for (kind, bits) in [("p256", 256), ("p384", 384)] {
+    for (kind, bits) in [("p256", 256), ("p384", 384), ("p521", 521)] {
         let req = CsrRequest { key_type: Some(kind.into()), ..request(None, true, true) };
         let made = create_csr(&req).unwrap();
         let csr = X509Req::from_pem(made.csr_pem.as_bytes()).unwrap();
@@ -162,6 +162,13 @@ fn ec_requests_use_key_agreement_and_complete_on_import() {
         assert!(found.certificates[0].pkcs8_b64.is_some(), "{kind}");
         assert_eq!(found.certificates[0].key_algorithm, "ec");
     }
-    let bad = CsrRequest { key_type: Some("p521".into()), ..request(None, true, true) };
+    let bad = CsrRequest { key_type: Some("x25519".into()), ..request(None, true, true) };
     assert!(matches!(create_csr(&bad), Err(SmimeError::UnsupportedAlgorithm(_))));
+}
+
+#[test]
+fn rsa_4096() {
+    let req = CsrRequest { key_type: Some("rsa-4096".into()), ..request(None, true, true) };
+    let csr = X509Req::from_pem(create_csr(&req).unwrap().csr_pem.as_bytes()).unwrap();
+    assert_eq!(csr.public_key().unwrap().bits(), 4096);
 }

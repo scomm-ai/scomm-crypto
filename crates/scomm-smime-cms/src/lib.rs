@@ -17,6 +17,7 @@ mod reader;
 mod revocation;
 mod signed;
 mod trust;
+mod x25519_kari;
 pub mod extkey;
 
 /// Overwrites `buf` with zeros in a way the compiler keeps (OPENSSL_cleanse),
@@ -349,8 +350,8 @@ impl SmimeProvider for CmsSmime {
                 .cloned();
             // A recipient with a post-quantum key never gets a classical copy:
             // one classical wrap of the CEK makes the whole message classical.
-            // Then EC and RSA, which standard clients read, before Scomm's
-            // X25519 KEKRI, which they do not (audit S2).
+            // Then EC and RSA, which more standard clients read than X25519
+            // (audit S2).
             if let Some(pqc) = pqc {
                 chosen.push(pqc);
             } else if let Some(ec) = ec {

@@ -170,10 +170,13 @@ pub(crate) unsafe fn release_plaintext(cms: &CmsContentInfo) -> Result<Vec<u8>> 
     let encoded = cms.to_der();
     *slot = content;
     let der = encoded.map_err(|_| ossl_failed(SmimeError::MalformedMessage))?;
+    // CBC content says nothing about why it does not open.
+    let mut failure = SmimeError::DecryptionFailed;
     if let Some(n) = auth_tag_len(&der)? {
         if !GCM_TAG_LEN.contains(&n) {
-            return Err(SmimeError::DecryptionFailed);
+            return Err(SmimeError::IntegrityFailed);
         }
+        failure = SmimeError::IntegrityFailed;
     }
     // Decryption never makes the content longer.
     let expected = if content.is_null() {
@@ -205,7 +208,7 @@ pub(crate) unsafe fn release_plaintext(cms: &CmsContentInfo) -> Result<Vec<u8>> 
     if ok == 1 {
         Ok(sink.take())
     } else {
-        Err(ossl_failed(SmimeError::DecryptionFailed))
+        Err(ossl_failed(failure))
     }
 }
 
@@ -276,7 +279,9 @@ pub(crate) fn decrypt(
             }
         }
     }
-    Err(if matched {
+    Err(if matched && authenticated {
+        SmimeError::IntegrityFailed
+    } else if matched {
         SmimeError::DecryptionFailed
     } else {
         bad_key.unwrap_or(SmimeError::WrongPrivateKey)

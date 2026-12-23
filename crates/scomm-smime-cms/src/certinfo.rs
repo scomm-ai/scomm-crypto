@@ -37,6 +37,9 @@ pub struct CertInfo {
     pub extended_key_usages: Vec<String>,
     pub subject_key_identifier: Option<String>,
     pub email_address: Option<String>,
+    /// Every address the certificate names, lower case, in its order
+    /// (SM-SRC-08).
+    pub email_addresses: Vec<String>,
     pub common_name: Option<String>,
     /// certificatePolicies OIDs, dotted. The CA/Browser Forum S/MIME
     /// Baseline Requirements put the validation type here
@@ -244,6 +247,10 @@ unsafe extern "C" fn free_object(p: *mut std::ffi::c_void) {
     ffi::ASN1_OBJECT_free(p as *mut ffi::ASN1_OBJECT);
 }
 
+pub(crate) fn common_name(cert: &openssl::x509::X509Ref) -> Option<String> {
+    name_value(cert.subject_name(), Nid::COMMONNAME)
+}
+
 /// Details of one certificate, PEM or DER.
 pub fn cert_info(input: &[u8]) -> Result<CertInfo> {
     let cert = if input.trim_ascii_start().starts_with(b"-----BEGIN") {
@@ -314,9 +321,10 @@ pub fn cert_info(input: &[u8]) -> Result<CertInfo> {
         key_usages,
         extended_key_usages: extended_key_usages(&cert),
         subject_key_identifier: cert.subject_key_id().map(|s| upper_hex(s.as_slice())),
+        email_addresses: crate::trust::cert_emails(&cert),
         email_address: san_email
             .or_else(|| name_value(cert.subject_name(), Nid::PKCS9_EMAILADDRESS)),
-        common_name: name_value(cert.subject_name(), Nid::COMMONNAME),
+        common_name: common_name(&cert),
         policy_oids: policy_oids(&cert),
         ocsp_urls: cert
             .ocsp_responders()

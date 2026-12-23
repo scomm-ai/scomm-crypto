@@ -15,7 +15,7 @@ use crate::classify::{classify, Kind, Recipient};
 use openssl::x509::X509;
 
 use crate::kekri::Scheme;
-use crate::{kekri, legacy, reader, signed};
+use crate::{kekri, legacy, reader, signed, x25519_kari};
 
 pub(crate) fn oid(slice: &[u64]) -> ObjectIdentifier {
     ObjectIdentifier::from_slice(slice)
@@ -164,6 +164,13 @@ fn open_standard(
         || recipients.contains(&Recipient::KeyAgreement)
     {
         match reader::decrypt(der, authenticated, bundle) {
+            Ok(r) => return Ok(r),
+            Err(SmimeError::WrongPrivateKey) => {}
+            Err(e) => failure = e,
+        }
+    }
+    if recipients.contains(&Recipient::KeyAgreement) {
+        match x25519_kari::decrypt(der, authenticated, bundle) {
             Ok(r) => return Ok(r),
             Err(SmimeError::WrongPrivateKey) => {}
             Err(e) => failure = e,

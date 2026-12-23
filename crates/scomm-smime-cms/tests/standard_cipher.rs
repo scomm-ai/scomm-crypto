@@ -59,12 +59,23 @@ fn ec_recipient_gets_cbc_enveloped_data() {
 
 #[test]
 fn scomm_only_recipients_keep_gcm() {
+    let high = generate(KeyProfile::PqcEncryptionHigh, "high");
+    let pqc = generate(KeyProfile::PqcEncryption, "pqc");
+    let der = encrypt(&[&high.public, &pqc.public]);
+    assert_eq!(format(&der), "auth_enveloped_data");
+    assert_eq!(opens(&der, &high).format, FORMAT_F1);
+    assert_eq!(opens(&der, &pqc).format, FORMAT_F1);
+}
+
+/// RFC 8418: an X25519 key with a certificate is a standard recipient.
+#[test]
+fn x25519_recipient_gets_cbc_enveloped_data() {
     let x = generate(KeyProfile::Classical, "x");
     let pqc = generate(KeyProfile::PqcEncryption, "pqc");
     let der = encrypt(&[&x.public, &pqc.public]);
-    assert_eq!(format(&der), "auth_enveloped_data");
-    assert_eq!(opens(&der, &x).format, FORMAT_F1);
-    assert_eq!(opens(&der, &pqc).format, FORMAT_F1);
+    assert_eq!(format(&der), "enveloped_data");
+    assert_eq!(opens(&der, &x).format, FORMAT_F0_STD);
+    assert_eq!(opens(&der, &pqc).format, FORMAT_F0_STD);
 }
 
 #[test]

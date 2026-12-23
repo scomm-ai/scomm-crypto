@@ -1,8 +1,7 @@
 //! PKCS#10 certificate requests for a CA-issued S/MIME certificate (ABI 7).
 //!
 //! The key is generated here and returned with the request; the caller
-//! stores it before showing the request. RSA-2048 and RSA-3072 since ABI 7;
-//! P-256 and P-384 since ABI 12 (`key_type`). Nothing is sent anywhere.
+//! stores it before showing the request. Nothing is sent anywhere.
 
 use openssl::hash::{hash, MessageDigest};
 use openssl::nid::Nid;
@@ -18,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::bundle::b64_encode;
 
 /// RSA sizes a request may use.
-pub const CSR_KEY_BITS: [u32; 2] = [2048, 3072];
+pub const CSR_KEY_BITS: [u32; 3] = [2048, 3072, 4096];
 
 #[derive(Debug, Deserialize)]
 pub struct CsrRequest {
@@ -30,8 +29,8 @@ pub struct CsrRequest {
     /// RSA size, used when `key_type` is absent (ABI 7 callers).
     #[serde(default)]
     pub key_bits: u32,
-    /// `rsa-2048`, `rsa-3072`, `p256` or `p384` (ABI 12). Wins over
-    /// `key_bits`.
+    /// `rsa-2048`, `rsa-3072`, `rsa-4096`, `p256`, `p384` or `p521`. Wins
+    /// over `key_bits`.
     #[serde(default)]
     pub key_type: Option<String>,
     pub sign: bool,
@@ -92,8 +91,10 @@ pub fn create_csr(req: &CsrRequest) -> Result<CsrResult> {
     let kind = match req.key_type.as_deref() {
         Some("rsa-2048") => KeyKind::Rsa(2048),
         Some("rsa-3072") => KeyKind::Rsa(3072),
+        Some("rsa-4096") => KeyKind::Rsa(4096),
         Some("p256") => KeyKind::Ec(Nid::X9_62_PRIME256V1),
         Some("p384") => KeyKind::Ec(Nid::SECP384R1),
+        Some("p521") => KeyKind::Ec(Nid::SECP521R1),
         Some(other) => return Err(SmimeError::UnsupportedAlgorithm(other.into())),
         None if CSR_KEY_BITS.contains(&req.key_bits) => KeyKind::Rsa(req.key_bits),
         None => {
@@ -157,6 +158,7 @@ pub fn create_csr(req: &CsrRequest) -> Result<CsrResult> {
     builder.add_extensions(&extensions).map_err(ossl)?;
     let digest = match kind {
         KeyKind::Ec(Nid::SECP384R1) => MessageDigest::sha384(),
+        KeyKind::Ec(Nid::SECP521R1) => MessageDigest::sha512(),
         _ => MessageDigest::sha256(),
     };
     builder.sign(&key, digest).map_err(ossl)?;

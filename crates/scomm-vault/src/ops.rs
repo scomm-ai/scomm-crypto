@@ -99,6 +99,7 @@ fn decrypt_openpgp(
             Err(
                 e @ VaultError::OpenPgp(
                     OpenPgpError::MalformedMessage
+                    | OpenPgpError::IntegrityFailed
                     | OpenPgpError::LibrePgpKyber
                     | OpenPgpError::UnsupportedPacket,
                 ),
@@ -127,7 +128,9 @@ fn decrypt_smime(
                 })
             }
             Err(SmimeError::WrongPrivateKey) => {}
-            Err(e @ SmimeError::MalformedMessage) => return Err(e.into()),
+            Err(e @ (SmimeError::MalformedMessage | SmimeError::IntegrityFailed)) => {
+                return Err(e.into())
+            }
             Err(e) => keep_first(&mut failure, e.into()),
         }
     }

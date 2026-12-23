@@ -221,7 +221,7 @@ fn anchor_store(cert: &X509, purpose: X509PurposeId) -> Result<X509Store> {
 
 /// Every address the certificate names (SAN rfc822Name, else the subject's
 /// emailAddress), lowercase.
-fn cert_emails(cert: &X509Ref) -> Vec<String> {
+pub(crate) fn cert_emails(cert: &X509Ref) -> Vec<String> {
     let mut out: Vec<String> = cert
         .subject_alt_names()
         .map(|names| {

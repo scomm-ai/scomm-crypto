@@ -696,14 +696,15 @@ pub(crate) fn signer_algorithm(der: &[u8]) -> Option<&'static str> {
     }
 }
 
-/// SHA-1 and MD5 message digests are weak (N1 for S/MIME).
-unsafe fn digest_is_weak(alg: *mut ffi::X509_ALGOR) -> bool {
+/// Whether [alg] is one of the digests [nids]. SHA-1 and MD5 are weak (N1
+/// for S/MIME); a signature over MD5 is not even judged.
+unsafe fn digest_is(alg: *mut ffi::X509_ALGOR, nids: &[c_int]) -> bool {
     if alg.is_null() {
         return false;
     }
     let mut obj: *const ffi::ASN1_OBJECT = ptr::null();
     ffi::X509_ALGOR_get0(&mut obj, ptr::null_mut(), ptr::null_mut(), alg);
-    matches!(ffi::OBJ_obj2nid(obj), ffi::NID_sha1 | ffi::NID_md5)
+    nids.contains(&ffi::OBJ_obj2nid(obj))
 }
 
 #[derive(Default)]
@@ -717,6 +718,26 @@ pub struct SignatureAlgorithms {
     pub capabilities: Vec<String>,
     /// ABI 17: why an untrusted chain is untrusted (`trust::untrusted_detail`).
     pub chain_detail: Option<&'static str>,
+    /// Every signature of the message, in its order (TSP-05.08).
+    pub signers: Vec<SignerDetail>,
+}
+
+/// One signature of a message that may carry several.
+pub struct SignerDetail {
+    pub validity: SignatureValidity,
+    /// A classical and an ML-DSA signature of one identity.
+    pub hybrid: bool,
+    pub name: Option<String>,
+    pub emails: Vec<String>,
+    /// As `SignatureVerdict::signer_fingerprint`.
+    pub fingerprint: Option<String>,
+    pub cert_pem: Option<String>,
+    pub chain: Option<ChainStatus>,
+    pub email_match: Option<bool>,
+    pub weak_algorithm: bool,
+    pub digest_oid: Option<String>,
+    pub signature_oid: Option<String>,
+    pub signing_time: Option<i64>,
 }
 
 extern "C" {
@@ -826,7 +847,7 @@ pub fn signature_digest_oid(input: &[u8]) -> Option<String> {
 /// S1 verdict for a detached SignedData over `data` (task 3.2). The signer
 /// certificate comes from the message, or from `known` (certificates the
 /// app already holds for the sender) when the message carries none.
-/// Exactly one signer is accepted.
+/// Of several signers the one that names the sender speaks for the message.
 pub(crate) fn verify(
     data: &[u8],
     der: &[u8],
@@ -834,6 +855,163 @@ pub(crate) fn verify(
     sender: Option<&str>,
 ) -> Result<SignatureVerdict> {
     verify_with_algorithms(data, der, known, sender, None)
+}
+
+/// Most signatures of one message that are judged.
+const MAX_SIGNERS: usize = 16;
+
+/// One SignerInfo of a message.
+struct Signer {
+    index: usize,
+    /// From the message or the certificates the app holds.
+    cert: Option<X509>,
+    digest_oid: Option<String>,
+    signature_oid: Option<String>,
+    post_quantum: bool,
+    validity: SignatureValidity,
+    weak_digest: bool,
+}
+
+/// Whether the engine can compute the algorithms a SignerInfo names.
+unsafe fn is_computable(digest: *const ffi::X509_ALGOR, signature: *const ffi::X509_ALGOR) -> bool {
+    let nid = |alg: *const ffi::X509_ALGOR| {
+        let mut obj: *const ffi::ASN1_OBJECT = ptr::null();
+        ffi::X509_ALGOR_get0(&mut obj, ptr::null_mut(), ptr::null_mut(), alg);
+        ffi::OBJ_obj2nid(obj)
+    };
+    let (digest, signature) = (nid(digest), nid(signature));
+    // A plain key algorithm (`rsaEncryption`) names no digest of its own.
+    let known = ffi::OBJ_find_sigid_algs(signature, ptr::null_mut(), ptr::null_mut()) == 1
+        || signature == ffi::NID_rsaEncryption
+        || signature == ffi::NID_X9_62_id_ecPublicKey;
+    known && !ffi::EVP_get_digestbyname(ffi::OBJ_nid2sn(digest)).is_null()
+}
+
+/// The signers of `cms`, each with the verdict its own signature earns.
+/// The signature is judged alone: a broken one beside it changes nothing.
+unsafe fn judge_signers(
+    cms: &mut CmsContentInfo,
+    known: &Stack<X509>,
+    data: &[u8],
+) -> Vec<Signer> {
+    let infos = CMS_get0_SignerInfos(cms.as_ptr());
+    let count = if infos.is_null() { 0 } else { ffi::OPENSSL_sk_num(infos) };
+    if count < 1 || count as usize > MAX_SIGNERS {
+        return Vec::new();
+    }
+    CMS_set1_signers_certs(cms.as_ptr(), known.as_ptr(), 0);
+    let mut signers = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        let si = ffi::OPENSSL_sk_value(infos, i);
+        let (mut pk, mut signer, mut dig, mut sig) =
+            (ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        CMS_SignerInfo_get0_algs(si, &mut pk, &mut signer, &mut dig, &mut sig);
+        let signature_oid = algorithm_oid(sig);
+        let validity = if digest_is(dig, &[ffi::NID_md5]) {
+            Some(SignatureValidity::RefusedAlgorithm)
+        } else if !is_computable(dig, sig) {
+            Some(SignatureValidity::UnsupportedAlgorithm)
+        } else if signer.is_null() {
+            Some(SignatureValidity::UnknownSigner)
+        } else {
+            None
+        };
+        signers.push(Signer {
+            index: i as usize,
+            cert: (!signer.is_null()).then(|| X509Ref::from_ptr(signer).to_owned()),
+            digest_oid: algorithm_oid(dig),
+            post_quantum: is_mldsa_oid(signature_oid.as_deref()),
+            signature_oid,
+            // Valid until the signature is computed below.
+            validity: validity.unwrap_or(SignatureValidity::CryptographicallyValid),
+            weak_digest: digest_is(dig, &[ffi::NID_sha1, ffi::NID_md5]),
+        });
+    }
+    let judged = |s: &Signer| s.validity == SignatureValidity::CryptographicallyValid;
+    // Usually every signature holds, and one pass over the message says so.
+    if signers.iter().all(judged) && signature_math(cms, known, data) {
+        return signers;
+    }
+    // One at a time: only that SignerInfo is in the message meanwhile.
+    let all: Vec<*mut c_void> = (0..count).map(|_| ffi::OPENSSL_sk_pop(infos)).rev().collect();
+    for s in signers.iter_mut().filter(|s| judged(s)) {
+        ffi::OPENSSL_sk_push(infos, all[s.index]);
+        if !signature_math(cms, known, data) {
+            s.validity = SignatureValidity::CryptographicallyInvalid;
+        }
+        ffi::OPENSSL_sk_pop(infos);
+    }
+    for si in all {
+        ffi::OPENSSL_sk_push(infos, si);
+    }
+    signers
+}
+
+/// Signature math only; the chain is judged separately. Without
+/// CMS_VERIFY_PARTIAL every SignerInfo in `cms` must verify.
+fn signature_math(cms: &mut CmsContentInfo, known: &Stack<X509>, data: &[u8]) -> bool {
+    let ok = cms
+        .verify(
+            Some(known),
+            None,
+            Some(data),
+            None,
+            CMSOptions::NO_SIGNER_CERT_VERIFY | CMSOptions::BINARY | CMSOptions::DETACHED,
+        )
+        .is_ok();
+    let _ = openssl::error::ErrorStack::get();
+    ok
+}
+
+/// The signer that speaks for the message, and its post-quantum partner
+/// (S3): the one that names the sender, or else the first. A classical and
+/// an ML-DSA signature of one identity are one hybrid signature.
+fn main_signer(signers: &[Signer], sender: Option<&str>) -> (usize, Option<usize>) {
+    let names_sender = |s: &&Signer| match (&s.cert, sender) {
+        (Some(cert), Some(sender)) => email_match(cert, sender),
+        _ => false,
+    };
+    let classical = |s: &&Signer| !s.post_quantum;
+    let main = signers
+        .iter()
+        .filter(names_sender)
+        .find(classical)
+        .or_else(|| signers.iter().find(names_sender))
+        .or_else(|| signers.iter().find(classical))
+        .unwrap_or(&signers[0]);
+    (main.index, partner(signers, main))
+}
+
+/// The ML-DSA half of the hybrid signature `main` is the classical half of.
+/// Without certificates the two of a pair cannot be told from strangers, so
+/// two signatures alone then count as one.
+fn partner(signers: &[Signer], main: &Signer) -> Option<usize> {
+    if main.post_quantum {
+        return None;
+    }
+    signers
+        .iter()
+        .filter(|s| s.post_quantum)
+        .find(|s| match (&main.cert, &s.cert) {
+            (Some(a), Some(b)) => shares_email(a, b),
+            _ => signers.len() == 2,
+        })
+        .map(|s| s.index)
+}
+
+/// A hybrid signature holds only when both halves do. A half that fails
+/// counts before one that cannot be judged.
+fn combined(a: SignatureValidity, b: SignatureValidity) -> SignatureValidity {
+    use SignatureValidity::*;
+    [
+        CryptographicallyInvalid,
+        RefusedAlgorithm,
+        UnsupportedAlgorithm,
+        UnknownSigner,
+    ]
+    .into_iter()
+    .find(|v| a == *v || b == *v)
+    .unwrap_or(CryptographicallyValid)
 }
 
 pub(crate) fn verify_with_algorithms(
@@ -856,81 +1034,14 @@ pub(crate) fn verify_with_algorithms(
     for c in known {
         known_stack.push(c.clone()).map_err(internal)?;
     }
-    // One signer, or the S3 hybrid pair: one classical and one ML-DSA
-    // (ML-DSA-65, or ML-DSA-87 for the "High" profile).
-    let (cert, weak_digest, pq_cert) = unsafe {
-        let infos = CMS_get0_SignerInfos(cms.as_ptr());
-        let count = if infos.is_null() {
-            0
-        } else {
-            ffi::OPENSSL_sk_num(infos)
-        };
-        if count != 1 && count != 2 {
-            let _ = openssl::error::ErrorStack::get();
-            return Ok(base);
-        }
-        CMS_set1_signers_certs(cms.as_ptr(), known_stack.as_ptr(), 0);
-        let mut signers = Vec::with_capacity(count as usize);
-        for i in 0..count {
-            let si = ffi::OPENSSL_sk_value(infos, i);
-            let (mut pk, mut signer, mut dig, mut sig) = (
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null_mut(),
-            );
-            CMS_SignerInfo_get0_algs(si, &mut pk, &mut signer, &mut dig, &mut sig);
-            let pq = is_mldsa_oid(algorithm_oid(sig).as_deref());
-            signers.push((signer, dig, sig, pq));
-        }
-        let pq_count = signers.iter().filter(|s| s.3).count();
-        if count == 2 && pq_count != 1 {
-            let _ = openssl::error::ErrorStack::get();
-            return Ok(base);
-        }
-        // The classical signer speaks for the message; alone, the only one.
-        let main = if count == 2 {
-            *signers.iter().find(|s| !s.3).expect("one classical signer")
-        } else {
-            signers[0]
-        };
-        if let Some(algorithms) = algorithms.as_deref_mut() {
-            algorithms.digest_oid = algorithm_oid(main.1);
-            algorithms.signature_oid = algorithm_oid(main.2);
-            let si = ffi::OPENSSL_sk_value(infos, if count == 2 && signers[0].3 { 1 } else { 0 });
-            algorithms.signing_time = signing_time(si);
-            algorithms.capabilities = capabilities(si);
-        }
-        let _ = openssl::error::ErrorStack::get();
-        if signers.iter().any(|s| s.0.is_null()) {
-            return Ok(SignatureVerdict {
-                validity: SignatureValidity::UnknownSigner,
-                ..base
-            });
-        }
-        let pq_cert = (count == 2)
-            .then(|| signers.iter().find(|s| s.3))
-            .flatten()
-            .map(|s| X509Ref::from_ptr(s.0).to_owned());
-        (
-            X509Ref::from_ptr(main.0).to_owned(),
-            signers.iter().any(|s| digest_is_weak(s.1)),
-            pq_cert,
-        )
-    };
-    // Signature math only; the chain is judged separately below. Without
-    // CMS_VERIFY_PARTIAL every SignerInfo must verify, so a hybrid pair
-    // cannot pass on one of its signatures (S3).
-    let math = cms
-        .verify(
-            Some(&known_stack),
-            None,
-            Some(data),
-            None,
-            CMSOptions::NO_SIGNER_CERT_VERIFY | CMSOptions::BINARY | CMSOptions::DETACHED,
-        )
-        .is_ok();
+    let signers = unsafe { judge_signers(&mut cms, &known_stack, data) };
     let _ = openssl::error::ErrorStack::get();
+    if signers.is_empty() {
+        return Ok(base);
+    }
+    let (main, half) = main_signer(&signers, sender);
+    let (main, half) = (&signers[main], half.map(|i| &signers[i]));
+    let validity = half.map_or(main.validity, |h| combined(main.validity, h.validity));
     let untrusted = unsafe {
         let certs = CMS_get1_certs(cms.as_ptr());
         if certs.is_null() {
@@ -939,53 +1050,100 @@ pub(crate) fn verify_with_algorithms(
             Stack::<X509>::from_ptr(certs)
         }
     };
-    let key = cert
-        .public_key()
-        .map_err(|_| ossl_failed(SmimeError::InvalidKey("signer public key".into())))?;
+    if let Some(algorithms) = algorithms.as_deref_mut() {
+        algorithms.digest_oid = main.digest_oid.clone();
+        algorithms.signature_oid = main.signature_oid.clone();
+        unsafe {
+            let si = ffi::OPENSSL_sk_value(CMS_get0_SignerInfos(cms.as_ptr()), main.index as c_int);
+            algorithms.signing_time = signing_time(si);
+            algorithms.capabilities = capabilities(si);
+        }
+        algorithms.signers = signer_details(&cms, &signers, &untrusted, sender);
+        let _ = openssl::error::ErrorStack::get();
+    }
+    let Some(cert) = main.cert.as_ref() else {
+        return Ok(SignatureVerdict { validity, ..base });
+    };
+    let Ok(key) = cert.public_key() else {
+        let _ = openssl::error::ErrorStack::get();
+        return Ok(SignatureVerdict {
+            validity: SignatureValidity::UnsupportedAlgorithm,
+            ..base
+        });
+    };
     let weak_key = key.id() == Id::RSA && key.bits() < 2048;
-    let judged = chain_status(&cert, &untrusted, CertPurpose::SmimeSign);
+    let judged = chain_status(cert, &untrusted, CertPurpose::SmimeSign);
     let chain = judged.status;
     if let Some(algorithms) = algorithms.as_deref_mut() {
         algorithms.chain_detail = judged.detail;
     }
-    // Both halves of a hybrid pair must belong to one identity.
-    let same_identity = pq_cert
-        .as_ref()
-        .is_none_or(|pq| shares_email(&cert, pq));
-    let math = math && same_identity;
     Ok(SignatureVerdict {
-        validity: if math {
-            SignatureValidity::CryptographicallyValid
-        } else {
-            SignatureValidity::CryptographicallyInvalid
-        },
+        validity,
         format: Some(SignatureFormat::S1),
         signer_fingerprint: Some(spki_fingerprint(&key)?),
-        signer_cert_pem: cert.to_pem().ok().and_then(|p| String::from_utf8(p).ok()),
-        encryption_cert_pem: preferred_encryption_cert(&cms, &untrusted)
-            .and_then(|c| c.to_pem().ok())
-            .and_then(|p| String::from_utf8(p).ok()),
+        signer_cert_pem: pem(cert),
+        encryption_cert_pem: preferred_encryption_cert(&cms, main.index, &untrusted)
+            .and_then(|c| pem(&c)),
         chain_top_ca_pem: (chain == ChainStatus::UntrustedRoot)
-            .then(|| top_ca(&cert, &untrusted))
+            .then(|| top_ca(cert, &untrusted))
             .flatten()
-            .and_then(|c| c.to_pem().ok())
-            .and_then(|p| String::from_utf8(p).ok()),
-        revocation: judged.revocation(&cert, &revocation::carried(der)),
+            .and_then(|c| pem(&c)),
+        revocation: judged.revocation(cert, &revocation::carried(der)),
         issuer_cert_pem: judged.issuer_pem(),
         chain,
         org_anchor_id: judged.org_anchor_id,
-        email_match: sender.map(|e| email_match(&cert, e)),
-        weak_algorithm: weak_digest || weak_key,
+        email_match: sender.map(|e| email_match(cert, e)),
+        weak_algorithm: main.weak_digest || half.is_some_and(|h| h.weak_digest) || weak_key,
         certificate_expired_now: openssl::asn1::Asn1Time::days_from_now(0)
             .map(|now| cert.not_after() < now)
             .unwrap_or(false),
         ca_certs_pem: ca_certs_pem(&untrusted),
-        pq_signer_cert_pem: pq_cert
-            .as_ref()
-            .filter(|_| math)
-            .and_then(|c| c.to_pem().ok())
-            .and_then(|p| String::from_utf8(p).ok()),
+        pq_signer_cert_pem: half
+            .filter(|_| validity == SignatureValidity::CryptographicallyValid)
+            .and_then(|h| h.cert.as_ref())
+            .and_then(|c| pem(c)),
     })
+}
+
+fn pem(cert: &X509Ref) -> Option<String> {
+    cert.to_pem().ok().and_then(|p| String::from_utf8(p).ok())
+}
+
+/// Every signature of the message, a hybrid pair counted once.
+fn signer_details(
+    cms: &CmsContentInfo,
+    signers: &[Signer],
+    untrusted: &Stack<X509>,
+    sender: Option<&str>,
+) -> Vec<SignerDetail> {
+    let halves: Vec<usize> = signers.iter().filter_map(|s| partner(signers, s)).collect();
+    signers
+        .iter()
+        .filter(|s| !halves.contains(&s.index))
+        .map(|s| {
+            let half = partner(signers, s).map(|i| &signers[i]);
+            let cert = s.cert.as_deref();
+            SignerDetail {
+                validity: half.map_or(s.validity, |h| combined(s.validity, h.validity)),
+                hybrid: half.is_some(),
+                name: cert.and_then(|c| crate::certinfo::common_name(c)),
+                emails: cert.map(crate::trust::cert_emails).unwrap_or_default(),
+                fingerprint: cert
+                    .and_then(|c| c.public_key().ok())
+                    .and_then(|k| spki_fingerprint(&k).ok()),
+                cert_pem: cert.and_then(pem),
+                chain: cert.map(|c| chain_status(c, untrusted, CertPurpose::SmimeSign).status),
+                email_match: cert.zip(sender).map(|(c, e)| email_match(c, e)),
+                weak_algorithm: s.weak_digest,
+                digest_oid: s.digest_oid.clone(),
+                signature_oid: s.signature_oid.clone(),
+                signing_time: unsafe {
+                    let infos = CMS_get0_SignerInfos(cms.as_ptr());
+                    signing_time(ffi::OPENSSL_sk_value(infos, s.index as c_int))
+                },
+            }
+        })
+        .collect()
 }
 
 const OID_MLDSA65_TEXT: &str = "2.16.840.1.101.3.4.3.18";
@@ -1016,13 +1174,17 @@ fn shares_email(a: &X509Ref, b: &X509Ref) -> bool {
 /// names (`id-aa-encrypKeyPref`, else Outlook's `msOE`), by issuer and
 /// serial. Only the signed attributes count: they are covered by the
 /// signature.
-fn preferred_encryption_cert(cms: &CmsContentInfo, certs: &Stack<X509>) -> Option<X509> {
+fn preferred_encryption_cert(
+    cms: &CmsContentInfo,
+    signer: usize,
+    certs: &Stack<X509>,
+) -> Option<X509> {
     let wanted = unsafe {
         let infos = CMS_get0_SignerInfos(cms.as_ptr());
-        if infos.is_null() || ffi::OPENSSL_sk_num(infos) < 1 {
+        if infos.is_null() {
             return None;
         }
-        let si = ffi::OPENSSL_sk_value(infos, 0);
+        let si = ffi::OPENSSL_sk_value(infos, signer as c_int);
         let mut found = None;
         for oid in [OID_ENCRYP_KEY_PREF, OID_MS_OE_KEY_PREF] {
             let text = oid.iter().map(u64::to_string).collect::<Vec<_>>().join(".");
