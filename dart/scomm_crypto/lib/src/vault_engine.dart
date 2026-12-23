@@ -41,6 +41,10 @@ enum VaultErrorCode {
   /// The container is damaged or of another version; see
   /// [VaultException.containerCode].
   container(15),
+
+  /// The user deleted this private key. It comes back only with
+  /// `restore_deleted`, and then retired.
+  keyDeleted(16),
   internal(99);
 
   const VaultErrorCode(this.value);

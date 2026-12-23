@@ -452,6 +452,7 @@ fn a_backup_adds_what_is_missing_and_changes_nothing_else() {
     let staged = open_backup(&file, PASSWORD).unwrap()["staged"].clone();
     let info = vault.apply(json!([{"op": "merge_backup", "staged": staged}])).unwrap();
     assert_eq!(info["results"][0]["conflicts"], json!([]));
+    assert_eq!(info["results"][0]["deleted"], json!([lost.id]));
     // A deleted key stays deleted, a retired one retired, a revoked one
     // revoked, and the newer key is still there and preferred.
     assert_eq!(vault.listed(&lost.id)["has_private"], false);
@@ -484,6 +485,83 @@ fn keystore_of_another_mailbox(staged: Value) {
     let merged = bob.apply(json!([{"op": "merge_backup", "staged": staged}]));
     assert_eq!(code(merged), 14);
     assert_eq!(bob.list()["keys"], json!([]));
+}
+
+#[test]
+fn a_deleted_key_comes_back_only_on_request_and_retired() {
+    let mut vault = Vault::new();
+    let key = vault.openpgp(0, "words");
+    let (smime, _) = vault.smime(0);
+    let backup = export(&vault.session(), &json!({"kind": "backup"}), PASSWORD).unwrap();
+    let file = export(&vault.session(), &json!({"kind": "openpgp", "key": key.id}), PASSWORD);
+    let file = file.unwrap();
+    let delete = json!([
+        {"op": "delete_private", "key": key.id},
+        {"op": "delete_private", "key": smime.id},
+        {"op": "set_preferred", "family": "openpgp", "purpose": "sign", "key": null},
+    ]);
+    vault.apply(delete.clone()).unwrap();
+    let before = vault.list();
+
+    // One key, from its own file.
+    let staged = stage(None, &json!({"kind": "openpgp_import"}), &file, PASSWORD).unwrap();
+    let mut op = openpgp_import_op(&staged["staged"]);
+    op["reactivate"] = true.into();
+    assert_eq!(code(vault.apply(json!([op]))), 16);
+    assert_eq!(vault.list(), before);
+    op["restore_deleted"] = true.into();
+    let info = vault.apply(json!([op])).unwrap();
+    assert_eq!(info["results"][0]["restored"], true);
+    let retired_and_not_default = |vault: &Vault, id: &str| {
+        assert_eq!(vault.listed(id)["has_private"], true);
+        assert_eq!(vault.listed(id)["status"], "retired");
+        assert!(!vault.list()["preferred_keys"]["openpgp"].to_string().contains(id)
+            || vault.list()["preferred_keys"]["openpgp"]["sign"].is_null());
+        assert!(!vault.list()["tombstones"].to_string().contains(id));
+    };
+    retired_and_not_default(&vault, &key.id);
+    let message = encrypt_openpgp(&[&key.public], PLAIN);
+    vault.decrypt(json!({"family": "openpgp"}), &message).unwrap();
+
+    // All of them, from a backup, with the passphrase of the OpenPGP key.
+    vault.apply(delete).unwrap();
+    let staged = open_backup(&backup, PASSWORD).unwrap()["staged"].clone();
+    let info = vault
+        .apply(json!([{"op": "merge_backup", "staged": staged, "restore_deleted": true}]))
+        .unwrap();
+    assert_eq!(info["results"][0]["deleted"].as_array().unwrap().len(), 2);
+    let vault = vault.reopened();
+    retired_and_not_default(&vault, &key.id);
+    retired_and_not_default(&vault, &smime.id);
+    vault.decrypt(json!({"family": "openpgp"}), &message).unwrap();
+}
+
+#[test]
+fn the_defaults_of_a_backup_count_only_in_an_empty_vault_or_on_request() {
+    let mut vault = Vault::new();
+    let old = vault.openpgp(0, "");
+    let file = export(&vault.session(), &json!({"kind": "backup"}), PASSWORD).unwrap();
+    let staged = || open_backup(&file, PASSWORD).unwrap()["staged"].clone();
+    let merge = |vault: &mut Vault, take: bool| {
+        let op = json!({"op": "merge_backup", "staged": staged(), "take_defaults": take});
+        vault.apply(json!([op])).unwrap();
+        vault.list()["preferred_keys"]["openpgp"]["sign"].clone()
+    };
+    let mut empty = Vault::new();
+    assert!(merge(&mut empty, false).to_string().contains(&old.id));
+
+    let mut other = Vault::new();
+    let key = other.openpgp(0, "");
+    let own = other.list()["preferred_keys"]["openpgp"]["sign"].clone();
+    other.apply(json!([
+        {"op": "set_preferred", "family": "openpgp", "purpose": "sign", "key": null}
+    ])).unwrap();
+    assert!(merge(&mut other, false).is_null());
+    other.apply(json!([
+        {"op": "set_preferred", "family": "openpgp", "purpose": "sign", "key": key.id}
+    ])).unwrap();
+    assert_eq!(merge(&mut other, false), own);
+    assert!(merge(&mut other, true).to_string().contains(&old.id));
 }
 
 #[test]

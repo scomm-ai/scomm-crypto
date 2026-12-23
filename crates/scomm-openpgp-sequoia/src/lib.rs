@@ -26,6 +26,7 @@ use checked::CheckedSigner;
 mod checked;
 mod decrypt;
 mod export;
+mod extend;
 pub use export::export_secret;
 mod inspect;
 pub use decrypt::{decrypt, verify_detached_with_details, DecryptOutcome};
@@ -37,7 +38,8 @@ mod v3_mlkem1024;
 
 pub use policy::{decrypt_policy, generate_policy};
 pub use secret::{
-    decryption_key_ids, message_recipients, secret_fingerprints, MessageRecipients, SecretCert,
+    decryption_key_ids, join_certificates, message_recipients, secret_fingerprints, JoinedCertificate,
+    MessageRecipients, SecretCert,
 };
 
 const ALG_ML_DSA_65_ED25519: u8 = 30;

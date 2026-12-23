@@ -4,10 +4,11 @@ use scomm_openpgp_core::*;
 use sequoia_openpgp::crypto::Password;
 use sequoia_openpgp::parse::{PacketParser, PacketParserResult, Parse};
 use sequoia_openpgp::serialize::SerializeInto;
+use sequoia_openpgp::types::RevocationStatus;
 use sequoia_openpgp::{Cert, Packet};
 
 use crate::pop::secret_cert;
-use crate::{decrypt, decrypt_policy, export, pop, sign_pop_with_cert, sign_with_cert};
+use crate::{decrypt, decrypt_policy, export, extend, pop, sign_pop_with_cert, sign_with_cert};
 
 /// Sequoia keeps the unlocked secrets encrypted in memory between uses.
 pub struct SecretCert {
@@ -91,6 +92,15 @@ impl SecretCert {
             .map_err(|e| OpenPgpError::Internal(e.to_string()))
     }
 
+    /// `private_key`, which this was opened from, valid until `expires`.
+    pub fn extend_expiration(
+        &self,
+        private_key: &[u8],
+        expires: Option<std::time::SystemTime>,
+    ) -> Result<Vec<u8>> {
+        extend::extend_expiration(private_key, &self.cert, expires)
+    }
+
     /// Armored, every secret protected with `password`.
     pub fn export(&self, password: &str) -> Result<Vec<u8>> {
         export::relock(self.cert.clone(), None, password)
@@ -121,6 +131,37 @@ pub fn secret_fingerprints(private_key: &[u8]) -> Result<Vec<Vec<u8>>> {
         .secret()
         .map(|ka| ka.key().fingerprint().as_bytes().to_vec())
         .collect())
+}
+
+/// A secret key with another copy's newer certificate, see
+/// [`join_certificates`].
+pub struct JoinedCertificate {
+    pub private_key: Vec<u8>,
+    pub revoked: bool,
+}
+
+/// `private_key` with what the certificate of `other`, the same key, adds:
+/// newer self-signatures, subkeys, revocations. The secrets stay those of
+/// `private_key`. `None` when there is nothing new.
+pub fn join_certificates(private_key: &[u8], other: &[u8]) -> Result<Option<JoinedCertificate>> {
+    let internal = |e: sequoia_openpgp::anyhow::Error| OpenPgpError::Internal(e.to_string());
+    let ours = secret_cert(private_key)?;
+    let joined = ours
+        .clone()
+        .merge_public(secret_cert(other)?)
+        .map_err(internal)?;
+    let public = |cert: &Cert| cert.clone().strip_secret_key_material().to_vec();
+    if public(&joined).map_err(internal)? == public(&ours).map_err(internal)? {
+        return Ok(None);
+    }
+    let private_key = joined.as_tsk().armored().to_vec().map_err(internal)?;
+    Ok(Some(JoinedCertificate {
+        revoked: matches!(
+            joined.revocation_status(&decrypt_policy(), None),
+            RevocationStatus::Revoked(_)
+        ),
+        private_key,
+    }))
 }
 
 /// Who an encrypted message is for, read from its first packets only.

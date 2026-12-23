@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
 
@@ -15,7 +15,7 @@ use crate::ckvf::identity::make_identity;
 use crate::ckvf::keyid::key_ids;
 use crate::ckvf::merge::merge_payloads;
 use crate::ckvf::openpgp::canonical_openpgp_public_key;
-use crate::ckvf::secret::{SecretBytes, SecretJson};
+use crate::ckvf::secret::{SecretBytes, SecretJson, SecretString};
 use crate::ckvf::slots::{open_vault_with_device_kek, wrap_device_slot};
 use crate::ckvf::types::{KeyRecord, UnlockSlot, UnlockedVault, VaultPayload};
 use crate::ckvf::vault::{
@@ -295,6 +295,7 @@ impl Change<'_> {
                 Ok(json!({}))
             }
             "delete_private" => self.delete_private(op),
+            "extend_expiration" => self.extend_expiration(op),
             "reissue_self_signed" => {
                 let userid = text(op, "userid")?;
                 self.rewrite_bundle(op, |b| scomm_smime_cms::reissue_self_signed(b, userid))
@@ -338,6 +339,9 @@ impl Change<'_> {
     /// it gets what it lacks. `replace` takes the new private key when it
     /// covers everything the old one does. An S/MIME key also gets the
     /// certificates it lacks, and signs with the renewed one.
+    ///
+    /// A key the user deleted comes back only with `restore_deleted`, and
+    /// then retired: it opens old mail.
     fn import(&mut self, op: &Value) -> Result<Value> {
         let staged_id = text(op, "staged")?;
         let staged = stage::key(staged_id)?;
@@ -362,6 +366,10 @@ impl Change<'_> {
         let (id, _) = key_ids(&canonical)?;
         let known = self.key(&id).ok().map(|k| (k.status.clone(), k.family.clone()));
         let created = known.is_none();
+        let deleted = self.payload.tombstones.iter().any(|t| t.absolute_key_id == id);
+        if deleted && !flag(op, "restore_deleted", false)? {
+            return Err(VaultError::KeyDeleted);
+        }
         if let Some((_, known_family)) = known {
             if known_family != family.name() {
                 return Err(invalid());
@@ -378,7 +386,9 @@ impl Change<'_> {
         self.edit_metadata(&id, op, |meta, name, value| {
             meta.entry(name).or_insert_with(|| value.clone());
         })?;
-        if flag(op, "reactivate", false)? && self.key(&id)?.status == "retired" {
+        if deleted {
+            self.restore_as_retired(&id)?;
+        } else if flag(op, "reactivate", false)? && self.key(&id)?.status == "retired" {
             self.set_status(&id, "active")?;
         }
         let prefer_as = opt_texts(op, "prefer_as")?.unwrap_or_default();
@@ -387,7 +397,16 @@ impl Change<'_> {
                 set_preferred_key(&mut self.payload, family.name(), purpose, &id)?;
             }
         }
-        Ok(json!({"key": id, "created": created}))
+        Ok(json!({"key": id, "created": created, "restored": deleted}))
+    }
+
+    /// The private key of `id` is back: ends its deletion.
+    fn restore_as_retired(&mut self, id: &str) -> Result<()> {
+        self.payload.tombstones.retain(|t| t.absolute_key_id != id);
+        if self.key(id)?.status == "active" {
+            self.set_status(id, "retired")?;
+        }
+        Ok(())
     }
 
     fn add(&mut self, op: &Value, family: Family, public: &[u8], private: &[u8]) -> Result<()> {
@@ -419,7 +438,6 @@ impl Change<'_> {
         replace: bool,
     ) -> Result<()> {
         let Some(current) = self.private_of(id)? else {
-            self.payload.tombstones.retain(|t| t.absolute_key_id != id);
             self.set_private(id, private)?;
             self.set_passphrase(id, staged);
             return Ok(());
@@ -448,6 +466,7 @@ impl Change<'_> {
             self.set_passphrase(id, staged);
             return Ok(());
         }
+        self.join_openpgp(id, &current, private)?;
         // A vault an earlier version made has locked OpenPGP keys without
         // their passphrase.
         if !self.opens(&current, self.passphrase_of(id))? {
@@ -461,12 +480,23 @@ impl Change<'_> {
         Ok(())
     }
 
-    /// Certificates `other` has for the S/MIME keys here.
+    /// Adds what the certificate in `other` says that `current`, the stored
+    /// one, does not: a later expiry, another address, a revocation.
+    fn join_openpgp(&mut self, id: &str, current: &[u8], other: &[u8]) -> Result<()> {
+        if let Some(joined) = scomm_openpgp_sequoia::join_certificates(current, other)? {
+            self.set_private(id, &SecretBytes::from(joined.private_key))?;
+            if joined.revoked {
+                self.set_status(id, "revoked")?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Certificates `other` has for the keys here.
     fn join_certificates_of(&mut self, other: &VaultPayload) -> Result<()> {
         for theirs in &other.keys {
             let id = &theirs.absolute_key_id;
-            let (Some(private), true) = (&theirs.private_key, theirs.family == Family::Smime.name())
-            else {
+            let Some(private) = &theirs.private_key else {
                 continue;
             };
             let Some(ours) = self.private_of(id)? else {
@@ -475,6 +505,10 @@ impl Change<'_> {
             let theirs = b64::decode(private.reveal())
                 .map(SecretBytes::from)
                 .map_err(|_| VaultError::Internal("private key encoding".into()))?;
+            if self.key(id)?.family == Family::OpenPgp.name() {
+                self.join_openpgp(id, &ours, &theirs)?;
+                continue;
+            }
             if let Some(joined) = scomm_smime_cms::join_certificates(&ours, &theirs, false)? {
                 self.set_private(id, &SecretBytes::from(joined))?;
             }
@@ -608,6 +642,34 @@ impl Change<'_> {
         Ok(json!({}))
     }
 
+    /// Makes an OpenPGP key valid until `expires_at`, in Unix seconds, or
+    /// without end for null. Its status stays.
+    fn extend_expiration(&mut self, op: &Value) -> Result<Value> {
+        let id = text(op, "key")?;
+        let key = self.key(id)?;
+        if key.family != Family::OpenPgp.name() {
+            return Err(VaultError::argument("not an OpenPGP key"));
+        }
+        if matches!(key.status.as_str(), "revoked" | "compromised") {
+            return Err(VaultError::KeyRevoked);
+        }
+        let expires = match op.get("expires_at") {
+            Some(Value::Null) => None,
+            Some(at) => Some(
+                at.as_u64()
+                    .and_then(|at| UNIX_EPOCH.checked_add(Duration::from_secs(at)))
+                    .ok_or_else(|| VaultError::argument("expires_at"))?,
+            ),
+            None => return Err(VaultError::argument("expires_at")),
+        };
+        let old = self.private_of(id)?.ok_or(VaultError::KeyNotFound)?;
+        let passphrase = self.passphrase_of(id).map(|p| p.to_vec());
+        let opened = KeyMaterial::new(Family::OpenPgp, old.to_vec(), passphrase)?.open()?;
+        let new = SecretBytes::from(opened.extend_expiration(&old, expires)?);
+        self.set_private(id, &new)?;
+        Ok(json!({}))
+    }
+
     /// Changes an S/MIME key bundle, in every record that holds it: signing
     /// and encryption are two records of one bundle.
     fn rewrite_bundle(
@@ -655,15 +717,40 @@ impl Change<'_> {
 
     /// Adds what a backup has and this vault lacks. Where both hold a key,
     /// this vault wins, except that a revoked key stays revoked.
+    ///
+    /// Keys the user deleted here stay deleted and are named in `deleted`;
+    /// with `restore_deleted` they come back retired. The backup's default
+    /// keys count only in a vault without keys, or with `take_defaults`.
     fn merge_backup(&mut self, op: &Value) -> Result<Value> {
         let staged_id = text(op, "staged")?;
-        let backup = stage::backup(staged_id)?;
+        let mut backup = stage::backup(staged_id)?;
         self.staged.push(staged_id.into());
         if backup.identity.identity_id != self.payload.identity.identity_id {
             return Err(VaultError::IdentityMismatch);
         }
-        let mut incoming = keep_current(&self.payload, backup);
+        let deleted: Vec<String> = self
+            .payload
+            .tombstones
+            .iter()
+            .map(|t| t.absolute_key_id.clone())
+            .filter(|id| get_key(&backup, id).is_some_and(|k| k.private_key.is_some()))
+            .collect();
+        let restored: Vec<_> = match flag(op, "restore_deleted", false)? {
+            true => deleted.iter().map(|id| private_parts(&backup, id)).collect(),
+            false => Vec::new(),
+        };
         let mut current = self.payload.clone();
+        if flag(op, "take_defaults", false)? {
+            for (family, purposes) in backup.preferred_keys.iter() {
+                let chosen = current.preferred_keys.get_mut(family);
+                if let Some(chosen) = chosen.and_then(Value::as_object_mut) {
+                    chosen.retain(|purpose, _| purposes.get(purpose).is_none());
+                }
+            }
+        } else if !current.keys.is_empty() {
+            backup.preferred_keys.clear();
+        }
+        let mut incoming = keep_current(&current, backup);
         let statuses = extensions::resolve_statuses(&current, &incoming);
         let shared: BTreeSet<String> = [&current, &incoming]
             .into_iter()
@@ -688,12 +775,19 @@ impl Change<'_> {
                 add_purposes(&mut self.payload, &key.absolute_key_id, &purposes)?;
             }
         }
+        for (id, private, secret) in restored {
+            get_key_mut(&mut self.payload, &id)?.private_key = private;
+            if let Some(mut secret) = secret {
+                self.set_secret(&id, std::mem::take(&mut secret.0));
+            }
+            self.restore_as_retired(&id)?;
+        }
         let conflicts: Vec<Value> = merged
             .conflicts
             .iter()
             .map(|c| json!({"code": c.code, "message": c.message}))
             .collect();
-        Ok(json!({"conflicts": conflicts}))
+        Ok(json!({"conflicts": conflicts, "deleted": deleted}))
     }
 }
 
@@ -713,6 +807,14 @@ fn add_purposes(payload: &mut VaultPayload, id: &str, purposes: &[&str]) -> Resu
         }
     }
     Ok(())
+}
+
+type PrivateParts = (String, Option<SecretString>, Option<SecretJson>);
+
+fn private_parts(payload: &VaultPayload, id: &str) -> PrivateParts {
+    let private = get_key(payload, id).and_then(|k| k.private_key.clone());
+    let secret = extensions::map(payload, KEY_SECRETS).and_then(|s| s.get(id));
+    (id.into(), private, secret.cloned().map(SecretJson))
 }
 
 /// `incoming` without what must not change `current` in a merge.

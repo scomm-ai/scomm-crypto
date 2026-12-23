@@ -154,20 +154,21 @@ fn importing_a_key_again_never_loses_the_one_that_is_there() {
     let mut op = openpgp_import_op(&staged["staged"]);
     op["meta"] = json!({"locator": "changed", "key_id": "abcd"});
     let info = vault.apply(json!([op])).unwrap();
-    assert_eq!(info["results"][0], json!({"key": key, "created": false}));
+    assert_eq!(info["results"][0], json!({"key": key, "created": false, "restored": false}));
     assert_eq!(vault.listed(&key)["status"], "retired");
     let extensions = vault.list()["extensions"].to_string();
     assert!(extensions.contains("\"locator\":\"l1\""), "{extensions}");
     assert!(extensions.contains("\"key_id\":\"abcd\""), "{extensions}");
     vault.reopened().sign(json!({"key": key}), PLAIN).unwrap();
 
-    // A deleted key can be brought back from the file.
+    // A deleted key can be brought back from the file, for old mail.
     vault.apply(json!([{"op": "delete_private", "key": key}])).unwrap();
     let staged = import("file password");
     let mut op = openpgp_import_op(&staged["staged"]);
     op["reactivate"] = true.into();
+    op["restore_deleted"] = true.into();
     vault.apply(json!([op])).unwrap();
-    assert_eq!(vault.listed(&key)["status"], "active");
+    assert_eq!(vault.listed(&key)["status"], "retired");
     vault.reopened().sign(json!({"key": key}), PLAIN).unwrap();
 }
 
@@ -186,7 +187,7 @@ fn a_key_imported_for_signing_and_then_for_decryption_does_both() {
     };
     let info = vault.apply(json!([op("sign"), op("encrypt")])).unwrap();
     let key = text(&info["results"][0]["key"]);
-    assert_eq!(info["results"][1], json!({"key": key, "created": false}));
+    assert_eq!(info["results"][1], json!({"key": key, "created": false, "restored": false}));
     assert_eq!(vault.listed(&key)["purpose"], json!(["sign", "encrypt"]));
     assert_eq!(vault.list()["preferred_keys"]["openpgp"], json!({"sign": key, "encrypt": key}));
     let message = encrypt_openpgp(&[&text(&made["public_key"])], PLAIN);

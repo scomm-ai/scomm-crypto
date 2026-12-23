@@ -408,6 +408,11 @@ fn the_identity_key_signs_directory_requests_only() {
             scomm_prims::ed25519_verify(&public, request.as_bytes(), &signature)
         };
         assert!(valid.unwrap(), "{kind}");
+        // The operations the application sends for its own keys.
+        for operation in ["retire_key", "activate_key", "withdraw_key", "get_key_location"] {
+            let request = request.replace("set_keys", operation);
+            msk::sign(&session, operation, request.as_bytes()).unwrap();
+        }
         for (operation, payload) in [
             ("get_me", request.as_str()),
             ("set_keys", "anything"),

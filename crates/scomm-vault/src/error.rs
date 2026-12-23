@@ -35,6 +35,9 @@ pub enum VaultError {
     WrongPassword,
     /// The backup is for another mailbox.
     IdentityMismatch,
+    /// The user deleted this private key. An import brings it back only with
+    /// `restore_deleted`.
+    KeyDeleted,
     Container(CkvfError),
     Internal(String),
     OpenPgp(OpenPgpError),
@@ -63,6 +66,7 @@ impl VaultError {
             Self::WrongPassword => 13,
             Self::IdentityMismatch => 14,
             Self::Container(_) => 15,
+            Self::KeyDeleted => 16,
             Self::Internal(_) => 99,
             Self::OpenPgp(e) => OPENPGP_ERRORS + e.code(),
             Self::Smime(e) => SMIME_ERRORS + e.code(),
@@ -92,6 +96,7 @@ impl fmt::Display for VaultError {
             Self::PassphraseRequired => f.write_str("passphrase required"),
             Self::WrongPassword => f.write_str("wrong password"),
             Self::IdentityMismatch => f.write_str("backup of another mailbox"),
+            Self::KeyDeleted => f.write_str("the private key was deleted"),
             Self::Container(e) => e.fmt(f),
             Self::Internal(m) => write!(f, "internal error: {m}"),
             Self::OpenPgp(e) => e.fmt(f),

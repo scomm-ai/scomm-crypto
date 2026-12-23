@@ -15,6 +15,7 @@
  *    6 no such key            13 wrong password
  *    7 stored vault changed   14 backup of another mailbox
  *   15 container error; the text starts with its ERR_ code
+ *   16 the user deleted this key; importing it needs restore_deleted
  *   99 internal error
  *  100 + n, 200 + n  error n of scomm_openpgp.h, of scomm_smime.h
  * After 3 the vault is still there: never treat it as empty.
