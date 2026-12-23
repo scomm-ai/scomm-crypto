@@ -354,6 +354,9 @@ impl Change<'_> {
                 return Err(invalid());
             }
             self.complete(&id, &staged, &private, flag(op, "replace", false)?)?;
+            // One certificate can both sign and decrypt; the application
+            // imports it once for each.
+            add_purposes(&mut self.payload, &id, &purposes(op)?)?;
         } else {
             self.add(op, family, &public, &private)?;
             self.set_passphrase(&id, &staged);
@@ -372,13 +375,7 @@ impl Change<'_> {
     }
 
     fn add(&mut self, op: &Value, family: Family, public: &[u8], private: &[u8]) -> Result<()> {
-        // `key_agreement` is the application's word; the container knows
-        // only `encrypt`, which always comes with it.
-        let purpose: Vec<&str> = opt_texts(op, "purpose")?
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|p| *p != "key_agreement")
-            .collect();
+        let purpose = purposes(op)?;
         let status = opt_text(op, "status")?.unwrap_or("active");
         if !matches!(status, "active" | "retired" | "revoked") {
             return Err(VaultError::argument("status"));
@@ -630,6 +627,12 @@ impl Change<'_> {
         extensions::apply_resolution(&mut incoming, &statuses);
         let merged = merge_payloads(&current, &incoming, &[], &[], 1, 1)?;
         self.payload = merged.payload;
+        for key in &incoming.keys {
+            let purposes: Vec<&str> = key.purpose.iter().map(String::as_str).collect();
+            if get_key(&self.payload, &key.absolute_key_id).is_some() {
+                add_purposes(&mut self.payload, &key.absolute_key_id, &purposes)?;
+            }
+        }
         let conflicts: Vec<Value> = merged
             .conflicts
             .iter()
@@ -637,6 +640,24 @@ impl Change<'_> {
             .collect();
         Ok(json!({"conflicts": conflicts}))
     }
+}
+
+/// What an imported key is for. `key_agreement` is the application's word;
+/// the container knows only `encrypt`, which always comes with it.
+fn purposes(op: &Value) -> Result<Vec<&str>> {
+    let mut all = opt_texts(op, "purpose")?.unwrap_or_default();
+    all.retain(|p| *p != "key_agreement");
+    Ok(all)
+}
+
+fn add_purposes(payload: &mut VaultPayload, id: &str, purposes: &[&str]) -> Result<()> {
+    let key = get_key_mut(payload, id)?;
+    for purpose in purposes {
+        if !key.purpose.iter().any(|p| p == purpose) {
+            key.purpose.push(purpose.to_string());
+        }
+    }
+    Ok(())
 }
 
 /// `incoming` without what must not change `current` in a merge.

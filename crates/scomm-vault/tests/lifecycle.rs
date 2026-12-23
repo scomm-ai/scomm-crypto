@@ -157,6 +157,29 @@ fn importing_a_key_again_never_loses_the_one_that_is_there() {
 }
 
 #[test]
+fn a_key_imported_for_signing_and_then_for_decryption_does_both() {
+    let mut vault = Vault::new();
+    let made = generate(
+        json!({"kind": "openpgp_generate", "userid": EMAIL, "profile": 0}),
+        "",
+    );
+    let op = |purpose: &str| {
+        let mut op = openpgp_import_op(&made["staged"]);
+        op["purpose"] = json!([purpose]);
+        op["prefer_as"] = json!([purpose]);
+        op
+    };
+    let info = vault.apply(json!([op("sign"), op("encrypt")])).unwrap();
+    let key = text(&info["results"][0]["key"]);
+    assert_eq!(info["results"][1], json!({"key": key, "created": false}));
+    assert_eq!(vault.listed(&key)["purpose"], json!(["sign", "encrypt"]));
+    assert_eq!(vault.list()["preferred_keys"]["openpgp"], json!({"sign": key, "encrypt": key}));
+    let message = encrypt_openpgp(&[&text(&made["public_key"])], PLAIN);
+    vault.decrypt(json!({"family": "openpgp"}), &message).unwrap();
+    vault.sign(json!({"key": key}), PLAIN).unwrap();
+}
+
+#[test]
 fn a_public_key_that_does_not_match_is_refused() {
     let mut vault = Vault::new();
     let make = || {
