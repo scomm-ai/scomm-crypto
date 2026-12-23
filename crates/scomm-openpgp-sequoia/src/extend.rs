@@ -1,6 +1,6 @@
 //! A later expiry for an existing key (new self-signatures, same keys).
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use scomm_openpgp_core::*;
 use sequoia_openpgp::cert::amalgamation::ValidAmalgamation;
@@ -8,7 +8,7 @@ use sequoia_openpgp::packet::key::{PublicParts, UnspecifiedRole};
 use sequoia_openpgp::packet::{Key, Signature};
 use sequoia_openpgp::serialize::SerializeInto;
 use sequoia_openpgp::types::{KeyFlags, RevocationStatus};
-use sequoia_openpgp::Cert;
+use sequoia_openpgp::{Cert, Packet};
 
 use crate::checked::CheckedSigner;
 use crate::pop::secret_cert;
@@ -33,6 +33,7 @@ pub(crate) fn extend_expiration(
     if matches!(valid.revocation_status(), RevocationStatus::Revoked(_)) {
         return Err(OpenPgpError::KeyRevoked);
     }
+    wait_past_last_signature(unlocked);
 
     let subkeys: Vec<_> = valid
         .keys()
@@ -79,6 +80,24 @@ pub(crate) fn extend_expiration(
     check(&extended, unlocked, expires)?;
     let armored = extended.as_tsk().armored().to_vec();
     armored.map_err(|e| OpenPgpError::Internal(e.to_string()))
+}
+
+/// Signature times have whole seconds, and of two self-signatures with the same
+/// time either may count. Waits out the second of the certificate's last one.
+fn wait_past_last_signature(cert: &Cert) {
+    let last = cert.clone().into_packets().filter_map(|packet| match packet {
+        Packet::Signature(sig) => sig.signature_creation_time(),
+        _ => None,
+    });
+    let Some(next) = last.max().and_then(|t| t.checked_add(Duration::from_secs(1))) else {
+        return;
+    };
+    // A time further ahead is a wrong clock, which waiting does not mend.
+    if let Ok(left) = next.duration_since(SystemTime::now()) {
+        if left <= Duration::from_secs(1) {
+            std::thread::sleep(left);
+        }
+    }
 }
 
 /// The new certificate is used only when it really has the new expiry and

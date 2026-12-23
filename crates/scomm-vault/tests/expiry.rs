@@ -113,6 +113,18 @@ fn a_key_can_lose_its_end_but_not_be_given_a_past_one() {
 }
 
 #[test]
+fn the_last_of_several_changes_in_one_second_counts() {
+    let mut vault = Vault::new();
+    let id = imported(&mut vault, &expired(CipherSuite::Cv25519, Profile::RFC4880, None), "");
+    for days in [400, 30, 90, 10] {
+        let until = in_days(days);
+        vault.apply(extend(&id, until.into())).unwrap();
+        let info = SequoiaOpenPgp::new().inspect_key(public(&vault, &id).as_bytes()).unwrap();
+        assert_eq!(info.expires_at, Some(until as i64));
+    }
+}
+
+#[test]
 fn a_copy_with_a_later_expiry_brings_it_along() {
     let file = expired(CipherSuite::Cv25519, Profile::RFC4880, None);
     let (mut first, mut second) = (Vault::new(), Vault::new());
