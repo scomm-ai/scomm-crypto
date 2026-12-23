@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use scomm_openpgp_core::{OpenPgpError, OpenPgpProvider, SignOptions, SignatureValidity};
+use scomm_openpgp_core::{OpenPgpError, OpenPgpProvider, SignOptions};
 use scomm_openpgp_sequoia::{message_recipients, DecryptOutcome, SecretCert, SequoiaOpenPgp};
-use scomm_smime_cms::{mail_sign_algorithm, CmsSmime, DecryptEnvelope};
+use scomm_smime_cms::{check_new_signature, mail_sign_algorithm, CmsSmime, DecryptEnvelope};
 use scomm_smime_core as smime;
 use scomm_smime_core::{SmimeError, SmimeProvider};
 use serde_json::{json, Value};
@@ -163,33 +163,24 @@ pub fn sign(session: &Session, request: &Value, data: &[u8]) -> Result<Signed> {
     }
 }
 
+/// The engine checks the signature before it returns it.
 fn sign_openpgp(cert: &SecretCert, data: &[u8]) -> Result<Vec<u8>> {
     let options = SignOptions {
         armored: true,
         detached: true,
     };
-    let signature = cert.sign(data, &options)?.bytes;
-    let checked = SequoiaOpenPgp::new().verify(data, &signature, &cert.public()?)?;
-    if checked.validity != SignatureValidity::CryptographicallyValid {
-        return Err(VaultError::Internal("signature check failed".into()));
-    }
-    Ok(signature)
+    Ok(cert.sign(data, &options)?.bytes)
 }
 
 fn sign_smime(key: &KeyMaterial, data: &[u8], pqc: bool) -> Result<Signed> {
     key.with_private(|private| {
         let (algorithm, micalg) = mail_sign_algorithm(private, pqc)?;
-        let engine = CmsSmime::new();
         let options = smime::SignOptions {
             detached: true,
             algorithm,
         };
-        let signature = engine.sign(data, private, None, &options)?;
-        let public = engine.export_public_key(private)?;
-        let checked = engine.verify_detached(data, &signature, Some(&public), None)?;
-        if checked.validity != smime::SignatureValidity::CryptographicallyValid {
-            return Err(VaultError::Internal("signature check failed".into()));
-        }
+        let signature = CmsSmime::new().sign(data, private, None, &options)?;
+        check_new_signature(&signature)?;
         Ok(Signed {
             signature,
             details: json!({"algorithm": algorithm, "micalg": micalg}),

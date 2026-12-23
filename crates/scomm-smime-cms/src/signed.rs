@@ -64,6 +64,7 @@ extern "C" {
         pdig: *mut *mut ffi::X509_ALGOR,
         psig: *mut *mut ffi::X509_ALGOR,
     );
+    fn CMS_SignerInfo_verify(si: *mut c_void) -> c_int;
     fn CMS_get1_certs(cms: *mut ffi::CMS_ContentInfo) -> *mut ffi::stack_st_X509;
     fn CMS_add1_cert(cms: *mut ffi::CMS_ContentInfo, cert: *mut ffi::X509) -> c_int;
     fn CMS_signed_add1_attr(si: *mut c_void, attr: *mut c_void) -> c_int;
@@ -1056,6 +1057,43 @@ fn preferred_encryption_cert(cms: &CmsContentInfo, certs: &Stack<X509>) -> Optio
 
 #[cfg(test)]
 mod tests;
+
+/// Checks every signature in a SignedData the engine just made with a key it
+/// holds: a faulty calculation can reveal the private key, so such a
+/// signature must never leave the engine. It covers the signed attributes,
+/// which hold the digest of the message, so the message is not hashed again.
+/// A hybrid pair must also name one email address, as readers require.
+pub fn check_new_signature(der: &[u8]) -> Result<()> {
+    let faulty = || ossl_failed(SmimeError::Internal("signature check failed".into()));
+    let cms = CmsContentInfo::from_der(der).map_err(|_| faulty())?;
+    unsafe {
+        let infos = CMS_get0_SignerInfos(cms.as_ptr());
+        let count = if infos.is_null() { 0 } else { ffi::OPENSSL_sk_num(infos) };
+        if count < 1 || CMS_set1_signers_certs(cms.as_ptr(), ptr::null_mut(), 0) != count {
+            return Err(faulty());
+        }
+        let mut signers = Vec::new();
+        for i in 0..count {
+            let si = ffi::OPENSSL_sk_value(infos, i);
+            if CMS_SignerInfo_verify(si) != 1 {
+                return Err(faulty());
+            }
+            let mut signer = ptr::null_mut();
+            CMS_SignerInfo_get0_algs(
+                si,
+                ptr::null_mut(),
+                &mut signer,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            signers.push(X509Ref::from_ptr(signer));
+        }
+        if !signers.windows(2).all(|pair| shares_email(pair[0], pair[1])) {
+            return Err(faulty());
+        }
+    }
+    Ok(())
+}
 
 /// Checks a SignedData the engine built with a key it cannot read (an OS
 /// store or an external key) before it leaves the engine

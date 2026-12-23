@@ -76,6 +76,14 @@ fn valid_email(email: &str) -> bool {
         && email.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// SubjectPublicKeyInfo, base64, of a request's private key (PKCS#8 DER).
+pub fn csr_key_spki(pkcs8: &[u8]) -> Result<String> {
+    PKey::private_key_from_pkcs8(pkcs8)
+        .and_then(|key| key.public_key_to_der())
+        .map(|spki| b64_encode(&spki))
+        .map_err(|_| crate::reader::ossl_failed(SmimeError::InvalidKey("PKCS#8".into())))
+}
+
 pub fn create_csr(req: &CsrRequest) -> Result<CsrResult> {
     let email = req.email.trim();
     if !valid_email(email) {

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use scomm_openpgp_core::{ArmorKind, GenerateKeyOptions, KeyProfile, OpenPgpProvider};
 use scomm_openpgp_sequoia::SequoiaOpenPgp;
-use scomm_smime_cms::{create_csr, import, CmsSmime, CsrRequest};
+use scomm_smime_cms::{create_csr, csr_key_spki, import, CmsSmime, CsrRequest};
 use scomm_smime_core as smime;
 use scomm_smime_core::SmimeProvider;
 use sequoia_openpgp::crypto::mem::Encrypted;
@@ -128,6 +128,7 @@ pub fn stage(
         "smime_import" => smime_import(session, request, data, secret),
         "smime_bundle" => smime_bundle(request, data),
         "smime_csr" => smime_csr(request),
+        "smime_csr_key" => smime_csr_key(data),
         "key_package" => key_package(data, secret),
         "backup" => open_backup(data, secret),
         "discard" => {
@@ -413,6 +414,19 @@ fn smime_csr(request: &Value) -> Result<Value> {
         "csr_pem": made.csr_pem,
         "spki_b64": made.spki_b64,
         "spki_sha256": made.spki_sha256,
+    }))
+}
+
+/// The private key (PKCS#8) of a request made before the vault held them.
+fn smime_csr_key(pkcs8: &[u8]) -> Result<Value> {
+    let spki_b64 = csr_key_spki(pkcs8)?;
+    Ok(json!({
+        "staged": add(Staged::SmimeKey {
+            pkcs8: protect(pkcs8.to_vec())?,
+            cert_pem: String::new(),
+            spki_b64: spki_b64.clone(),
+        })?,
+        "spki_b64": spki_b64,
     }))
 }
 

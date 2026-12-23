@@ -21,6 +21,9 @@ use sequoia_openpgp::KeyHandle;
 use sequoia_openpgp::Profile;
 use scomm_openpgp_core::*;
 
+use checked::CheckedSigner;
+
+mod checked;
 mod decrypt;
 mod export;
 pub use export::export_secret;
@@ -390,7 +393,8 @@ pub(crate) fn sign_with_cert(
         let message = Message::new(&mut sink);
         let message = maybe_armor(message, options.armored, SequoiaArmorKind::Signature)?;
         let builder =
-            Signer::new(message, keypair).map_err(|e| OpenPgpError::Internal(e.to_string()))?;
+            Signer::new(message, CheckedSigner(keypair))
+                .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
         if options.detached {
             let mut signer = builder
                 .detached()
@@ -439,7 +443,7 @@ pub(crate) fn sign_pop_with_cert(
     let mut sink = Vec::new();
     {
         let message = Message::new(&mut sink);
-        let mut signer = Signer::with_template(message, keypair, template)
+        let mut signer = Signer::with_template(message, CheckedSigner(keypair), template)
             .map_err(|e| OpenPgpError::Internal(e.to_string()))?
             .detached()
             .build()
@@ -557,7 +561,7 @@ fn encrypt_message(
         }
         .map_err(|e| OpenPgpError::Internal(e.to_string()))?;
         let message = if let Some(keypair) = signing {
-            Signer::new(message, keypair)
+            Signer::new(message, CheckedSigner(keypair))
                 .map_err(|e| OpenPgpError::Internal(e.to_string()))?
                 .build()
                 .map_err(|e| OpenPgpError::Internal(e.to_string()))?

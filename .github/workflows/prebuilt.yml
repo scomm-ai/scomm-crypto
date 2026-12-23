@@ -143,6 +143,11 @@ jobs:
           CC_i686_unknown_linux_gnu: i686-linux-gnu-gcc
           AR_i686_unknown_linux_gnu: i686-linux-gnu-ar
         run: cargo build --locked --release --target ${{ matrix.target }} -p scomm-openpgp-ffi
+      # Without its assembler (clang-cl on Windows ARM64) OpenSSL silently falls
+      # back to C, which is several times slower.
+      - name: Check that OpenSSL has its assembly
+        shell: bash
+        run: grep -aq CRYPTOGAMS "target/${{ matrix.target }}/release/${{ matrix.lib }}"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}

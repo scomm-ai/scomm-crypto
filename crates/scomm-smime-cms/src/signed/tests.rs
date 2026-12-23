@@ -541,3 +541,20 @@ fn single_signer_reports_no_pq_signer() {
     assert_eq!(v.validity, SignatureValidity::CryptographicallyValid);
     assert!(v.pq_signer_cert_pem.is_none());
 }
+
+#[test]
+fn a_new_signature_that_does_not_hold_is_refused() {
+    let mut made: Vec<_> = all()
+        .iter()
+        .map(|(alg, entry)| sign(DATA, entry, *alg).unwrap())
+        .collect();
+    made.push(sign_hybrid(DATA, &hybrid_bundle("h@example.com", "h@example.com")).unwrap());
+    for mut sig in made {
+        check_new_signature(&sig).unwrap();
+        // The signature value is the last field of the last SignerInfo.
+        *sig.last_mut().unwrap() ^= 1;
+        assert!(check_new_signature(&sig).is_err());
+    }
+    let two = hybrid_bundle("h@example.com", "mallory@example.com");
+    assert!(check_new_signature(&sign_hybrid(DATA, &two).unwrap()).is_err());
+}

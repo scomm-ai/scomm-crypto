@@ -122,6 +122,7 @@ int32_t scomm_vault_test_key(uint64_t session, const uint8_t *request, size_t re
  *   smime_import {pending_csr?}  data: u32 count, (u32 length, file)...
  *   smime_bundle {entries: [{staged, alg, purpose, chain_pem?}]}, or data
  *   smime_csr {email, name?, key_bits, sign, encrypt}
+ *   smime_csr_key  data: the PKCS#8 key of a request made earlier
  *   discard {staged: [ids]}
  * Profile numbers are those of scomm_openpgp.h and scomm_smime.h. */
 int32_t scomm_vault_stage(uint64_t session, const uint8_t *request, size_t request_len,

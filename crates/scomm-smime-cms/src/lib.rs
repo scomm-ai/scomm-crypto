@@ -33,7 +33,7 @@ pub mod winstore;
 
 pub use attached::split_attached;
 pub use certinfo::{cert_info, CertInfo};
-pub use csr::{create_csr, CsrRequest, CsrResult, CSR_KEY_BITS};
+pub use csr::{create_csr, csr_key_spki, CsrRequest, CsrResult, CSR_KEY_BITS};
 pub use import::{import, ImportResult, ImportedCertificate, MAX_IMPORT_FILE_LEN};
 pub use classify::{
     inspect_public_envelope, EnvelopeDetails, RecipientRecord, MAX_MESSAGE_LEN, MAX_PLAINTEXT_LEN,
@@ -63,7 +63,7 @@ pub fn rsa_certificate_ders(key: &[u8]) -> Vec<Vec<u8>> {
     let _ = openssl::error::ErrorStack::get();
     out
 }
-pub use signed::{mail_sign_algorithm, signature_digest_oid, SignatureAlgorithms};
+pub use signed::{check_new_signature, mail_sign_algorithm, signature_digest_oid, SignatureAlgorithms};
 
 use scomm_smime_core::*;
 

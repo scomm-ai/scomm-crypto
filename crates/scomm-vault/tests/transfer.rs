@@ -128,6 +128,21 @@ fn a_certificate_finds_the_key_of_its_request() {
     reads_and_signs(&vault, &key, "smime");
 }
 
+/// A request made by an earlier version left its key outside the vault.
+#[test]
+fn the_key_of_an_older_request_moves_into_the_vault() {
+    let older = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+    let kind = json!({"kind": "smime_csr_key"});
+    let made = stage(None, &kind, &older.private_key_to_pkcs8().unwrap(), b"").unwrap();
+    holds_no_key(made.to_string().as_bytes());
+    let mut vault = Vault::new();
+    vault
+        .apply(json!([{"op": "store_pending_csr", "staged": made["staged"], "id": "old"}]))
+        .unwrap();
+    assert_eq!(vault.reopened().list()["pending_csr"], json!(["old"]));
+    assert_eq!(code(stage(None, &kind, b"not a key", b"")), 202);
+}
+
 fn rsa_certificate() -> (PKey<Private>, X509) {
     let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
     let mut name = openssl::x509::X509Name::builder().unwrap();
