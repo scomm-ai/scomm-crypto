@@ -63,8 +63,33 @@ fn lists_say_trusted_added_refused_or_nothing() {
 fn the_system_does_not_know_a_new_ca() {
     let ca = issue("nobody", None, true, None, (-1, 100));
     let leaf = issue("bob@example.com", Some(&ca), false, Some(Leaf::Sign), (-1, 100));
-    let verdict = verdict(&leaf.cert, &stack(&[&ca.cert]), CertPurpose::SmimeSign, 0);
-    assert!(matches!(verdict, OsVerdict::Unknown));
+    let asked = |cert, helpers: &[&X509]| verdict(cert, &stack(helpers), CertPurpose::SmimeSign, 0);
+    assert!(matches!(asked(&leaf.cert, &[&ca.cert]), OsVerdict::Unknown));
+    assert!(matches!(asked(&leaf.cert, &[]), OsVerdict::Unknown), "CA not sent");
+    assert!(matches!(asked(&ca.cert, &[]), OsVerdict::Unknown), "self-signed");
+    // What else is wrong with it is not for the system to say either.
+    let server = issue("bob@example.com", Some(&ca), false, Some(Leaf::ServerOnly), (-1, 100));
+    assert!(matches!(asked(&server.cert, &[&ca.cert]), OsVerdict::Unknown));
+}
+
+/// macOS trusts CAs of the list it ships for command-line tools, and none of
+/// them counts as added by the user.
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_knows_its_own_cas() {
+    let certs = X509::stack_from_pem(&fs::read("/etc/ssl/cert.pem").unwrap()).unwrap();
+    let trusted = certs
+        .iter()
+        .filter(|c| match verdict(c, &stack(&[]), CertPurpose::SmimeSign, 0) {
+            OsVerdict::Trusted { added_by_user, .. } => {
+                assert!(!added_by_user);
+                true
+            }
+            _ => false,
+        })
+        .count();
+    println!("{trusted} of {} CAs are trusted for e-mail", certs.len());
+    assert!(trusted > 0);
 }
 
 /// The CAs of this Windows are ones it trusts, and none of its own counts

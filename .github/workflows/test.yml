@@ -112,6 +112,7 @@ jobs:
             target
           key: cargo-keychain-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - run: cargo test --locked -p scomm-smime-cms --features test-stores --lib winstore -- --nocapture
+      - run: cargo test --locked -p scomm-smime-cms --lib ostrust -- --nocapture
       - run: cargo test --locked -p scomm-smime-ffi --features test-stores --test abi3
       # The vault's device key in the login keychain.
       - run: cargo test --locked -p scomm-vault --test os_keystore -- --nocapture

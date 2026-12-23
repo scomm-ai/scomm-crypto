@@ -9,8 +9,6 @@
 
 /* From Security/SecBase.h of macOS; iOS returns the same numbers. */
 enum {
-    kCreateChainFailed = -25318,
-    kNotTrusted = -67843,
     kExpired = -67818,
     kNotValidYet = -67819,
     kInvalidExtendedKeyUsage = -67609,
@@ -40,6 +38,38 @@ static CFMutableArrayRef certificates(const scomm_der *certs, size_t count) {
     return out;
 }
 
+/* The certificate at `index` of the chain that was built. */
+static SecCertificateRef chain_certificate(SecTrustRef trust, CFIndex index) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    /* SecTrustCopyCertificateChain needs macOS 12 and iOS 15. */
+    if (index < 0) index += SecTrustGetCertificateCount(trust);
+    return index >= 0 && index < SecTrustGetCertificateCount(trust)
+               ? SecTrustGetCertificateAtIndex(trust, index)
+               : NULL;
+#pragma clang diagnostic pop
+}
+
+/* Whether the system trusts the last certificate of the chain on its own. An
+ * error about the chain of a CA the system does not know is not its word. */
+static bool knows_ca(SecTrustRef trust) {
+    SecCertificateRef last = chain_certificate(trust, -1);
+    SecPolicyRef policy = SecPolicyCreateBasicX509();
+    CFDateRef date = CFDateCreate(NULL, SecTrustGetVerifyTime(trust));
+    SecTrustRef alone = NULL;
+    bool known = last != NULL && policy != NULL && date != NULL &&
+                 SecTrustCreateWithCertificates(last, policy, &alone) ==
+                     errSecSuccess &&
+                 SecTrustSetNetworkFetchAllowed(alone, false) ==
+                     errSecSuccess &&
+                 SecTrustSetVerifyDate(alone, date) == errSecSuccess &&
+                 SecTrustEvaluateWithError(alone, NULL);
+    if (alone != NULL) CFRelease(alone);
+    if (date != NULL) CFRelease(date);
+    if (policy != NULL) CFRelease(policy);
+    return known;
+}
+
 static int judge(SecTrustRef trust, scomm_trust_info *info) {
     CFErrorRef error = NULL;
     SecTrustResultType type = kSecTrustResultInvalid;
@@ -54,6 +84,7 @@ static int judge(SecTrustRef trust, scomm_trust_info *info) {
         return SCOMM_TRUST_TRUSTED;
     }
     if (type == kSecTrustResultDeny) return SCOMM_TRUST_REFUSED;
+    if (!knows_ca(trust)) return SCOMM_TRUST_UNKNOWN;
     switch (code) {
         case kExpired:
         case kNotValidYet:
@@ -63,25 +94,14 @@ static int judge(SecTrustRef trust, scomm_trust_info *info) {
         case kSmimeBadExtendedKeyUsage:
         case kSmimeBadKeyUsage:
             return SCOMM_TRUST_WRONG_PURPOSE;
-        case kNotTrusted:
-        case kCreateChainFailed:
-            return SCOMM_TRUST_UNKNOWN;
         default:
-            /* Fatal: a revoked or blocked CA, a signature that is wrong. */
-            return type == kSecTrustResultFatalTrustFailure
-                       ? SCOMM_TRUST_REFUSED
-                       : SCOMM_TRUST_UNKNOWN;
+            /* A revoked or blocked CA below a known one, a wrong signature. */
+            return SCOMM_TRUST_REFUSED;
     }
 }
 
 static void copy_issuer(SecTrustRef trust, scomm_trust_info *info) {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    /* SecTrustCopyCertificateChain needs macOS 12 and iOS 15. */
-    SecCertificateRef issuer = SecTrustGetCertificateCount(trust) > 1
-                                   ? SecTrustGetCertificateAtIndex(trust, 1)
-                                   : NULL;
-#pragma clang diagnostic pop
+    SecCertificateRef issuer = chain_certificate(trust, 1);
     CFDataRef der = issuer != NULL ? SecCertificateCopyData(issuer) : NULL;
     if (der == NULL) return;
     info->issuer = malloc((size_t)CFDataGetLength(der));
