@@ -71,6 +71,7 @@ jobs:
               {"os": "ubuntu-latest", "target": "i686-unknown-linux-gnu", "lib": "libscomm_crypto.so"},
               {"os": "ubuntu-latest", "target": "aarch64-unknown-linux-gnu", "lib": "libscomm_crypto.so"},
               {"os": "macos-latest", "target": "aarch64-apple-darwin", "lib": "libscomm_crypto.dylib"},
+              {"os": "macos-latest", "target": "x86_64-apple-darwin", "lib": "libscomm_crypto.dylib"},
           ]
           ios_all = [
               {"target": "aarch64-apple-ios", "sdk": "iphoneos"},
@@ -142,6 +143,8 @@ jobs:
           CARGO_TARGET_I686_UNKNOWN_LINUX_GNU_LINKER: i686-linux-gnu-gcc
           CC_i686_unknown_linux_gnu: i686-linux-gnu-gcc
           AR_i686_unknown_linux_gnu: i686-linux-gnu-ar
+          CFLAGS_x86_64_apple_darwin: -arch x86_64
+          CC_x86_64_apple_darwin: clang
         run: cargo build --locked --release --target ${{ matrix.target }} -p scomm-openpgp-ffi
       # Without its assembler (clang-cl on Windows ARM64) OpenSSL silently falls
       # back to C, which is several times slower.
