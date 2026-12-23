@@ -103,5 +103,4 @@ python3 scripts/abi_check.py exports <lib> --out /tmp/abi/exports.txt
 python3 scripts/abi_check.py diff abi /tmp/abi
 python3 tests/contract/header_types.py
 python3 tests/contract/contract_check.py <old lib> <new lib>
-python3 tests/contract/bench.py <lib>
 ```

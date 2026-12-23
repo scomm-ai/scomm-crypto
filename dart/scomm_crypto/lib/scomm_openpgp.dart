@@ -7,14 +7,11 @@ export 'src/prims_native.dart'
         nativeAes256GcmEncrypt,
         nativeArgon2id,
         nativeEd25519Public,
-        nativeEd25519Sign,
         nativeEd25519Verify,
         nativeHmacSha256,
         nativeRandom,
         nativeSha256,
-        nativeSha512,
-        nativeX25519Dh,
-        nativeX25519Public;
+        nativeSha512;
 export 'src/prims_more.dart';
 export 'src/scomm_openpgp.dart';
 export 'src/types.dart';

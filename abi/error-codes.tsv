@@ -12,6 +12,7 @@ OpenPgpError	WrongPrivateKey	10
 OpenPgpError	MalformedMessage	11
 OpenPgpError	UnsupportedPacket	12
 OpenPgpError	LibrePgpKyber	13
+OpenPgpError	IntegrityFailed	14
 OpenPgpError	Internal	99
 SmimeError	InvalidArgument	1
 SmimeError	InvalidKey	2
@@ -30,4 +31,5 @@ SmimeError	AuthorizationRequired	14
 SmimeError	UserCancelled	15
 SmimeError	KeyUnavailable	16
 SmimeError	AccessDenied	17
+SmimeError	IntegrityFailed	18
 SmimeError	Internal	99

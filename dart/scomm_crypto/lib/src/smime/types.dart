@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 class ScommSmimeException implements Exception {
   ScommSmimeException(this.code, this.message, {this.evidence});
 
@@ -87,18 +85,6 @@ class SmimeKeyInspect {
   }
 }
 
-class GeneratedSmimeKey {
-  const GeneratedSmimeKey({
-    required this.public,
-    required this.secret,
-    required this.info,
-  });
-
-  final List<int> public;
-  final List<int> secret;
-  final SmimeKeyInspect info;
-}
-
 /// Matches C ABI `profile` on `scomm_smime_generate`.
 enum SmimeKeyProfile {
   classical(0),
@@ -155,7 +141,18 @@ class SmimeMessageInspect {
 }
 
 /// Signature math, apart from trust (ABI 3, `scomm_smime_verify_detached`).
-enum SmimeValidity { valid, invalid, unknownSigner, malformed, unsupported }
+enum SmimeValidity {
+  valid,
+  invalid,
+  unknownSigner,
+  malformed,
+
+  /// The engine does not know the algorithm, so it checked nothing.
+  unsupported,
+
+  /// The engine knows the algorithm and does not accept it (MD5).
+  refused,
+}
 
 /// Path B result for the signer certificate.
 enum SmimeChain {
@@ -169,6 +166,9 @@ enum SmimeChain {
   expired,
   notYetValid,
   wrongPurpose,
+
+  /// The operating system knows the CA and refuses it.
+  refusedBySystem,
 }
 
 SmimeValidity _validity(Object? v) => switch (v) {
@@ -176,6 +176,7 @@ SmimeValidity _validity(Object? v) => switch (v) {
   'invalid' => SmimeValidity.invalid,
   'unknown-signer' => SmimeValidity.unknownSigner,
   'unsupported' => SmimeValidity.unsupported,
+  'refused' => SmimeValidity.refused,
   _ => SmimeValidity.malformed,
 };
 
@@ -186,8 +187,41 @@ SmimeChain _chain(Object? v) => switch (v) {
   'expired' => SmimeChain.expired,
   'not-yet-valid' => SmimeChain.notYetValid,
   'wrong-purpose' => SmimeChain.wrongPurpose,
+  'refused-by-system' => SmimeChain.refusedBySystem,
   _ => SmimeChain.noChain,
 };
+
+/// Who vouches for a trusted chain.
+enum SmimeTrustSource {
+  /// The operating system's own list.
+  system,
+
+  /// A CA added to the operating system's list on this device.
+  systemAdded,
+
+  /// Scomm's built-in list, for a CA the system does not know.
+  builtIn,
+
+  /// An organization anchor ([ScommSmime.setOrgAnchors]).
+  organization,
+}
+
+SmimeTrustSource? _trustSource(Object? v) => switch (v) {
+  'system' => SmimeTrustSource.system,
+  'system-added' => SmimeTrustSource.systemAdded,
+  'built-in' => SmimeTrustSource.builtIn,
+  'organization' => SmimeTrustSource.organization,
+  _ => null,
+};
+
+DateTime? _unixTime(Object? v) => v is num
+    ? DateTime.fromMillisecondsSinceEpoch(v.toInt() * 1000, isUtc: true)
+    : null;
+
+List<String> _strings(Object? v) => [
+  for (final s in v as List? ?? const [])
+    if (s is String) s,
+];
 
 enum SmimeRevocationStatus { notChecked, good, revoked }
 
@@ -201,6 +235,9 @@ enum SmimeRevocationSource {
 
   /// Fetched online with the user's opt-in.
   fetched,
+
+  /// Known to the operating system.
+  system,
 }
 
 /// A certificate's revocation status from CRLs and OCSP responses, checked
@@ -238,9 +275,6 @@ class SmimeRevocation {
   /// or certificate check; engines before ABI 13 give not checked.
   factory SmimeRevocation.fromJson(Object? status, Object? details) {
     final d = details is Map ? details : const {};
-    DateTime? time(Object? v) => v is num
-        ? DateTime.fromMillisecondsSinceEpoch(v.toInt() * 1000, isUtc: true)
-        : null;
     final s = switch (status) {
       'good' => SmimeRevocationStatus.good,
       'revoked' => SmimeRevocationStatus.revoked,
@@ -250,20 +284,80 @@ class SmimeRevocation {
     return SmimeRevocation(
       status: s,
       reason: d['reason'] as String?,
-      revokedAt: time(d['revoked_at']),
+      revokedAt: _unixTime(d['revoked_at']),
       source: switch (d['source']) {
         'message' => SmimeRevocationSource.message,
         'imported' => SmimeRevocationSource.imported,
         'fetched' => SmimeRevocationSource.fetched,
+        'system' => SmimeRevocationSource.system,
         _ => null,
       },
       kind: d['kind'] as String?,
-      updatedAt: time(d['updated_at']),
+      updatedAt: _unixTime(d['updated_at']),
     );
   }
 }
 
-/// Per-signature verdict. `verified` is the app's decision from this plus
+/// One signer of a message (DOC-05 TSP-02.08): each is judged alone.
+class SmimeSignerDetail {
+  const SmimeSignerDetail({
+    required this.validity,
+    this.hybrid = false,
+    this.name,
+    this.emails = const [],
+    this.fingerprint,
+    this.certPem,
+    this.chain,
+    this.emailMatch,
+    this.weakAlgorithm = false,
+    this.digestOid,
+    this.signatureOid,
+    this.signingTime,
+  });
+
+  final SmimeValidity validity;
+
+  /// A classical and a post-quantum signature of the same identity, which
+  /// count as one signer.
+  final bool hybrid;
+  final String? name;
+
+  /// The addresses in the signer's certificate, lower case.
+  final List<String> emails;
+
+  /// As [SmimeSignatureVerdict.signerFingerprint].
+  final String? fingerprint;
+  final String? certPem;
+
+  /// Null when the message carries no certificate for this signer.
+  final SmimeChain? chain;
+  final bool? emailMatch;
+  final bool weakAlgorithm;
+  final String? digestOid;
+  final String? signatureOid;
+  final DateTime? signingTime;
+
+  bool get isValid => validity == SmimeValidity.valid;
+
+  factory SmimeSignerDetail.fromJson(Map<String, dynamic> json) =>
+      SmimeSignerDetail(
+        validity: _validity(json['validity']),
+        hybrid: json['hybrid'] as bool? ?? false,
+        name: json['name'] as String?,
+        emails: _strings(json['emails']),
+        fingerprint: json['fingerprint'] as String?,
+        certPem: json['cert_pem'] as String?,
+        chain: json['chain'] == null ? null : _chain(json['chain']),
+        emailMatch: json['email_match'] as bool?,
+        weakAlgorithm: json['weak_algorithm'] as bool? ?? false,
+        digestOid: json['digest_oid'] as String?,
+        signatureOid: json['signature_oid'] as String?,
+        signingTime: _unixTime(json['signing_time']),
+      );
+}
+
+/// The verdict on a message. The signer that names the sender speaks for
+/// it; [signers] lists each one. `verified` is the app's decision from this plus
 /// its own pins; validity alone never means trusted.
 class SmimeSignatureVerdict {
   const SmimeSignatureVerdict({
@@ -285,6 +379,8 @@ class SmimeSignatureVerdict {
     this.chainDetail,
     this.signingTime,
     this.smimeCapabilities = const [],
+    this.trustSource,
+    this.signers = const [],
   });
 
   final SmimeValidity validity;
@@ -302,6 +398,12 @@ class SmimeSignatureVerdict {
   /// carries it. Null otherwise.
   final String? encryptionCertPem;
   final SmimeChain chain;
+
+  /// Who vouches for a trusted [chain].
+  final SmimeTrustSource? trustSource;
+
+  /// Every signer of the message, in its order.
+  final List<SmimeSignerDetail> signers;
 
   /// The organization anchor behind [SmimeChain.trustedOrgAnchor].
   final String? orgAnchorId;
@@ -373,20 +475,14 @@ class SmimeSignatureVerdict {
       issuerCertPem: json['issuer_cert_pem'] as String?,
       pqSignerCertPem: json['pq_signer_cert_pem'] as String?,
       chainDetail: json['chain_detail'] as String?,
-      signingTime: switch (json['signing_time']) {
-        final num t => DateTime.fromMillisecondsSinceEpoch(
-          t.toInt() * 1000,
-          isUtc: true,
-        ),
-        _ => null,
-      },
-      smimeCapabilities: [
-        for (final s in json['smime_capabilities'] as List? ?? const [])
-          if (s is String) s,
-      ],
-      caCertsPem: [
-        for (final s in json['ca_certs_pem'] as List? ?? const [])
-          if (s is String) s,
+      signingTime: _unixTime(json['signing_time']),
+      smimeCapabilities: _strings(json['smime_capabilities']),
+      caCertsPem: _strings(json['ca_certs_pem']),
+      trustSource: _trustSource(json['trust_source']),
+      signers: [
+        for (final raw in json['signers'] as List? ?? const [])
+          if (raw is Map)
+            SmimeSignerDetail.fromJson(Map<String, dynamic>.from(raw)),
       ],
     );
   }
@@ -408,6 +504,7 @@ class SmimeCertCheck {
     this.orgAnchorId,
     this.revocation = SmimeRevocation.notChecked,
     this.issuerCertPem,
+    this.trustSource,
   });
 
   final SmimeChain chain;
@@ -422,6 +519,9 @@ class SmimeCertCheck {
   /// As in [SmimeSignatureVerdict.issuerCertPem].
   final String? issuerCertPem;
 
+  /// Who vouches for a trusted [chain].
+  final SmimeTrustSource? trustSource;
+
   factory SmimeCertCheck.fromJson(Map<String, dynamic> json) {
     return SmimeCertCheck(
       chain: _chain(json['chain']),
@@ -432,6 +532,7 @@ class SmimeCertCheck {
         json['revocation_details'],
       ),
       issuerCertPem: json['issuer_cert_pem'] as String?,
+      trustSource: _trustSource(json['trust_source']),
     );
   }
 }
@@ -456,6 +557,7 @@ class SmimeCertificateInfo {
     required this.extendedKeyUsages,
     this.subjectKeyIdentifier,
     this.emailAddress,
+    this.emailAddresses = const [],
     this.commonName,
     this.policyOids = const [],
     this.ocspUrls = const [],
@@ -481,6 +583,9 @@ class SmimeCertificateInfo {
   final List<String> extendedKeyUsages;
   final String? subjectKeyIdentifier;
   final String? emailAddress;
+
+  /// Every address the certificate names, lower case.
+  final List<String> emailAddresses;
   final String? commonName;
 
   /// certificatePolicies OIDs, dotted (ABI 12). The CA/Browser Forum S/MIME
@@ -502,10 +607,6 @@ class SmimeCertificateInfo {
       ((v as num?) ?? 0).toInt() * 1000,
       isUtc: true,
     );
-    List<String> strings(Object? v) => [
-      for (final s in v as List? ?? const [])
-        if (s is String) s,
-    ];
     return SmimeCertificateInfo(
       version: (json['version'] as num?)?.toInt() ?? 0,
       serialHex: json['serial_hex'] as String? ?? '',
@@ -519,73 +620,18 @@ class SmimeCertificateInfo {
       sha256Hex: json['sha256_hex'] as String? ?? '',
       spkiSha256Hex: json['spki_sha256_hex'] as String? ?? '',
       isSelfSigned: json['is_self_signed'] as bool? ?? false,
-      keyUsages: strings(json['key_usages']),
-      extendedKeyUsages: strings(json['extended_key_usages']),
+      keyUsages: _strings(json['key_usages']),
+      extendedKeyUsages: _strings(json['extended_key_usages']),
       subjectKeyIdentifier: json['subject_key_identifier'] as String?,
       emailAddress: json['email_address'] as String?,
+      emailAddresses: _strings(json['email_addresses']),
       commonName: json['common_name'] as String?,
-      policyOids: strings(json['policy_oids']),
-      ocspUrls: strings(json['ocsp_urls']),
-      crlUrls: strings(json['crl_urls']),
-      caIssuerUrls: strings(json['ca_issuer_urls']),
+      policyOids: _strings(json['policy_oids']),
+      ocspUrls: _strings(json['ocsp_urls']),
+      crlUrls: _strings(json['crl_urls']),
+      caIssuerUrls: _strings(json['ca_issuer_urls']),
     );
   }
-}
-
-/// Plaintext plus how it was protected (D6): anything other than `f1` is
-/// not integrity protected.
-class SmimeDecryptResult {
-  const SmimeDecryptResult({
-    required this.plaintext,
-    required this.format,
-    required this.algorithm,
-    this.caCertsPem = const [],
-  });
-
-  final Uint8List plaintext;
-  final String format;
-  final String algorithm;
-
-  /// The CA certificates (PEM) an EnvelopedData carries in its
-  /// originatorInfo, for [ScommSmime.addIntermediates] (ABI 17). Never
-  /// trusted by themselves.
-  final List<String> caCertsPem;
-
-  bool get integrityProtected => format == 'f1';
-}
-
-class CompositePopSignatures {
-  const CompositePopSignatures({required this.mldsa, required this.ed25519});
-
-  final Uint8List mldsa;
-  final Uint8List ed25519;
-}
-
-/// [ScommSmime.createCsr] result.
-class SmimeCsr {
-  const SmimeCsr({
-    required this.csrPem,
-    required this.pkcs8B64,
-    required this.spkiB64,
-    required this.spkiSha256,
-  });
-
-  /// `-----BEGIN CERTIFICATE REQUEST-----`; holds no private key.
-  final String csrPem;
-
-  /// The new private key, unencrypted PKCS#8 DER in Base64.
-  final String pkcs8B64;
-  final String spkiB64;
-
-  /// SHA-256 of the public key (SubjectPublicKeyInfo), upper-case hex.
-  final String spkiSha256;
-
-  factory SmimeCsr.fromJson(Map<String, dynamic> json) => SmimeCsr(
-    csrPem: json['csr_pem'] as String,
-    pkcs8B64: json['pkcs8_b64'] as String,
-    spkiB64: json['spki_b64'] as String,
-    spkiSha256: json['spki_sha256'] as String,
-  );
 }
 
 /// One certificate from [ScommSmime.importFiles].
@@ -595,7 +641,7 @@ class SmimeImportedCertificate {
     required this.spkiB64,
     required this.isCa,
     required this.keyAlgorithm,
-    this.pkcs8B64,
+    this.hasPrivateKey = false,
   });
 
   final String certPem;
@@ -607,10 +653,8 @@ class SmimeImportedCertificate {
   /// `rsa`, `ec`, `ed25519`, `ed448`, `dsa` or `other`.
   final String keyAlgorithm;
 
-  /// The matching private key, unencrypted PKCS#8 DER in Base64.
-  final String? pkcs8B64;
-
-  bool get hasPrivateKey => pkcs8B64 != null;
+  /// The files hold its private key, which stays in the engine.
+  final bool hasPrivateKey;
 
   factory SmimeImportedCertificate.fromJson(Map<String, dynamic> json) {
     return SmimeImportedCertificate(
@@ -618,7 +662,7 @@ class SmimeImportedCertificate {
       spkiB64: json['spki_b64'] as String? ?? '',
       isCa: json['is_ca'] as bool? ?? false,
       keyAlgorithm: json['key_algorithm'] as String? ?? 'other',
-      pkcs8B64: json['pkcs8_b64'] as String?,
+      hasPrivateKey: json['has_private_key'] as bool? ?? false,
     );
   }
 }

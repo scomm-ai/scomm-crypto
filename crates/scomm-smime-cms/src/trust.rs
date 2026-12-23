@@ -524,7 +524,8 @@ fn root_status(
 ) -> (ChainStatus, Option<X509>, Option<&'static str>) {
     let guard = ROOTS.read().unwrap_or_else(|e| e.into_inner());
     let Some(roots) = guard.as_ref() else {
-        return (ChainStatus::UntrustedRoot, None, None);
+        let own = cert.issued(cert) == X509VerifyResult::OK;
+        return (ChainStatus::UntrustedRoot, None, own.then_some("self_signed"));
     };
     let store = match purpose {
         CertPurpose::SmimeSign => &roots.sign,

@@ -266,24 +266,6 @@ external int _random(int n, Pointer<Pointer<Uint8>> out, Pointer<Size> outLen);
     Int32 Function(
       Pointer<Uint8>,
       Size,
-      Pointer<Uint8>,
-      Size,
-      Pointer<Pointer<Uint8>>,
-      Pointer<Size>,
-    )>(symbol: 'scomm_prims_ed25519_sign', isLeaf: true)
-external int _ed25519Sign(
-  Pointer<Uint8> seed,
-  int seedLen,
-  Pointer<Uint8> message,
-  int messageLen,
-  Pointer<Pointer<Uint8>> out,
-  Pointer<Size> outLen,
-);
-
-@Native<
-    Int32 Function(
-      Pointer<Uint8>,
-      Size,
       Pointer<Pointer<Uint8>>,
       Pointer<Size>,
     )>(symbol: 'scomm_prims_ed25519_public', isLeaf: true)
@@ -310,38 +292,6 @@ external int _ed25519Verify(
   int messageLen,
   Pointer<Uint8> signature,
   int signatureLen,
-);
-
-@Native<
-    Int32 Function(
-      Pointer<Uint8>,
-      Size,
-      Pointer<Pointer<Uint8>>,
-      Pointer<Size>,
-    )>(symbol: 'scomm_prims_x25519_public', isLeaf: true)
-external int _x25519Public(
-  Pointer<Uint8> seed,
-  int seedLen,
-  Pointer<Pointer<Uint8>> out,
-  Pointer<Size> outLen,
-);
-
-@Native<
-    Int32 Function(
-      Pointer<Uint8>,
-      Size,
-      Pointer<Uint8>,
-      Size,
-      Pointer<Pointer<Uint8>>,
-      Pointer<Size>,
-    )>(symbol: 'scomm_prims_x25519_dh', isLeaf: true)
-external int _x25519Dh(
-  Pointer<Uint8> seed,
-  int seedLen,
-  Pointer<Uint8> peer,
-  int peerLen,
-  Pointer<Pointer<Uint8>> out,
-  Pointer<Size> outLen,
 );
 
 Uint8List nativeRandom(int n) {
@@ -440,19 +390,6 @@ Uint8List nativeEd25519Public(List<int> seed) {
   });
 }
 
-Uint8List nativeEd25519Sign(List<int> seed, List<int> message) {
-  ScommOpenPgp.instance;
-  return using((arena) {
-    final s = _bytes(arena, seed);
-    final m = _bytes(arena, message);
-    final out = arena<Pointer<Uint8>>();
-    final outLen = arena<Size>();
-    final rc = _ed25519Sign(s.$1, s.$2, m.$1, m.$2, out, outLen);
-    if (rc != 0) throw StateError('scomm_prims_ed25519_sign');
-    return _take(out.value, outLen.value);
-  });
-}
-
 bool nativeEd25519Verify(
   List<int> publicKey,
   List<int> message,
@@ -466,31 +403,6 @@ bool nativeEd25519Verify(
     final rc = _ed25519Verify(p.$1, p.$2, m.$1, m.$2, s.$1, s.$2);
     if (rc < 0) throw StateError('scomm_prims_ed25519_verify');
     return rc == 1;
-  });
-}
-
-Uint8List nativeX25519Public(List<int> seed) {
-  ScommOpenPgp.instance;
-  return using((arena) {
-    final s = _bytes(arena, seed);
-    final out = arena<Pointer<Uint8>>();
-    final outLen = arena<Size>();
-    final rc = _x25519Public(s.$1, s.$2, out, outLen);
-    if (rc != 0) throw StateError('scomm_prims_x25519_public');
-    return _take(out.value, outLen.value);
-  });
-}
-
-Uint8List nativeX25519Dh(List<int> seed, List<int> peer) {
-  ScommOpenPgp.instance;
-  return using((arena) {
-    final s = _bytes(arena, seed);
-    final p = _bytes(arena, peer);
-    final out = arena<Pointer<Uint8>>();
-    final outLen = arena<Size>();
-    final rc = _x25519Dh(s.$1, s.$2, p.$1, p.$2, out, outLen);
-    if (rc != 0) throw StateError('scomm_prims_x25519_dh');
-    return _take(out.value, outLen.value);
   });
 }
 

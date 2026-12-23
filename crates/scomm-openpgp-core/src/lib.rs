@@ -18,4 +18,12 @@ pub use types::*;
 /// 9: additive `scomm_openpgp_decrypt_split_v1` (signatures of an encrypted
 ///    message as one detached signature) and `scomm_openpgp_export_secret_v1`
 ///    (armored TSK export) — audit 2026-12-08 O2, A12.
-pub const ABI_VERSION: u32 = 10;
+/// 10: additive `scomm_openpgp_generate_with_capabilities`.
+/// 11: private keys never cross the C interface; the vault calls
+///     (`scomm_vault_*`) do that work. Gone: `generate*`, `sign`, `sign_pop`,
+///     `decrypt*`, `export_curve_secret`, `export_secret_v1`,
+///     `test_passphrase`, the `pop_*` calls and the `scomm_prims_*` calls
+///     that took or returned private keys. The detached verdict lists every
+///     signature (`signatures`) and says `refused` for one whose algorithm
+///     is not accepted; error 14 (integrity check failed).
+pub const ABI_VERSION: u32 = 11;

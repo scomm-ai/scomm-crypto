@@ -40,13 +40,24 @@ signing and/or encryption capability asked for (secMail10 openspec
 its own version, 1: signing and decrypting by key id, with keys that no call
 returns (secMail0 openspec `refactor-vault-to-native-key-operations`).
 
+OpenPGP ABI 11 and S/MIME ABI 25 remove every other call that took or returned
+a private key: `generate*`, `sign*`, `decrypt*`, `test_passphrase`, the
+`pop_*` calls, `export_secret_v1`, `export_curve_secret`, `create_csr`,
+`remove_entries`, `add_mldsa_certificates`, `reissue_self_signed_v1` and the
+`scomm_prims_*` key calls. Only the vault calls work with private keys.
+`scomm_smime_import` says `has_private_key` instead of giving the key. New in
+the results: `signatures` (OpenPGP) and `signers` (S/MIME), the validity
+`refused`, `trust_source`, the chain `refused-by-system`, `email_addresses`,
+and error codes 14 (OpenPGP) and 18 (S/MIME) for a failed integrity check (114
+and 218 from the vault calls).
+
 | File | Source | Content |
 |---|---|---|
-| `exports.txt` | `dumpbin /exports`, `nm -D` | The 149 `scomm_*` symbols of the built library |
+| `exports.txt` | `dumpbin /exports`, `nm -D` | The 104 `scomm_*` symbols of the built library |
 | `signatures.txt` | `crates/*-ffi/src` | Every `extern "C"` export, normalised |
-| `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (119) |
-| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (145) |
-| `crosscheck.txt` | all three | Exports not in a header (30) or not bound in Dart (4) |
+| `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (84) |
+| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (102) |
+| `crosscheck.txt` | all three | Exports not in a header (20) or not bound in Dart (2) |
 | `error-codes.tsv` | `crates/*-core/src/error.rs` | Every error code per family. Codes 12 and 13 mean different things in the two families. The vault's own codes are in `scomm_vault.h`. |
 | `headers/`, `headers.sha256` | `include/*.h` | The headers, byte for byte (LF) |
 
@@ -59,7 +70,7 @@ python3 scripts/abi_check.py diff abi /tmp/abi
 ```
 
 `tests/contract/contract_check.py OLD_LIB NEW_LIB` compares behaviour: return
-codes, last-error text, deterministic outputs, JSON, and encryption and
-signatures across the two libraries for every key profile.
+codes, last-error text and deterministic outputs. Keys, signatures and
+decryption are covered by `crates/scomm-vault/tests` and the interop tests.
 
 A change to any file here is an ABI change and needs its own reviewed commit.

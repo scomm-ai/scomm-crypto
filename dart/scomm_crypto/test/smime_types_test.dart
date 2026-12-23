@@ -1,8 +1,6 @@
 // ABI 3 result types (task 3.6), parsed from the JSON the native side
 // writes (`crates/scomm-smime-ffi/src/lib.rs`).
 
-import 'dart:typed_data';
-
 import 'package:test/test.dart';
 import 'package:scomm_crypto/scomm_smime.dart';
 
@@ -24,6 +22,33 @@ void main() {
     expect(v.isLegacy, isFalse);
     expect(v.signerFingerprint, 'ab' * 32);
     expect(v.revocation.status, SmimeRevocationStatus.notChecked);
+  });
+
+  test('every signer and who vouches for the chain are read', () {
+    final v = SmimeSignatureVerdict.fromJson({
+      'validity': 'valid',
+      'chain': 'trusted-root',
+      'trust_source': 'system-added',
+      'signers': [
+        {
+          'validity': 'valid',
+          'name': 'Bob',
+          'emails': ['bob@example.com'],
+          'chain': 'trusted-root',
+          'signing_time': 1700000000,
+        },
+        {'validity': 'refused', 'emails': <String>[], 'chain': null},
+      ],
+    });
+    expect(v.trustSource, SmimeTrustSource.systemAdded);
+    expect(v.signers.first.emails, ['bob@example.com']);
+    expect(v.signers.first.signingTime, DateTime.utc(2023, 11, 14, 22, 13, 20));
+    expect(v.signers.last.validity, SmimeValidity.refused);
+    expect(v.signers.last.chain, isNull);
+    expect(
+      SmimeCertCheck.fromJson({'chain': 'x', 'trust_source': null}).trustSource,
+      isNull,
+    );
   });
 
   test('revocation details are read (ABI 13)', () {
@@ -62,6 +87,7 @@ void main() {
       'unknown-signer': SmimeValidity.unknownSigner,
       'malformed': SmimeValidity.malformed,
       'unsupported': SmimeValidity.unsupported,
+      'refused': SmimeValidity.refused,
     };
     const chain = {
       'trusted-root': SmimeChain.trustedRoot,
@@ -70,6 +96,7 @@ void main() {
       'expired': SmimeChain.expired,
       'not-yet-valid': SmimeChain.notYetValid,
       'wrong-purpose': SmimeChain.wrongPurpose,
+      'refused-by-system': SmimeChain.refusedBySystem,
     };
     for (final e in validity.entries) {
       expect(
@@ -176,14 +203,6 @@ void main() {
     expect(cert.caIssuerUrls, ['http://ca.example/issuer.crt']);
   });
 
-  test('decrypt result names integrity protection by format', () {
-    SmimeDecryptResult r(String f) =>
-        SmimeDecryptResult(plaintext: Uint8List(0), format: f, algorithm: 'x');
-    expect(r('f1').integrityProtected, isTrue);
-    expect(r('f0-std').integrityProtected, isFalse);
-    expect(r('f0-scomm').integrityProtected, isFalse);
-  });
-
   test('certificate purposes match the C ABI', () {
     expect(SmimeCertPurpose.signing.wire, 0);
     expect(SmimeCertPurpose.encryption.wire, 1);
@@ -204,7 +223,7 @@ void main() {
           'spki_b64': 'AA==',
           'is_ca': false,
           'key_algorithm': 'rsa',
-          'pkcs8_b64': 'BB==',
+          'has_private_key': true,
         },
         {
           'cert_pem': 'root',

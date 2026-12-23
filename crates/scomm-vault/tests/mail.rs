@@ -192,7 +192,9 @@ fn smime_evidence_is_there_also_when_no_key_fits() {
     let Plaintext::Smime(result) = opened.plaintext else {
         panic!("S/MIME");
     };
-    assert_eq!(result.format, "f1");
+    // An X25519 certificate gets a standard message, CBC unless the app
+    // knows that the recipient reads GCM.
+    assert_eq!(result.format, "f0-std");
 }
 
 #[test]

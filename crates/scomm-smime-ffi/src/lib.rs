@@ -6,8 +6,8 @@ use std::ptr;
 use std::slice;
 
 use scomm_smime_cms::{
-    add_intermediates, add_mldsa_certificates, add_revocation, cert_info, check_certificate,
-    create_csr, import, ocsp_request, reissue_self_signed, remove_entries, rsa_certificate_ders,
+    add_intermediates, add_revocation, cert_info, check_certificate,
+    import, ocsp_request, rsa_certificate_ders,
     set_org_anchors, set_trust_roots, signature_digest_oid, with_verify_time, with_write_options,
     CmsSmime, DecryptEnvelope, SignatureAlgorithms, WriteOptions, MAX_PLAINTEXT_LEN,
 };
@@ -94,23 +94,6 @@ fn run(f: impl FnOnce() -> Result<i32>) -> i32 {
             SmimeError::Internal("panic".into()).code()
         }
     }
-}
-
-fn sign_algorithm(name: &[u8]) -> Result<&'static str> {
-    [
-        ALG_ED25519,
-        ALG_MLDSA65,
-        ALG_MLDSA87,
-        ALG_HYBRID_MLDSA65,
-        ALG_RSA_PSS,
-        ALG_RSA_PKCS1,
-        ALG_ECDSA_P256,
-        ALG_ECDSA_P384,
-        ALG_ECDSA_P521,
-    ]
-    .into_iter()
-    .find(|alg| alg.as_bytes() == name)
-    .ok_or_else(|| SmimeError::UnsupportedAlgorithm(String::from_utf8_lossy(name).into_owned()))
 }
 
 /// Most recipients one encrypt call accepts.
@@ -303,141 +286,10 @@ pub unsafe extern "C" fn scomm_smime_inspect(
     })
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn scomm_smime_generate(
-    userid: *const u8,
-    userid_len: usize,
-    passphrase: *const u8,
-    passphrase_len: usize,
-    profile: i32,
-    public_out: *mut *mut u8,
-    public_len: *mut usize,
-    secret_out: *mut *mut u8,
-    secret_len: *mut usize,
-    json_out: *mut *mut u8,
-    json_len: *mut usize,
-) -> i32 {
-    scomm_smime_generate_with_validity(
-        userid,
-        userid_len,
-        passphrase,
-        passphrase_len,
-        profile,
-        0,
-        public_out,
-        public_len,
-        secret_out,
-        secret_len,
-        json_out,
-        json_len,
-    )
-}
-
-/// ABI 5. As `scomm_smime_generate`, valid for `validity_years` from now
-/// (1 to 10). 0 keeps the engine's previous default lifetime.
-#[no_mangle]
-pub unsafe extern "C" fn scomm_smime_generate_with_validity(
-    userid: *const u8,
-    userid_len: usize,
-    passphrase: *const u8,
-    passphrase_len: usize,
-    profile: i32,
-    validity_years: u32,
-    public_out: *mut *mut u8,
-    public_len: *mut usize,
-    secret_out: *mut *mut u8,
-    secret_len: *mut usize,
-    json_out: *mut *mut u8,
-    json_len: *mut usize,
-) -> i32 {
-    scomm_smime_generate_with_capabilities(
-        userid,
-        userid_len,
-        passphrase,
-        passphrase_len,
-        profile,
-        validity_years,
-        GENERATE_SIGN | GENERATE_ENCRYPT,
-        public_out,
-        public_len,
-        secret_out,
-        secret_len,
-        json_out,
-        json_len,
-    )
-}
-
 /// `capabilities` bit for the signing entry.
 pub const GENERATE_SIGN: u32 = 1;
 /// `capabilities` bit for the encryption entry.
 pub const GENERATE_ENCRYPT: u32 = 2;
-
-/// ABI 24. As `scomm_smime_generate_with_validity`, keeping only the
-/// entries `capabilities` names for the classical profiles. 0 or unknown
-/// bits are refused.
-#[no_mangle]
-pub unsafe extern "C" fn scomm_smime_generate_with_capabilities(
-    userid: *const u8,
-    userid_len: usize,
-    passphrase: *const u8,
-    passphrase_len: usize,
-    profile: i32,
-    validity_years: u32,
-    capabilities: u32,
-    public_out: *mut *mut u8,
-    public_len: *mut usize,
-    secret_out: *mut *mut u8,
-    secret_len: *mut usize,
-    json_out: *mut *mut u8,
-    json_len: *mut usize,
-) -> i32 {
-    if capabilities == 0 || capabilities & !(GENERATE_SIGN | GENERATE_ENCRYPT) != 0 {
-        set_error("unknown key capabilities".into());
-        return SmimeError::InvalidArgument("capabilities".into()).code();
-    }
-    let userid = String::from_utf8_lossy(read_slice(userid, userid_len)).into_owned();
-    let pass = if passphrase.is_null() || passphrase_len == 0 {
-        None
-    } else {
-        Some(String::from_utf8_lossy(read_slice(passphrase, passphrase_len)).into_owned())
-    };
-    let profile = match profile {
-        0 => KeyProfile::Classical,
-        1 => KeyProfile::PqcCms,
-        2 => KeyProfile::PqcEncryption,
-        3 => KeyProfile::PqcSigning,
-        4 => KeyProfile::ClassicalP256,
-        5 => KeyProfile::ClassicalP384,
-        6 => KeyProfile::ClassicalP521,
-        7 => KeyProfile::PqcEncryptionHigh,
-        8 => KeyProfile::PqcSigningHigh,
-        _ => {
-            set_error("unknown key profile".into());
-            return SmimeError::InvalidArgument("profile".into()).code();
-        }
-    };
-    run(|| {
-        clear_error();
-        let generated = engine().generate_key(&GenerateKeyOptions {
-            userid,
-            passphrase: pass,
-            profile,
-            validity_years: (validity_years != 0).then_some(validity_years),
-            sign: capabilities & GENERATE_SIGN != 0,
-            encrypt: capabilities & GENERATE_ENCRYPT != 0,
-        })?;
-        unsafe {
-            write_buf(generated.public, public_out, public_len);
-            write_buf(generated.secret, secret_out, secret_len);
-            write_buf(
-                key_info_json(&generated.info).as_bytes(),
-                json_out,
-                json_len,
-            );
-        }
-        Ok(0)
-    })
-}
 
 #[no_mangle]
 pub extern "C" fn scomm_smime_pqc_ready() -> i32 {
@@ -489,68 +341,6 @@ pub unsafe extern "C" fn scomm_smime_encrypt(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn scomm_smime_decrypt(
-    ciphertext: *const u8,
-    ciphertext_len: usize,
-    private_key: *const u8,
-    private_key_len: usize,
-    passphrase: *const u8,
-    passphrase_len: usize,
-    out: *mut *mut u8,
-    out_len: *mut usize,
-) -> i32 {
-    let ciphertext = read_slice(ciphertext, ciphertext_len);
-    let private_key = read_slice(private_key, private_key_len);
-    let pass = if passphrase.is_null() || passphrase_len == 0 {
-        None
-    } else {
-        Some(String::from_utf8_lossy(read_slice(passphrase, passphrase_len)).into_owned())
-    };
-    // D5: a failure leaves the caller with no buffer at all.
-    *out = ptr::null_mut();
-    *out_len = 0;
-    run(|| {
-        clear_error();
-        let pt = engine().decrypt(&ciphertext, &private_key, pass.as_deref())?;
-        unsafe { write_buf(pt.plaintext, out, out_len) };
-        Ok(0)
-    })
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn scomm_smime_sign(
-    data: *const u8,
-    data_len: usize,
-    private_key: *const u8,
-    private_key_len: usize,
-    passphrase: *const u8,
-    passphrase_len: usize,
-    algorithm: *const u8,
-    algorithm_len: usize,
-    out: *mut *mut u8,
-    out_len: *mut usize,
-) -> i32 {
-    let data = read_slice(data, data_len);
-    let private_key = read_slice(private_key, private_key_len);
-    let pass = if passphrase.is_null() || passphrase_len == 0 {
-        None
-    } else {
-        Some(String::from_utf8_lossy(read_slice(passphrase, passphrase_len)).into_owned())
-    };
-    let algorithm = read_slice(algorithm, algorithm_len);
-    run(|| {
-        clear_error();
-        let options = SignOptions {
-            detached: false,
-            algorithm: sign_algorithm(&algorithm)?,
-        };
-        let sig = engine().sign(&data, &private_key, pass.as_deref(), &options)?;
-        unsafe { write_buf(sig, out, out_len) };
-        Ok(0)
-    })
-}
-
-#[no_mangle]
 pub unsafe extern "C" fn scomm_smime_verify(
     data: *const u8,
     data_len: usize,
@@ -596,184 +386,6 @@ pub unsafe extern "C" fn scomm_smime_inspect_message(
     })
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn scomm_smime_test_passphrase(
-    private_key: *const u8,
-    private_key_len: usize,
-    passphrase: *const u8,
-    passphrase_len: usize,
-) -> i32 {
-    let private_key = read_slice(private_key, private_key_len);
-    let pass = if passphrase.is_null() || passphrase_len == 0 {
-        None
-    } else {
-        Some(String::from_utf8_lossy(read_slice(passphrase, passphrase_len)).into_owned())
-    };
-    run(|| {
-        clear_error();
-        engine().test_passphrase(&private_key, pass.as_deref())?;
-        Ok(0)
-    })
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn scomm_smime_pop_sign_mldsa(
-    data: *const u8,
-    data_len: usize,
-    private_key: *const u8,
-    private_key_len: usize,
-    passphrase: *const u8,
-    passphrase_len: usize,
-    out: *mut *mut u8,
-    out_len: *mut usize,
-) -> i32 {
-    let data = read_slice(data, data_len);
-    let private_key = read_slice(private_key, private_key_len);
-    let pass = if passphrase.is_null() || passphrase_len == 0 {
-        None
-    } else {
-        Some(String::from_utf8_lossy(read_slice(passphrase, passphrase_len)).into_owned())
-    };
-    run(|| {
-        clear_error();
-        let sig = engine().pop_sign_mldsa(&data, &private_key, pass.as_deref())?;
-        unsafe { write_buf(sig, out, out_len) };
-        Ok(0)
-    })
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn scomm_smime_pop_hybrid_shared(
-    private_key: *const u8,
-    private_key_len: usize,
-    passphrase: *const u8,
-    passphrase_len: usize,
-    kem_ciphertext: *const u8,
-    kem_ciphertext_len: usize,
-    ephemeral_x25519: *const u8,
-    ephemeral_x25519_len: usize,
-    out: *mut *mut u8,
-    out_len: *mut usize,
-) -> i32 {
-    let private_key = read_slice(private_key, private_key_len);
-    let kem = read_slice(kem_ciphertext, kem_ciphertext_len);
-    let eph = read_slice(ephemeral_x25519, ephemeral_x25519_len);
-    let pass = if passphrase.is_null() || passphrase_len == 0 {
-        None
-    } else {
-        Some(String::from_utf8_lossy(read_slice(passphrase, passphrase_len)).into_owned())
-    };
-    run(|| {
-        clear_error();
-        let shared = engine().pop_hybrid_shared(&private_key, pass.as_deref(), &kem, &eph)?;
-        unsafe { write_buf(shared, out, out_len) };
-        Ok(0)
-    })
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn scomm_smime_pop_sign_classical(
-    data: *const u8,
-    data_len: usize,
-    private_key: *const u8,
-    private_key_len: usize,
-    passphrase: *const u8,
-    passphrase_len: usize,
-    out: *mut *mut u8,
-    out_len: *mut usize,
-) -> i32 {
-    let data = read_slice(data, data_len);
-    let private_key = read_slice(private_key, private_key_len);
-    let pass = if passphrase.is_null() || passphrase_len == 0 {
-        None
-    } else {
-        Some(String::from_utf8_lossy(read_slice(passphrase, passphrase_len)).into_owned())
-    };
-    run(|| {
-        clear_error();
-        let sig = engine().pop_sign_classical(&data, &private_key, pass.as_deref())?;
-        unsafe { write_buf(sig, out, out_len) };
-        Ok(0)
-    })
-}
-
-/// Decrypts a key directory RSA proof challenge under the fixed OAEP label
-/// `SComm/Pubkey/1/decrypt_pop` (ABI 14; replaces the unlabelled
-/// `scomm_smime_pop_rsa_decrypt`).
-#[no_mangle]
-pub unsafe extern "C" fn scomm_smime_pop_rsa_decrypt_v2(
-    ciphertext: *const u8,
-    ciphertext_len: usize,
-    private_key: *const u8,
-    private_key_len: usize,
-    passphrase: *const u8,
-    passphrase_len: usize,
-    out: *mut *mut u8,
-    out_len: *mut usize,
-) -> i32 {
-    let ciphertext = read_slice(ciphertext, ciphertext_len);
-    let private_key = read_slice(private_key, private_key_len);
-    let pass = if passphrase.is_null() || passphrase_len == 0 {
-        None
-    } else {
-        Some(String::from_utf8_lossy(read_slice(passphrase, passphrase_len)).into_owned())
-    };
-    run(|| {
-        clear_error();
-        let plaintext = engine().pop_rsa_decrypt(&ciphertext, &private_key, pass.as_deref())?;
-        unsafe { write_buf(plaintext, out, out_len) };
-        Ok(0)
-    })
-}
-
-/// Raw proof-of-possession signature with the signing entry named
-/// `algorithm` (ABI 9).
-#[no_mangle]
-pub unsafe extern "C" fn scomm_smime_pop_sign_raw(
-    data: *const u8,
-    data_len: usize,
-    private_key: *const u8,
-    private_key_len: usize,
-    algorithm: *const u8,
-    algorithm_len: usize,
-    out: *mut *mut u8,
-    out_len: *mut usize,
-) -> i32 {
-    let data = read_slice(data, data_len);
-    let private_key = read_slice(private_key, private_key_len);
-    let algorithm = String::from_utf8_lossy(read_slice(algorithm, algorithm_len)).into_owned();
-    run(|| {
-        clear_error();
-        let sig = engine().pop_sign_raw(&data, &private_key, &algorithm, None)?;
-        unsafe { write_buf(sig, out, out_len) };
-        Ok(0)
-    })
-}
-
-/// Raw ECDH shared secret between the encryption entry named `algorithm`
-/// and the peer SPKI (DER), for a directory decrypt challenge (ABI 9).
-#[no_mangle]
-pub unsafe extern "C" fn scomm_smime_pop_ecdh_shared(
-    private_key: *const u8,
-    private_key_len: usize,
-    algorithm: *const u8,
-    algorithm_len: usize,
-    peer_spki: *const u8,
-    peer_spki_len: usize,
-    out: *mut *mut u8,
-    out_len: *mut usize,
-) -> i32 {
-    let private_key = read_slice(private_key, private_key_len);
-    let algorithm = String::from_utf8_lossy(read_slice(algorithm, algorithm_len)).into_owned();
-    let peer = read_slice(peer_spki, peer_spki_len);
-    run(|| {
-        clear_error();
-        let shared = engine().pop_ecdh_shared(&private_key, &algorithm, &peer, None)?;
-        unsafe { write_buf(shared, out, out_len) };
-        Ok(0)
-    })
-}
-
 /// Detached signature verdict as JSON. `public_key` (optional) is a bundle
 /// already held for the sender; `sender` (optional) is the From address.
 #[no_mangle]
@@ -805,39 +417,6 @@ pub unsafe extern "C" fn scomm_smime_verify_detached(
             sender.as_deref(),
         )?;
         unsafe { write_buf(verdict_json(&v).as_bytes(), json_out, json_len) };
-        Ok(0)
-    })
-}
-
-/// Detached signature with the named algorithm: S1 SignedData for RSA
-/// PKCS#1 v1.5 now and for every algorithm once Release 2 writers are on.
-#[no_mangle]
-pub unsafe extern "C" fn scomm_smime_sign_detached(
-    data: *const u8,
-    data_len: usize,
-    private_key: *const u8,
-    private_key_len: usize,
-    passphrase: *const u8,
-    passphrase_len: usize,
-    algorithm: *const u8,
-    algorithm_len: usize,
-    out: *mut *mut u8,
-    out_len: *mut usize,
-) -> i32 {
-    let data = read_slice(data, data_len);
-    let private_key = read_slice(private_key, private_key_len);
-    let pass = read_opt_str(passphrase, passphrase_len);
-    let algorithm = read_slice(algorithm, algorithm_len);
-    *out = ptr::null_mut();
-    *out_len = 0;
-    run(|| {
-        clear_error();
-        let options = SignOptions {
-            detached: true,
-            algorithm: sign_algorithm(&algorithm)?,
-        };
-        let sig = engine().sign(&data, &private_key, pass.as_deref(), &options)?;
-        unsafe { write_buf(sig, out, out_len) };
         Ok(0)
     })
 }
@@ -1000,89 +579,12 @@ pub unsafe extern "C" fn scomm_smime_check_certificate(
     })
 }
 
-/// ML-DSA certificate migration (Q5). Writes the updated secret bundle, or
-/// leaves `out` empty when there is nothing to do.
-#[no_mangle]
-pub unsafe extern "C" fn scomm_smime_add_mldsa_certificates(
-    secret: *const u8,
-    secret_len: usize,
-    email: *const u8,
-    email_len: usize,
-    out: *mut *mut u8,
-    out_len: *mut usize,
-) -> i32 {
-    let secret = read_slice(secret, secret_len);
-    let email = read_opt_str(email, email_len).unwrap_or_default();
-    *out = ptr::null_mut();
-    *out_len = 0;
-    run(|| {
-        clear_error();
-        if let Some(updated) = add_mldsa_certificates(&secret, &email)? {
-            unsafe { write_buf(updated, out, out_len) };
-        }
-        Ok(0)
-    })
-}
-
-/// ABI 10. Gives the user's own self-signed certificates the D1 extensions
-/// (KU, EKU, SAN, SKI, random serial) and certifies X25519 entries from the
-/// Ed25519 signing certificate. Writes the updated secret bundle, or leaves
-/// `out` empty when nothing needed it.
-#[no_mangle]
-pub unsafe extern "C" fn scomm_smime_reissue_self_signed_v1(
-    secret: *const u8,
-    secret_len: usize,
-    userid: *const u8,
-    userid_len: usize,
-    out: *mut *mut u8,
-    out_len: *mut usize,
-) -> i32 {
-    let secret = read_slice(secret, secret_len);
-    let userid = read_opt_str(userid, userid_len).unwrap_or_default();
-    *out = ptr::null_mut();
-    *out_len = 0;
-    run(|| {
-        clear_error();
-        if let Some(updated) = reissue_self_signed(&secret, &userid)? {
-            unsafe { write_buf(updated, out, out_len) };
-        }
-        Ok(0)
-    })
-}
-
-/// ABI 4. Writes [secret] without the entries whose `spki_b64` is listed in
-/// [spkis], a JSON array of strings. Fails rather than leave no entry.
-#[no_mangle]
-pub unsafe extern "C" fn scomm_smime_remove_entries(
-    secret: *const u8,
-    secret_len: usize,
-    spkis: *const u8,
-    spkis_len: usize,
-    out: *mut *mut u8,
-    out_len: *mut usize,
-) -> i32 {
-    let secret = read_slice(secret, secret_len);
-    let spkis = read_slice(spkis, spkis_len);
-    *out = ptr::null_mut();
-    *out_len = 0;
-    run(|| {
-        clear_error();
-        let spkis: Vec<String> = serde_json::from_slice(&spkis)
-            .map_err(|_| SmimeError::InvalidArgument("spkis must be a JSON string array".into()))?;
-        let updated = remove_entries(&secret, &spkis)?;
-        unsafe { write_buf(updated, out, out_len) };
-        Ok(0)
-    })
-}
-
-/// ABI 6. Reads S/MIME import files (PKCS#12, PKCS#7, PEM/DER certificates
-/// and keys). [files] uses the recipients buffer layout (u32 count, then
+/// The certificates in S/MIME files (PKCS#12, PKCS#7, PEM, DER). [files] uses the recipients buffer layout (u32 count, then
 /// u32 length + bytes per file, big-endian). Writes JSON
-/// `{certificates: [{cert_pem, spki_b64, is_ca, key_algorithm, pkcs8_b64?}],
-/// unmatched_keys}`. Errors: 12 password required, 13 wrong password,
+/// `{certificates: [{cert_pem, spki_b64, is_ca, key_algorithm,
+/// has_private_key}], unmatched_keys}`. Errors: 12 password required, 13 wrong password,
 /// 2 malformed file, 1 unsupported file, 5 unsupported file encryption.
-/// The output holds unencrypted private keys: callers store it at once and
-/// must not log it.
+/// A private key in a file never leaves the engine.
 #[no_mangle]
 pub unsafe extern "C" fn scomm_smime_import(
     files: *const u8,
@@ -1101,73 +603,17 @@ pub unsafe extern "C" fn scomm_smime_import(
         let files = parse_recipients(&files)?;
         let password = String::from_utf8(password.to_vec())
             .map_err(|_| SmimeError::InvalidArgument("password must be UTF-8".into()))?;
-        let result = import(&files, &password)?;
-        let text =
-            serde_json::to_string(&result).map_err(|e| SmimeError::Internal(e.to_string()))?;
-        unsafe { write_buf(text.as_bytes(), json_out, json_len) };
-        Ok(0)
-    })
-}
-
-/// ABI 7. A PKCS#10 request for a CA-issued S/MIME certificate with a new
-/// RSA key. [request] is JSON `{email, name?, key_bits, sign, encrypt}`
-/// (`key_bits` 2048 or 3072). Writes JSON `{csr_pem, pkcs8_b64, spki_b64,
-/// spki_sha256}`; the request's self-signature is checked first. The output
-/// holds the unencrypted private key: callers store it at once and must not
-/// log it. Errors: 1 bad request, 5 unsupported key size.
-#[no_mangle]
-pub unsafe extern "C" fn scomm_smime_create_csr(
-    request: *const u8,
-    request_len: usize,
-    json_out: *mut *mut u8,
-    json_len: *mut usize,
-) -> i32 {
-    let request = read_slice(request, request_len);
-    *json_out = ptr::null_mut();
-    *json_len = 0;
-    run(|| {
-        clear_error();
-        let request = serde_json::from_slice(&request)
-            .map_err(|_| SmimeError::InvalidArgument("csr request JSON".into()))?;
-        let result = create_csr(&request)?;
-        let text =
-            serde_json::to_string(&result).map_err(|e| SmimeError::Internal(e.to_string()))?;
-        unsafe { write_buf(text.as_bytes(), json_out, json_len) };
-        Ok(0)
-    })
-}
-
-/// [scomm_smime_decrypt] plus JSON `{format, algorithm}` (D6): the app
-/// shows anything other than `f1` as not integrity protected.
-#[no_mangle]
-pub unsafe extern "C" fn scomm_smime_decrypt_ex(
-    ciphertext: *const u8,
-    ciphertext_len: usize,
-    private_key: *const u8,
-    private_key_len: usize,
-    passphrase: *const u8,
-    passphrase_len: usize,
-    out: *mut *mut u8,
-    out_len: *mut usize,
-    json_out: *mut *mut u8,
-    json_len: *mut usize,
-) -> i32 {
-    let ciphertext = read_slice(ciphertext, ciphertext_len);
-    let private_key = read_slice(private_key, private_key_len);
-    let pass = read_opt_str(passphrase, passphrase_len);
-    // D5: a failure leaves the caller with no buffer at all.
-    *out = ptr::null_mut();
-    *out_len = 0;
-    *json_out = ptr::null_mut();
-    *json_len = 0;
-    run(|| {
-        clear_error();
-        let pt = engine().decrypt(&ciphertext, &private_key, pass.as_deref())?;
-        let meta = json!({"format": pt.format, "algorithm": pt.algorithm}).to_string();
-        unsafe {
-            write_buf(pt.plaintext, out, out_len);
-            write_buf(meta.as_bytes(), json_out, json_len);
+        let mut result = import(&files, &password)?;
+        // Private keys go to the vault only (`scomm_vault_stage`).
+        for certificate in &mut result.certificates {
+            if let Some(key) = certificate.pkcs8_b64.take() {
+                scomm_smime_cms::wipe(&mut key.into_bytes());
+                certificate.has_private_key = true;
+            }
         }
+        let text =
+            serde_json::to_string(&result).map_err(|e| SmimeError::Internal(e.to_string()))?;
+        unsafe { write_buf(text.as_bytes(), json_out, json_len) };
         Ok(0)
     })
 }
@@ -1250,62 +696,6 @@ pub fn decrypt_evidence(
         "operation": "decrypt", "state": state, "evidence": evidence,
     })
     .to_string()
-}
-
-// Added independently of the existing ABI version and verdict payload.
-#[no_mangle]
-pub unsafe extern "C" fn scomm_smime_decrypt_with_details_v1(
-    ciphertext: *const u8,
-    ciphertext_len: usize,
-    private_key: *const u8,
-    private_key_len: usize,
-    passphrase: *const u8,
-    passphrase_len: usize,
-    out: *mut *mut u8,
-    out_len: *mut usize,
-    format: *mut *mut u8,
-    format_len: *mut usize,
-    details: *mut *mut u8,
-    details_len: *mut usize,
-) -> i32 {
-    if out.is_null()
-        || out_len.is_null()
-        || format.is_null()
-        || format_len.is_null()
-        || details.is_null()
-        || details_len.is_null()
-    {
-        return 1;
-    }
-    *out = ptr::null_mut();
-    *out_len = 0;
-    *format = ptr::null_mut();
-    *format_len = 0;
-    *details = ptr::null_mut();
-    *details_len = 0;
-    run(|| {
-        clear_error();
-        let _ = (passphrase, passphrase_len);
-        let mut envelope = DecryptEnvelope::default();
-        let opened = engine().decrypt_with_details(
-            read_slice(ciphertext, ciphertext_len),
-            read_slice(private_key, private_key_len),
-            &mut envelope,
-        );
-        let evidence = decrypt_evidence(&envelope, opened.as_ref());
-        let pt = match opened {
-            Ok(result) => result,
-            Err(error) => {
-                write_buf(evidence.as_bytes(), details, details_len);
-                return Err(error);
-            }
-        };
-        let meta = decrypt_meta(&envelope, &pt);
-        write_buf(pt.plaintext, out, out_len);
-        write_buf(meta.as_bytes(), format, format_len);
-        write_buf(evidence.as_bytes(), details, details_len);
-        Ok(0)
-    })
 }
 
 #[no_mangle]
@@ -1638,42 +1028,23 @@ pub extern "C" fn scomm_smime_max_plaintext_len() -> usize {
 /// Referenced by `libscomm_openpgp` so the linker keeps these CMS exports
 /// in the one client library.
 pub fn link_anchor() -> usize {
-    let exports: [*const (); 67] = [
+    let exports: [*const (); 48] = [
         scomm_smime_buffer_free as *const (),
         scomm_smime_last_error as *const (),
         scomm_smime_inspect as *const (),
-        scomm_smime_generate as *const (),
         scomm_smime_export_public as *const (),
         scomm_smime_encrypt as *const (),
-        scomm_smime_decrypt as *const (),
-        scomm_smime_sign as *const (),
         scomm_smime_verify as *const (),
         scomm_smime_inspect_message as *const (),
-        scomm_smime_test_passphrase as *const (),
-        scomm_smime_pop_sign_mldsa as *const (),
-        scomm_smime_pop_hybrid_shared as *const (),
-        scomm_smime_pop_sign_classical as *const (),
-        scomm_smime_pop_rsa_decrypt_v2 as *const (),
         scomm_smime_abi_version as *const (),
         scomm_smime_verify_detached as *const (),
-        scomm_smime_sign_detached as *const (),
         scomm_smime_cert_info as *const (),
         scomm_smime_set_trust_roots as *const (),
         scomm_smime_check_certificate as *const (),
-        scomm_smime_add_mldsa_certificates as *const (),
-        scomm_smime_decrypt_ex as *const (),
-        scomm_smime_decrypt_with_details_v1 as *const (),
         scomm_smime_inspect_public_envelope_v1 as *const (),
         scomm_smime_verify_detached_with_details_v1 as *const (),
         scomm_smime_max_plaintext_len as *const (),
-        scomm_smime_remove_entries as *const (),
-        scomm_smime_generate_with_validity as *const (),
-        scomm_smime_generate_with_capabilities as *const (),
         scomm_smime_import as *const (),
-        scomm_smime_create_csr as *const (),
-        scomm_smime_pop_sign_raw as *const (),
-        scomm_smime_pop_ecdh_shared as *const (),
-        scomm_smime_reissue_self_signed_v1 as *const (),
         scomm_smime_set_org_anchors_v1 as *const (),
         scomm_smime_add_intermediates_v1 as *const (),
         scomm_smime_verify_detached_with_details_v2 as *const (),

@@ -1,10 +1,11 @@
-//! ABI 3 symbols (task 3.6) through the C ABI: verdict JSON, detached
-//! signing, certificate info, trust roots, certificate check, ML-DSA
-//! migration and decrypt with format.
+//! The C ABI: verdict JSON, certificate info, trust roots, certificate
+//! check, public envelopes and import.
 
 use std::ptr;
 
 use scomm_smime::*;
+use scomm_smime_cms::CmsSmime;
+use scomm_smime_core::{GenerateKeyOptions, KeyProfile, SignOptions, SmimeProvider};
 use serde_json::Value;
 
 /// Calls `f(out, out_len)` and returns (code, bytes) with the buffer freed.
@@ -28,161 +29,39 @@ fn json(bytes: &[u8]) -> Value {
 
 /// A generated post-quantum key: Ed25519 and ML-DSA signing entries.
 fn pqc_key() -> (Vec<u8>, Vec<u8>) {
-    pqc_key_for(b"Dana <dana@example.com>")
+    let key = CmsSmime::new()
+        .generate_key(&GenerateKeyOptions {
+            userid: "Dana <dana@example.com>".into(),
+            passphrase: None,
+            profile: KeyProfile::PqcCms,
+            validity_years: None,
+            sign: true,
+            encrypt: true,
+        })
+        .unwrap();
+    (key.public, key.secret)
 }
 
-/// [pqc_key] for [userid]; without an address the ML-DSA entry is made
-/// bare, as keys from older builds are, so the migration has work to do.
-fn pqc_key_for(userid: &[u8]) -> (Vec<u8>, Vec<u8>) {
-    let (mut p, mut pl, mut s, mut sl, mut j, mut jl) =
-        (ptr::null_mut(), 0, ptr::null_mut(), 0, ptr::null_mut(), 0);
-    let code = unsafe {
-        scomm_smime_generate(
-            userid.as_ptr(),
-            userid.len(),
-            ptr::null(),
-            0,
-            1,
-            &mut p,
-            &mut pl,
-            &mut s,
-            &mut sl,
-            &mut j,
-            &mut jl,
-        )
+fn sign(secret: &[u8], algorithm: &'static str) -> Vec<u8> {
+    let options = SignOptions {
+        detached: true,
+        algorithm,
     };
-    assert_eq!(code, 0);
-    let copy = |ptr: *mut u8, len| {
-        let v = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
-        unsafe { scomm_smime_buffer_free(ptr, len) };
-        v
-    };
-    let out = (copy(p, pl), copy(s, sl));
-    copy(j, jl);
-    out
+    CmsSmime::new().sign(DATA, secret, None, &options).unwrap()
 }
 
 const DATA: &[u8] = b"abi 3 data";
 
 #[test]
-fn abi_is_22_and_every_symbol_is_linked() {
-    assert_eq!(scomm_smime_abi_version(), 24);
+fn every_symbol_is_linked() {
+    assert_eq!(scomm_smime_abi_version(), 25);
     assert_ne!(link_anchor(), 0);
-}
-
-/// ABI 5: the lifetime reaches the certificate; out-of-range years fail.
-#[test]
-fn generate_with_validity_sets_the_certificate_lifetime() {
-    let generate = |years: u32| {
-        let userid = b"Dana <dana@example.com>";
-        let (mut p, mut pl, mut s, mut sl, mut j, mut jl) =
-            (ptr::null_mut(), 0, ptr::null_mut(), 0, ptr::null_mut(), 0);
-        let code = unsafe {
-            scomm_smime_generate_with_validity(
-                userid.as_ptr(),
-                userid.len(),
-                ptr::null(),
-                0,
-                0,
-                years,
-                &mut p,
-                &mut pl,
-                &mut s,
-                &mut sl,
-                &mut j,
-                &mut jl,
-            )
-        };
-        for (ptr, len) in [(p, pl), (s, sl), (j, jl)] {
-            if !ptr.is_null() {
-                unsafe { scomm_smime_buffer_free(ptr, len) };
-            }
-        }
-        code
-    };
-    assert_eq!(generate(3), 0);
-    assert_ne!(generate(11), 0);
-}
-
-/// ABI 4: profiles 2 and 3 give single-entry bundles, and
-/// `scomm_smime_remove_entries` drops a named entry through the C ABI.
-#[test]
-fn pqc_only_profiles_and_remove_entries() {
-    let generate = |profile: i32| {
-        let userid = b"Dana <dana@example.com>";
-        let (mut p, mut pl, mut s, mut sl, mut j, mut jl) =
-            (ptr::null_mut(), 0, ptr::null_mut(), 0, ptr::null_mut(), 0);
-        let code = unsafe {
-            scomm_smime_generate(
-                userid.as_ptr(), userid.len(), ptr::null(), 0, profile,
-                &mut p, &mut pl, &mut s, &mut sl, &mut j, &mut jl,
-            )
-        };
-        assert_eq!(code, 0, "profile {profile}");
-        let secret = unsafe { std::slice::from_raw_parts(s, sl) }.to_vec();
-        unsafe {
-            scomm_smime_buffer_free(p, pl);
-            scomm_smime_buffer_free(s, sl);
-            scomm_smime_buffer_free(j, jl);
-        }
-        secret
-    };
-    let algs = |bundle: &[u8]| -> Vec<String> {
-        json(bundle)["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|e| e["alg"].as_str().unwrap().to_string())
-            .collect()
-    };
-    assert_eq!(algs(&generate(2)), vec!["smime-mlkem768-x25519"]);
-    assert_eq!(algs(&generate(3)), vec!["pqc-mldsa65"]);
-
-    let (_, legacy) = pqc_key();
-    let spki = json(&legacy)["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["alg"] == "smime-mlkem768-x25519")
-        .unwrap()["spki_b64"]
-        .clone();
-    let spkis = serde_json::to_vec(&vec![spki]).unwrap();
-    let (code, trimmed) = take(|o, l| unsafe {
-        scomm_smime_remove_entries(
-            legacy.as_ptr(), legacy.len(), spkis.as_ptr(), spkis.len(), o, l,
-        )
-    });
-    assert_eq!(code, 0);
-    assert_eq!(
-        algs(&trimmed),
-        vec!["smime-x25519", "smime-ed25519", "pqc-mldsa65"]
-    );
-
-    let (code, _) = take(|o, l| unsafe {
-        scomm_smime_remove_entries(legacy.as_ptr(), legacy.len(), b"not json".as_ptr(), 8, o, l)
-    });
-    assert_ne!(code, 0, "a bad spki list is refused");
 }
 
 #[test]
 fn sign_detached_then_verify_detached() {
     let (public, secret) = pqc_key();
-    let alg = b"smime-ed25519";
-    let (code, sig) = take(|o, l| unsafe {
-        scomm_smime_sign_detached(
-            DATA.as_ptr(),
-            DATA.len(),
-            secret.as_ptr(),
-            secret.len(),
-            ptr::null(),
-            0,
-            alg.as_ptr(),
-            alg.len(),
-            o,
-            l,
-        )
-    });
-    assert_eq!(code, 0);
+    let sig = sign(&secret, "smime-ed25519");
     let sender = b"dana@example.com";
     let (code, verdict) = take(|o, l| unsafe {
         scomm_smime_verify_detached(
@@ -233,6 +112,10 @@ fn sign_detached_then_verify_detached() {
     assert_eq!(fields.remove("chain_detail").unwrap(), if s1 { serde_json::json!("self_signed") } else { serde_json::Value::Null });
     assert!(fields.remove("signing_time").is_some());
     assert!(fields.remove("smime_capabilities").unwrap().is_array());
+    let signers = fields.remove("signers").unwrap();
+    assert_eq!(signers.as_array().unwrap().len(), 1);
+    assert_eq!(signers[0]["validity"], "valid");
+    assert_eq!(signers[0]["emails"][0], "dana@example.com");
     assert_eq!(extended, v);
     assert!(!details_ptr.is_null());
     let details = unsafe {
@@ -294,7 +177,7 @@ fn sign_detached_then_verify_detached() {
 
 #[test]
 fn cert_info_roots_check_and_migration() {
-    let (public, secret) = pqc_key();
+    let (public, _) = pqc_key();
     let pub_json = json(&public);
     let cert = pub_json["entries"]
         .as_array()
@@ -328,6 +211,7 @@ fn cert_info_roots_check_and_migration() {
         json(&check),
         serde_json::json!({
             "chain": "untrusted-root",
+            "trust_source": null,
             "org_anchor_id": null,
             "email_match": true,
             "revocation": "not-checked",
@@ -352,48 +236,11 @@ fn cert_info_roots_check_and_migration() {
         0
     );
     assert_eq!(count, 0);
-
-    // A new key is born with its ML-DSA certificate (task 5.9).
-    let (code, none) = take(|o, l| unsafe {
-        scomm_smime_add_mldsa_certificates(
-            secret.as_ptr(),
-            secret.len(),
-            email.as_ptr(),
-            email.len(),
-            o,
-            l,
-        )
-    });
-    assert_eq!((code, none.len()), (0, 0), "new key: nothing to do");
-    let (_, bare) = pqc_key_for(b"Dana");
-    let (code, updated) = take(|o, l| unsafe {
-        scomm_smime_add_mldsa_certificates(
-            bare.as_ptr(),
-            bare.len(),
-            email.as_ptr(),
-            email.len(),
-            o,
-            l,
-        )
-    });
-    assert_eq!(code, 0);
-    assert!(!updated.is_empty(), "the ML-DSA entry gains a certificate");
-    let (code, again) = take(|o, l| unsafe {
-        scomm_smime_add_mldsa_certificates(
-            updated.as_ptr(),
-            updated.len(),
-            email.as_ptr(),
-            email.len(),
-            o,
-            l,
-        )
-    });
-    assert_eq!((code, again.len()), (0, 0), "second run: nothing to do");
 }
 
 #[test]
-fn decrypt_ex_reports_the_format() {
-    let (public, secret) = pqc_key();
+fn a_public_envelope_is_described() {
+    let (public, _) = pqc_key();
     let mut recipients = (1u32).to_be_bytes().to_vec();
     recipients.extend_from_slice(&(public.len() as u32).to_be_bytes());
     recipients.extend_from_slice(&public);
@@ -434,120 +281,6 @@ fn decrypt_ex_reports_the_format() {
         scomm_smime_inspect_public_envelope_v1(cms.as_ptr(), cms.len() - 1, 1, 1, out, len)
     });
     assert_eq!(json(&truncated)["state"], "malformed");
-
-    let mut meta = (ptr::null_mut(), 0usize);
-    let (code, plaintext) = take(|o, l| unsafe {
-        scomm_smime_decrypt_ex(
-            cms.as_ptr(),
-            cms.len(),
-            secret.as_ptr(),
-            secret.len(),
-            ptr::null(),
-            0,
-            o,
-            l,
-            &mut meta.0,
-            &mut meta.1,
-        )
-    });
-    assert_eq!(code, 0);
-    assert_eq!(plaintext, DATA);
-    let m = unsafe { std::slice::from_raw_parts(meta.0, meta.1) }.to_vec();
-    unsafe { scomm_smime_buffer_free(meta.0, meta.1) };
-    let f1 = scomm_smime_cms::RELEASE_2_WRITERS;
-    assert_eq!(json(&m)["format"], if f1 { "f1" } else { "f0-scomm" });
-
-    let mut format = (ptr::null_mut(), 0usize);
-    let mut details = (ptr::null_mut(), 0usize);
-    let (code, plaintext) = take(|o, l| unsafe {
-        scomm_smime_decrypt_with_details_v1(
-            cms.as_ptr(),
-            cms.len(),
-            secret.as_ptr(),
-            secret.len(),
-            ptr::null(),
-            0,
-            o,
-            l,
-            &mut format.0,
-            &mut format.1,
-            &mut details.0,
-            &mut details.1,
-        )
-    });
-    assert_eq!(code, 0);
-    assert_eq!(plaintext, DATA);
-    let read_json = |(ptr, len): (*mut u8, usize)| unsafe {
-        assert!(!ptr.is_null());
-        let decoded = json(std::slice::from_raw_parts(ptr, len));
-        scomm_smime_buffer_free(ptr, len);
-        decoded
-    };
-    // ABI 17 adds the envelope's CA certificates (none here).
-    let mut extended = read_json(format);
-    let ca = extended.as_object_mut().unwrap().remove("ca_certs_pem").unwrap();
-    assert_eq!(ca, serde_json::json!([]));
-    assert_eq!(extended, json(&m));
-    let integrity = &read_json(details)["evidence"]["integrity"];
-    assert_eq!(integrity["state"], if f1 { "verified" } else { "observed" });
-    assert_eq!(
-        integrity["value"],
-        if f1 {
-            "aead_passed"
-        } else {
-            "no_authenticated_integrity"
-        }
-    );
-
-    let (_, other_secret) = pqc_key_for(b"Other <other@example.com>");
-    format = (ptr::null_mut(), 0);
-    details = (ptr::null_mut(), 0);
-    let (code, plaintext) = take(|o, l| unsafe {
-        scomm_smime_decrypt_with_details_v1(
-            cms.as_ptr(),
-            cms.len(),
-            other_secret.as_ptr(),
-            other_secret.len(),
-            ptr::null(),
-            0,
-            o,
-            l,
-            &mut format.0,
-            &mut format.1,
-            &mut details.0,
-            &mut details.1,
-        )
-    });
-    assert_ne!(code, 0);
-    assert!(plaintext.is_empty());
-    assert!(format.0.is_null() && format.1 == 0);
-    let failure = read_json(details);
-    assert_eq!(failure["evidence"]["container"]["state"], "declared");
-    assert_eq!(failure["evidence"]["failure"]["state"], "observed");
-    assert!(failure["evidence"].get("integrity").is_none());
-
-    // A failure leaves both buffers empty.
-    let mut broken = cms.clone();
-    let last = broken.len() - 1;
-    broken[last] ^= 0xff;
-    let mut meta = (std::ptr::dangling_mut::<u8>(), 99usize);
-    let (code, plaintext) = take(|o, l| unsafe {
-        scomm_smime_decrypt_ex(
-            broken.as_ptr(),
-            broken.len(),
-            b"{}".as_ptr(),
-            2,
-            ptr::null(),
-            0,
-            o,
-            l,
-            &mut meta.0,
-            &mut meta.1,
-        )
-    });
-    assert_ne!(code, 0);
-    assert!(plaintext.is_empty());
-    assert!(meta.0.is_null() && meta.1 == 0);
 }
 
 #[test]
@@ -588,7 +321,7 @@ fn import_reads_files_and_reports_password_errors() {
     let v = json(&out);
     assert_eq!(v["certificates"].as_array().unwrap().len(), 1);
     assert_eq!(v["unmatched_keys"], 0);
-    assert!(v["certificates"][0].get("pkcs8_b64").is_none());
+    assert_eq!(v["certificates"][0]["has_private_key"], false);
 
     // An encrypted PKCS#8 key with no password: code 12; wrong one: 13.
     let key = openssl::pkey::PKey::from_rsa(openssl::rsa::Rsa::generate(2048).unwrap()).unwrap();
@@ -604,27 +337,21 @@ fn import_reads_files_and_reports_password_errors() {
         scomm_smime_import(files.as_ptr(), files.len(), b"no".as_ptr(), 2, o, l)
     });
     assert_eq!(code, 13);
-}
 
-/// ABI 7: `scomm_smime_create_csr` returns a PEM request and its key; bad
-/// requests and unsupported key sizes fail with their codes.
-#[test]
-fn create_csr_returns_a_request_and_its_key() {
-    let req = br#"{"email":"erin@example.com","name":"Erin","key_bits":2048,"sign":true,"encrypt":true}"#;
-    let (code, out) = take(|o, l| unsafe { scomm_smime_create_csr(req.as_ptr(), req.len(), o, l) });
+    // A private key in the file is reported, and stays in the engine.
+    let mut b = openssl::x509::X509::builder().unwrap();
+    b.set_pubkey(&key).unwrap();
+    b.set_not_before(&openssl::asn1::Asn1Time::days_from_now(0).unwrap()).unwrap();
+    b.set_not_after(&openssl::asn1::Asn1Time::days_from_now(1).unwrap()).unwrap();
+    b.sign(&key, openssl::hash::MessageDigest::sha256()).unwrap();
+    let files = files_buffer(&[&b.build().to_pem().unwrap(), &enc]);
+    let (code, out) = take(|o, l| unsafe {
+        scomm_smime_import(files.as_ptr(), files.len(), b"pw".as_ptr(), 2, o, l)
+    });
     assert_eq!(code, 0);
-    let v = json(&out);
-    let pem = v["csr_pem"].as_str().unwrap();
-    assert!(pem.starts_with("-----BEGIN CERTIFICATE REQUEST-----"));
-    assert!(!pem.contains("PRIVATE"));
-    assert!(!v["pkcs8_b64"].as_str().unwrap().is_empty());
-    assert_eq!(v["spki_sha256"].as_str().unwrap().len(), 64);
-
-    let bad = br#"{"email":"erin@example.com","key_bits":1024,"sign":true,"encrypt":false}"#;
-    let (code, _) = take(|o, l| unsafe { scomm_smime_create_csr(bad.as_ptr(), bad.len(), o, l) });
-    assert_eq!(code, 5);
-    let (code, _) = take(|o, l| unsafe { scomm_smime_create_csr(b"{".as_ptr(), 1, o, l) });
-    assert_eq!(code, 1);
+    let certificate = &json(&out)["certificates"][0];
+    assert_eq!(certificate["has_private_key"], true);
+    assert!(certificate.get("pkcs8_b64").is_none());
 }
 
 /// ABI 16 (audit S3): the hybrid name signs with a classical and an
@@ -632,22 +359,7 @@ fn create_csr_returns_a_request_and_its_key() {
 #[test]
 fn hybrid_signature_through_the_abi() {
     let (public, secret) = pqc_key();
-    let alg = b"smime-hybrid-mldsa65";
-    let (code, sig) = take(|o, l| unsafe {
-        scomm_smime_sign_detached(
-            DATA.as_ptr(),
-            DATA.len(),
-            secret.as_ptr(),
-            secret.len(),
-            ptr::null(),
-            0,
-            alg.as_ptr(),
-            alg.len(),
-            o,
-            l,
-        )
-    });
-    assert_eq!(code, 0);
+    let sig = sign(&secret, "smime-hybrid-mldsa65");
     let sender = b"dana@example.com";
     let (code, verdict) = take(|o, l| unsafe {
         scomm_smime_verify_detached(

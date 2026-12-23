@@ -80,7 +80,8 @@ fn a_damaged_container_never_opens() {
 fn a_damaged_file_or_message_is_an_error() {
     let mut vault = Vault::new();
     let openpgp = vault.openpgp(0, "");
-    let (smime, _) = vault.smime(0);
+    // Post-quantum: its mail is always authenticated.
+    let (smime, _) = vault.smime(1);
     let session = vault.session();
     let exported = |request: Value| export::export(&session, &request, b"pw").unwrap();
     let mut changes = Changes(0xbad);

@@ -1,3 +1,45 @@
+/// One signature of a message (DOC-05 TSP-02.08): each is judged alone.
+class OpenPgpSignatureDetail {
+  const OpenPgpSignatureDetail({
+    required this.validity,
+    this.keyId,
+    this.fingerprint,
+    this.publicKeyAlgorithm,
+    this.hashAlgorithm,
+    this.createdAt,
+  });
+
+  /// As [OpenPgpSignatureVerdict.validity].
+  final String validity;
+
+  /// The issuer named in the signature, known or not.
+  final String? keyId;
+  final String? fingerprint;
+
+  /// RFC 9580 algorithm IDs.
+  final int? publicKeyAlgorithm;
+  final int? hashAlgorithm;
+  final DateTime? createdAt;
+
+  bool get isValid => validity == 'valid';
+
+  factory OpenPgpSignatureDetail.fromJson(Map<String, dynamic> json) =>
+      OpenPgpSignatureDetail(
+        validity: json['validity'] as String? ?? 'malformed',
+        keyId: json['key_id'] as String?,
+        fingerprint: json['fingerprint'] as String?,
+        publicKeyAlgorithm: (json['public_key'] as num?)?.toInt(),
+        hashAlgorithm: (json['hash'] as num?)?.toInt(),
+        createdAt: switch (json['created_at']) {
+          final num t => DateTime.fromMillisecondsSinceEpoch(
+              t.toInt() * 1000,
+              isUtc: true,
+            ),
+          _ => null,
+        },
+      );
+}
+
 /// Detached PGP/MIME signature result (`scomm_openpgp_verify_detached`).
 /// Validity only: trust comes from the app's pins.
 class OpenPgpSignatureVerdict {
@@ -7,9 +49,12 @@ class OpenPgpSignatureVerdict {
     this.signerFingerprint,
     this.signerPrimaryFingerprint,
     this.signerKeyId,
+    this.signatures = const [],
   });
 
-  /// `valid`, `invalid`, `unknown-signer`, `malformed` or `unsupported`.
+  /// `valid`, `invalid`, `unknown-signer`, `malformed`, `unsupported` (the
+  /// engine does not know the algorithm) or `refused` (it knows it and does
+  /// not accept it).
   final String validity;
 
   /// The (sub)key that signed.
@@ -19,8 +64,11 @@ class OpenPgpSignatureVerdict {
   final String? signerPrimaryFingerprint;
   final String? signerKeyId;
 
-  /// Valid only under the old policy (for example SHA-1); never trusted.
+  /// Weak by today's rules (SHA-1, MD5, DSA); such a signature is refused.
   final bool weakAlgorithm;
+
+  /// Every signature of the message, judged with this key.
+  final List<OpenPgpSignatureDetail> signatures;
 
   bool get isValid => validity == 'valid';
 
@@ -31,9 +79,18 @@ class OpenPgpSignatureVerdict {
       signerPrimaryFingerprint: json['signer_primary_fingerprint'] as String?,
       signerKeyId: json['signer_key_id'] as String?,
       weakAlgorithm: json['weak_algorithm'] as bool? ?? false,
+      signatures: [
+        for (final raw in json['signatures'] as List? ?? const [])
+          if (raw is Map)
+            OpenPgpSignatureDetail.fromJson(Map<String, dynamic>.from(raw)),
+      ],
     );
   }
 }
+
+/// [ScommOpenPgpException.code]: the message was changed or damaged. No key
+/// of it opens anything, and nothing of it is released.
+const int scommOpenPgpIntegrityFailed = 14;
 
 class ScommOpenPgpException implements Exception {
   ScommOpenPgpException(this.code, this.message);
@@ -148,18 +205,6 @@ class OpenPgpKeyInspect {
       ],
     );
   }
-}
-
-class GeneratedOpenPgpKey {
-  const GeneratedOpenPgpKey({
-    required this.public,
-    required this.secret,
-    required this.info,
-  });
-
-  final List<int> public;
-  final List<int> secret;
-  final OpenPgpKeyInspect info;
 }
 
 /// Generate profile. Matches C ABI `profile` on `scomm_openpgp_generate`.

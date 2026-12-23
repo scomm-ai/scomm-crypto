@@ -72,4 +72,15 @@ pub use types::*;
 ///     with device keys uses implicit rejection; signatures made with device
 ///     keys are verified before they are returned; buffers are wiped when
 ///     freed; test-only store names need the `test-stores` feature.
-pub const ABI_VERSION: u32 = 24;
+/// 25: private keys never cross the C interface; the vault calls
+///     (`scomm_vault_*`) do that work. Gone: `generate*`, `sign`,
+///     `sign_detached`, `decrypt`, `decrypt_ex`, `decrypt_with_details_v1`,
+///     `test_passphrase`, the `pop_*` calls, `create_csr`,
+///     `add_mldsa_certificates`, `reissue_self_signed_v1` and
+///     `remove_entries`; `import` reports `has_private_key` instead of the
+///     key. Verdicts list every signer (`signers`), say `refused` for a
+///     signature whose algorithm is not accepted, and name who vouches for
+///     the chain (`trust_source`); chain `refused-by-system`; error 18
+///     (integrity check failed); certificate details carry all
+///     `email_addresses`.
+pub const ABI_VERSION: u32 = 25;

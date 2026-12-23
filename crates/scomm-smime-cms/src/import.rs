@@ -43,6 +43,9 @@ pub struct ImportedCertificate {
     /// carried it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pkcs8_b64: Option<String>,
+    /// The import carried the matching private key, which was taken out of
+    /// this result.
+    pub has_private_key: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -128,6 +131,7 @@ pub fn import(files: &[Vec<u8>], password: &str) -> Result<ImportResult> {
             // CA type. 3 (any self-signed v1 certificate) is not a CA here.
             is_ca: matches!(ca, 1 | 4 | 5),
             key_algorithm: key_algorithm(public.id()),
+            has_private_key: false,
             pkcs8_b64,
         });
     }

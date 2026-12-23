@@ -1,17 +1,11 @@
-rust exports: 149; in headers: 119; bound in Dart: 145
-NOT IN HEADER: scomm_openpgp_decrypt_split_v1
-NOT IN HEADER: scomm_openpgp_export_curve_secret
-NOT IN HEADER: scomm_openpgp_export_secret_v1
+rust exports: 104; in headers: 84; bound in Dart: 102
 NOT IN HEADER: scomm_openpgp_verify_detached
 NOT IN HEADER: scomm_prims_aes256gcm_decrypt
 NOT IN HEADER: scomm_prims_aes256gcm_encrypt
 NOT IN HEADER: scomm_prims_argon2id
 NOT IN HEADER: scomm_prims_ed25519_public
-NOT IN HEADER: scomm_prims_ed25519_sign
 NOT IN HEADER: scomm_prims_ed25519_verify
 NOT IN HEADER: scomm_prims_hmac_sha256
-NOT IN HEADER: scomm_prims_mldsa65_sign
-NOT IN HEADER: scomm_prims_msk_sign
 NOT IN HEADER: scomm_prims_pbkdf2_hmac_sha256
 NOT IN HEADER: scomm_prims_random
 NOT IN HEADER: scomm_prims_sha256
@@ -20,16 +14,10 @@ NOT IN HEADER: scomm_prims_sha256_free
 NOT IN HEADER: scomm_prims_sha256_new
 NOT IN HEADER: scomm_prims_sha256_update
 NOT IN HEADER: scomm_prims_sha512
-NOT IN HEADER: scomm_prims_x25519_dh
-NOT IN HEADER: scomm_prims_x25519_public
 NOT IN HEADER: scomm_smime_add_revocation_v1
 NOT IN HEADER: scomm_smime_encrypt_v2
 NOT IN HEADER: scomm_smime_ocsp_request_v1
-NOT IN HEADER: scomm_smime_pop_rsa_decrypt_v2
-NOT IN HEADER: scomm_smime_pop_sign_classical
 NOT IN HEADER: scomm_smime_signature_digest_v1
 NOT IN HEADER: scomm_smime_split_attached_v1
-not bound in Dart: scomm_prims_mldsa65_sign
-not bound in Dart: scomm_prims_msk_sign
 not bound in Dart: scomm_prims_pbkdf2_hmac_sha256
 not bound in Dart: scomm_smime_keychain_set_managed_v1

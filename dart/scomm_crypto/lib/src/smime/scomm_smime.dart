@@ -11,32 +11,14 @@ import 'types.dart';
 /// trust roots, ML-DSA migration and decrypt-with-format symbols.
 const int scommSmimeAbiTrust = 3;
 
-/// Lowest native ABI with the post-quantum-only key profiles
-/// ([SmimeKeyProfile.pqcEncryption], [SmimeKeyProfile.pqcSigning]) and
-/// [ScommSmime.removeEntries].
-const int scommSmimeAbiPqcOnly = 4;
-
-/// [ScommSmime.generateKey] with `sign` or `encrypt` false.
-const int scommSmimeAbiCapabilities = 24;
-
 /// Lowest native ABI with [ScommSmime.importFiles].
 const int scommSmimeAbiImport = 6;
-
-/// Lowest native ABI with [ScommSmime.createCsr].
-const int scommSmimeAbiCsr = 7;
-
-/// ABI with the directory proofs for ECDSA, RSA PKCS#1 and NIST ECDH keys.
-const int scommSmimeAbiPop = 9;
-
-/// ABI 10: [ScommSmime.reissueSelfSigned] and the verdict's
-/// `encryption_cert_pem`.
-const int scommSmimeAbiD1 = 10;
 
 /// ABI 11: [ScommSmime.setOrgAnchors] and [SmimeChain.trustedOrgAnchor].
 const int scommSmimeAbiOrgAnchors = 11;
 
 /// ABI 12: [ScommSmime.verifyWithDetails] `at`, [ScommSmime.addIntermediates],
-/// the verdict's `certificateExpiredNow` and `caCertsPem`, [ScommSmime.createCsr]
+/// the verdict's `certificateExpiredNow` and `caCertsPem`, certificate requests
 /// `keyType` and the certificate's `policyOids`.
 const int scommSmimeAbiPhaseC = 12;
 
@@ -48,10 +30,6 @@ const int scommSmimeAbiRevocation = 13;
 /// ABI 15: [ScommSmime.splitAttached] for opaque-signed mail; standard
 /// recipients get AES-256-CBC EnvelopedData.
 const int scommSmimeAbiOpaqueSigned = 15;
-
-/// ABI 16: `smime-hybrid-mldsa65` signs with a classical and an ML-DSA-65
-/// SignerInfo; the verdict's `pqSignerCertPem` (audit S3).
-const int scommSmimeAbiHybridSignature = 16;
 
 /// ABI 17: the verdict's `chainDetail`, `signingTime` and
 /// `smimeCapabilities`; the decrypt result's `caCertsPem` and its evidence's
@@ -68,11 +46,6 @@ const int scommSmimeAbiWindowsStore = 18;
 /// ABI 19: keys in the macOS Keychain ([ScommSmime.keychainList],
 /// [ScommSmime.keychainSign], [ScommSmime.keychainDecrypt]).
 const int scommSmimeAbiMacKeychain = 19;
-
-/// ABI 20: the Keychain calls also answer on iOS (token identities and
-/// identities device management gave the app). On iOS the store argument
-/// is empty; tests pass `group:<access group>`.
-const int scommSmimeAbiAppleKeychain = 20;
 
 /// ABI 21: keys on PKCS #11 tokens on Linux ([ScommSmime.pkcs11List],
 /// [ScommSmime.pkcs11Sign], [ScommSmime.pkcs11Decrypt],
@@ -106,19 +79,22 @@ const int scommSmimeAccessDenied = 17;
 /// [ScommSmimeException.code]: no candidate key opened the message.
 const int scommSmimeWrongPrivateKey = 10;
 
-/// Signing algorithm name for the ABI 16 hybrid pair.
-const String scommSmimeHybridMldsa65 = 'smime-hybrid-mldsa65';
+/// RSA sizes for a certificate request (vault operation `smime.csr`).
+const List<int> scommSmimeCsrKeyBits = [2048, 3072, 4096];
 
-/// RSA sizes [ScommSmime.createCsr] accepts.
-const List<int> scommSmimeCsrKeyBits = [2048, 3072];
-
-/// Key types [ScommSmime.createCsr] accepts as `keyType` (ABI 12).
+/// Key types for a certificate request.
 const List<String> scommSmimeCsrKeyTypes = [
   'rsa-2048',
   'rsa-3072',
+  'rsa-4096',
   'p256',
   'p384',
+  'p521',
 ];
+
+/// [ScommSmimeException.code]: the message was changed or damaged. No key of
+/// it opens anything, and nothing of it is released.
+const int scommSmimeIntegrityFailed = 18;
 
 /// [ScommSmimeException.code] for an import file that needs a password.
 const int scommSmimePasswordRequired = 12;
@@ -303,34 +279,6 @@ typedef _TwoOutD = int Function(
   ffi.Pointer<ffi.Size>,
 );
 
-typedef _DetailsDecryptN = ffi.Int32 Function(
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
-typedef _DetailsDecryptD = int Function(
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
 typedef _DetailsVerifyN = ffi.Int32 Function(
   ffi.Pointer<ffi.Uint8>,
   ffi.Size,
@@ -488,30 +436,6 @@ typedef _TwoInD = int Function(
   ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
   ffi.Pointer<ffi.Size>,
 );
-typedef _DecryptExN = ffi.Int32 Function(
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
-typedef _DecryptExD = int Function(
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
 typedef _AbiVersionD = int Function();
 typedef _BufferFreeN = ffi.Void Function(ffi.Pointer<ffi.Uint8>, ffi.Size);
 typedef _BufferFreeD = void Function(ffi.Pointer<ffi.Uint8>, int);
@@ -548,90 +472,6 @@ typedef _InspectN = ffi.Int32 Function(
 typedef _InspectD = int Function(
   ffi.Pointer<ffi.Uint8>,
   int,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
-typedef _GenerateN = ffi.Int32 Function(
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Int32,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
-typedef _GenerateD = int Function(
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  int,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
-typedef _GenerateValidityN = ffi.Int32 Function(
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Int32,
-  ffi.Uint32,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
-typedef _GenerateValidityD = int Function(
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  int,
-  int,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
-typedef _GenerateCapsN = ffi.Int32 Function(
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Int32,
-  ffi.Uint32,
-  ffi.Uint32,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
-typedef _GenerateCapsD = int Function(
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  int,
-  int,
-  int,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
   ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
   ffi.Pointer<ffi.Size>,
 );
@@ -677,70 +517,6 @@ typedef _EncryptV2D = int Function(
   ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
   ffi.Pointer<ffi.Size>,
 );
-typedef _DecryptN = ffi.Int32 Function(
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
-typedef _DecryptD = int Function(
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
-typedef _SignN = ffi.Int32 Function(
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
-typedef _SignD = int Function(
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
-typedef _SignAlgN = ffi.Int32 Function(
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
-typedef _SignAlgD = int Function(
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
 typedef _VerifyN = ffi.Int32 Function(
   ffi.Pointer<ffi.Uint8>,
   ffi.Size,
@@ -759,63 +535,6 @@ typedef _VerifyD = int Function(
   int,
   ffi.Pointer<ffi.Int32>,
 );
-typedef _TestPassN = ffi.Int32 Function(
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-);
-typedef _TestPassD = int Function(
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-);
-typedef _PopHybridN = ffi.Int32 Function(
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
-typedef _PopHybridD = int Function(
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
-
-typedef _PopSignRawN = ffi.Int32 Function(
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
-typedef _PopSignRawD = int Function(
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
 
 /// Bytes-in / bytes-out S/MIME. The CMS engine does not appear in this API.
 class ScommSmime {
@@ -832,9 +551,6 @@ class ScommSmime {
         _inspect = _lib.lookupFunction<_InspectN, _InspectD>(
           'scomm_smime_inspect',
         ),
-        _generate = _lib.lookupFunction<_GenerateN, _GenerateD>(
-          'scomm_smime_generate',
-        ),
         _pqcReady = _lib.lookupFunction<_ReadyN, _ReadyD>(
           'scomm_smime_pqc_ready',
         ),
@@ -844,28 +560,9 @@ class ScommSmime {
         _encrypt = _lib.lookupFunction<_EncryptN, _EncryptD>(
           'scomm_smime_encrypt',
         ),
-        _decrypt = _lib.lookupFunction<_DecryptN, _DecryptD>(
-          'scomm_smime_decrypt',
-        ),
-        _sign = _lib.lookupFunction<_SignAlgN, _SignAlgD>('scomm_smime_sign'),
         _verify = _lib.lookupFunction<_VerifyN, _VerifyD>('scomm_smime_verify'),
         _inspectMessage = _lib.lookupFunction<_InspectN, _InspectD>(
           'scomm_smime_inspect_message',
-        ),
-        _testPass = _lib.lookupFunction<_TestPassN, _TestPassD>(
-          'scomm_smime_test_passphrase',
-        ),
-        _popSign = _lib.lookupFunction<_SignN, _SignD>(
-          'scomm_smime_pop_sign_mldsa',
-        ),
-        _popHybrid = _lib.lookupFunction<_PopHybridN, _PopHybridD>(
-          'scomm_smime_pop_hybrid_shared',
-        ),
-        _popSignClassical = _lib.lookupFunction<_SignN, _SignD>(
-          'scomm_smime_pop_sign_classical',
-        ),
-        _popRsaDecrypt = _lib.lookupFunction<_SignN, _SignD>(
-          'scomm_smime_pop_rsa_decrypt_v2',
         );
 
   static ScommSmime? _instance;
@@ -877,28 +574,13 @@ class ScommSmime {
   final void Function(ffi.Pointer<ffi.Uint8>, int) _bufferFree;
   final _LastErrorD _lastError;
   final _InspectD _inspect;
-  final _GenerateD _generate;
   final int Function() _pqcReady;
   final _InspectD _exportPublic;
   final _EncryptD _encrypt;
-  final _DecryptD _decrypt;
-  final _SignAlgD _sign;
   final _VerifyD _verify;
   final _InspectD _inspectMessage;
-  final _TestPassD _testPass;
-  final _SignD _popSign;
-  final _PopHybridD _popHybrid;
-  final _SignD _popSignClassical;
-  final _SignD _popRsaDecrypt;
 
   int get abiVersion => _abiVersion();
-
-  bool get supportsNistCurves => abiVersion >= 8;
-
-  /// Signs with [scommSmimeHybridMldsa65] and reports the post-quantum
-  /// signer in the verdict (ABI 16, audit S3).
-  bool get supportsHybridSignature =>
-      abiVersion >= scommSmimeAbiHybridSignature;
 
   // ABI 3 symbols are looked up on first use, so the older calls keep
   // working against an ABI 2 library until the native rev is bumped.
@@ -906,8 +588,6 @@ class ScommSmime {
       _lib.lookupFunction<_VerifyDetachedN, _VerifyDetachedD>(
     'scomm_smime_verify_detached',
   );
-  late final _SignAlgD _signDetached =
-      _lib.lookupFunction<_SignAlgN, _SignAlgD>('scomm_smime_sign_detached');
   late final _InspectD _certInfo = _lib.lookupFunction<_InspectN, _InspectD>(
     'scomm_smime_cert_info',
   );
@@ -916,11 +596,6 @@ class ScommSmime {
   late final _CheckCertD _checkCertificate =
       _lib.lookupFunction<_CheckCertN, _CheckCertD>(
     'scomm_smime_check_certificate',
-  );
-  late final _TwoInD _addMldsaCertificates = _lib
-      .lookupFunction<_TwoInN, _TwoInD>('scomm_smime_add_mldsa_certificates');
-  late final _TwoInD _removeEntries = _lib.lookupFunction<_TwoInN, _TwoInD>(
-    'scomm_smime_remove_entries',
   );
   late final int Function() _maxPlaintextLen =
       _lib.lookupFunction<ffi.Size Function(), int Function()>(
@@ -933,9 +608,6 @@ class ScommSmime {
     _requireAbi(scommSmimeAbiTrust);
     return _maxPlaintextLen();
   }
-
-  late final _DecryptExD _decryptEx =
-      _lib.lookupFunction<_DecryptExN, _DecryptExD>('scomm_smime_decrypt_ex');
 
   void _requireAbi(int version) {
     final have = abiVersion;
@@ -982,40 +654,6 @@ class ScommSmime {
         jsonDecode(utf8.decode(_take(outPtr.value, outLen.value)))
             as Map<String, dynamic>,
       );
-    });
-  }
-
-  /// Detached signature; [algorithm] may also be `smime-rsa-pkcs1-sha256`.
-  Uint8List signDetached({
-    required List<int> data,
-    required List<int> privateKey,
-    required String algorithm,
-    String passphrase = '',
-  }) {
-    _requireAbi(scommSmimeAbiTrust);
-    return using((arena) {
-      final d = _copy(arena, data);
-      final sk = _copy(arena, privateKey);
-      final pass = _copy(arena, utf8.encode(passphrase));
-      final alg = _copy(arena, utf8.encode(algorithm));
-      final outPtr = arena<ffi.Pointer<ffi.Uint8>>();
-      final outLen = arena<ffi.Size>();
-      final code = _signDetached(
-        d.ptr,
-        d.len,
-        sk.ptr,
-        sk.len,
-        pass.ptr,
-        pass.len,
-        alg.ptr,
-        alg.len,
-        outPtr,
-        outLen,
-      );
-      if (code != 0) {
-        throw ScommSmimeException(code, _readLastError());
-      }
-      return _take(outPtr.value, outLen.value);
     });
   }
 
@@ -1168,145 +806,6 @@ class ScommSmime {
     });
   }
 
-  /// ML-DSA certificate migration: the updated secret bundle, or null when
-  /// nothing needed a certificate. Write it back only when non-null.
-  Uint8List? addMldsaCertificates({
-    required List<int> secretKey,
-    required String email,
-  }) {
-    _requireAbi(scommSmimeAbiTrust);
-    return using((arena) {
-      final sk = _copy(arena, secretKey);
-      final e = _copy(arena, utf8.encode(email));
-      final outPtr = arena<ffi.Pointer<ffi.Uint8>>();
-      final outLen = arena<ffi.Size>();
-      final code = _addMldsaCertificates(
-        sk.ptr,
-        sk.len,
-        e.ptr,
-        e.len,
-        outPtr,
-        outLen,
-      );
-      if (code != 0) {
-        throw ScommSmimeException(code, _readLastError());
-      }
-      final out = _take(outPtr.value, outLen.value);
-      return out.isEmpty ? null : out;
-    });
-  }
-
-  late final _TwoInD _reissueSelfSigned = _lib.lookupFunction<_TwoInN, _TwoInD>(
-    'scomm_smime_reissue_self_signed_v1',
-  );
-
-  /// D1 certificates for the user's own self-signed keys: the updated secret
-  /// bundle, or null when every certificate is current. The key material and
-  /// the old certificates (in `alias_certs`) are kept, so old mail still
-  /// opens. Write it back only when non-null.
-  Uint8List? reissueSelfSigned({
-    required List<int> secretKey,
-    required String userId,
-  }) {
-    _requireAbi(scommSmimeAbiD1);
-    return using((arena) {
-      final sk = _copy(arena, secretKey);
-      final u = _copy(arena, utf8.encode(userId));
-      final outPtr = arena<ffi.Pointer<ffi.Uint8>>();
-      final outLen = arena<ffi.Size>();
-      final code = _reissueSelfSigned(
-        sk.ptr,
-        sk.len,
-        u.ptr,
-        u.len,
-        outPtr,
-        outLen,
-      );
-      if (code != 0) {
-        throw ScommSmimeException(code, _readLastError());
-      }
-      final out = _take(outPtr.value, outLen.value);
-      return out.isEmpty ? null : out;
-    });
-  }
-
-  /// [secretKey] without the entries whose `spki_b64` is in [spkis]. Other
-  /// entries are returned unchanged. Throws rather than leave no entry.
-  Uint8List removeEntries({
-    required List<int> secretKey,
-    required List<String> spkis,
-  }) {
-    _requireAbi(scommSmimeAbiPqcOnly);
-    return using((arena) {
-      final sk = _copy(arena, secretKey);
-      final ids = _copy(arena, utf8.encode(jsonEncode(spkis)));
-      final outPtr = arena<ffi.Pointer<ffi.Uint8>>();
-      final outLen = arena<ffi.Size>();
-      final code = _removeEntries(
-        sk.ptr,
-        sk.len,
-        ids.ptr,
-        ids.len,
-        outPtr,
-        outLen,
-      );
-      if (code != 0) {
-        throw ScommSmimeException(code, _readLastError());
-      }
-      return _take(outPtr.value, outLen.value);
-    });
-  }
-
-  late final _InspectD _createCsr = _lib.lookupFunction<_InspectN, _InspectD>(
-    'scomm_smime_create_csr',
-  );
-
-  /// A PKCS#10 request for a CA-issued S/MIME certificate, with a new RSA
-  /// key of [keyBits] (see [scommSmimeCsrKeyBits]) generated natively (ABI
-  /// 7), or, from ABI 12, a key of [keyType] (see [scommSmimeCsrKeyTypes]),
-  /// which takes precedence; EC requests ask for key agreement instead of
-  /// key encipherment. [name] puts a person's name in the subject (individual validated);
-  /// without it the subject names [email] only (mailbox validated). The
-  /// request carries [email] as its subject alternative name, the key usages
-  /// for [sign] and [encrypt], and e-mail protection; its signature is
-  /// checked before it is returned. The result holds the unencrypted private
-  /// key: store it at once, never log it.
-  SmimeCsr createCsr({
-    required String email,
-    String? name,
-    required int keyBits,
-    String? keyType,
-    required bool sign,
-    required bool encrypt,
-  }) {
-    _requireAbi(keyType == null ? scommSmimeAbiCsr : scommSmimeAbiPhaseC);
-    return using((arena) {
-      final req = _copy(
-        arena,
-        utf8.encode(
-          jsonEncode({
-            'email': email,
-            if (name != null) 'name': name,
-            'key_bits': keyBits,
-            if (keyType != null) 'key_type': keyType,
-            'sign': sign,
-            'encrypt': encrypt,
-          }),
-        ),
-      );
-      final outPtr = arena<ffi.Pointer<ffi.Uint8>>();
-      final outLen = arena<ffi.Size>();
-      final code = _createCsr(req.ptr, req.len, outPtr, outLen);
-      if (code != 0) {
-        throw ScommSmimeException(code, _readLastError());
-      }
-      return SmimeCsr.fromJson(
-        jsonDecode(utf8.decode(_take(outPtr.value, outLen.value)))
-            as Map<String, dynamic>,
-      );
-    });
-  }
-
   late final _TwoInD _import = _lib.lookupFunction<_TwoInN, _TwoInD>(
     'scomm_smime_import',
   );
@@ -1340,48 +839,6 @@ class ScommSmime {
     });
   }
 
-  /// Decrypts and reports the format (`f1`, `f0-std`, `f0-scomm`).
-  SmimeDecryptResult decryptWithFormat({
-    required List<int> ciphertext,
-    required List<int> privateKey,
-    String passphrase = '',
-  }) {
-    _requireAbi(scommSmimeAbiTrust);
-    return using((arena) {
-      final ct = _copy(arena, ciphertext);
-      final sk = _copy(arena, privateKey);
-      final pass = _copy(arena, utf8.encode(passphrase));
-      final outPtr = arena<ffi.Pointer<ffi.Uint8>>();
-      final outLen = arena<ffi.Size>();
-      final jsonPtr = arena<ffi.Pointer<ffi.Uint8>>();
-      final jsonLen = arena<ffi.Size>();
-      final code = _decryptEx(
-        ct.ptr,
-        ct.len,
-        sk.ptr,
-        sk.len,
-        pass.ptr,
-        pass.len,
-        outPtr,
-        outLen,
-        jsonPtr,
-        jsonLen,
-      );
-      if (code != 0) {
-        throw ScommSmimeException(code, _readLastError());
-      }
-      final plaintext = _take(outPtr.value, outLen.value);
-      final meta = jsonDecode(
-        utf8.decode(_take(jsonPtr.value, jsonLen.value)),
-      ) as Map<String, dynamic>;
-      return SmimeDecryptResult(
-        plaintext: plaintext,
-        format: meta['format'] as String? ?? '',
-        algorithm: meta['algorithm'] as String? ?? '',
-      );
-    });
-  }
-
   bool get pqcReady => _pqcReady() != 0;
 
   SmimeKeyInspect inspectKey(List<int> key) {
@@ -1395,110 +852,6 @@ class ScommSmime {
       jsonDecode(utf8.decode(_call1(message, _inspectMessage)))
           as Map<String, dynamic>,
     );
-  }
-
-  /// ABI 5. Looked up on first use, so older native libraries still
-  /// load; passing [generateKey]'s `validityYears` to one throws.
-  late final _GenerateValidityD _generateWithValidity =
-      _lib.lookupFunction<_GenerateValidityN, _GenerateValidityD>(
-    'scomm_smime_generate_with_validity',
-  );
-
-  /// ABI 24. Looked up only when [generateKey] is asked for one
-  /// capability, so older native libraries still load.
-  late final _GenerateCapsD _generateWithCapabilities =
-      _lib.lookupFunction<_GenerateCapsN, _GenerateCapsD>(
-    'scomm_smime_generate_with_capabilities',
-  );
-
-  /// [validityYears] (1 to 10) sets how long the key or its certificates
-  /// stay valid from now. Null keeps the native default.
-  GeneratedSmimeKey generateKey({
-    required String userid,
-    String passphrase = '',
-    int? validityYears,
-    SmimeKeyProfile profile = SmimeKeyProfile.classical,
-    bool sign = true,
-    bool encrypt = true,
-  }) {
-    if (!sign && !encrypt) {
-      throw ArgumentError('Choose signing, encryption, or both.');
-    }
-    final capabilities = (sign ? 1 : 0) | (encrypt ? 2 : 0);
-    if (capabilities != 3) _requireAbi(scommSmimeAbiCapabilities);
-    if (profile.wire >= 4) _requireAbi(8);
-    if (profile.wire >= 7) _requireAbi(scommSmimeAbiCapabilities);
-    if (profile == SmimeKeyProfile.pqcEncryption ||
-        profile == SmimeKeyProfile.pqcSigning) {
-      _requireAbi(scommSmimeAbiPqcOnly);
-    }
-    return using((arena) {
-      final user = _copy(arena, utf8.encode(userid));
-      final pass = _copy(arena, utf8.encode(passphrase));
-      final pubPtr = arena<ffi.Pointer<ffi.Uint8>>();
-      final pubLen = arena<ffi.Size>();
-      final secPtr = arena<ffi.Pointer<ffi.Uint8>>();
-      final secLen = arena<ffi.Size>();
-      final jsonPtr = arena<ffi.Pointer<ffi.Uint8>>();
-      final jsonLen = arena<ffi.Size>();
-      final code = capabilities != 3
-          ? _generateWithCapabilities(
-              user.ptr,
-              user.len,
-              pass.ptr,
-              pass.len,
-              profile.wire,
-              validityYears ?? 0,
-              capabilities,
-              pubPtr,
-              pubLen,
-              secPtr,
-              secLen,
-              jsonPtr,
-              jsonLen,
-            )
-          : validityYears == null
-              ? _generate(
-                  user.ptr,
-                  user.len,
-                  pass.ptr,
-                  pass.len,
-                  profile.wire,
-                  pubPtr,
-                  pubLen,
-                  secPtr,
-                  secLen,
-                  jsonPtr,
-                  jsonLen,
-                )
-              : _generateWithValidity(
-                  user.ptr,
-                  user.len,
-                  pass.ptr,
-                  pass.len,
-                  profile.wire,
-                  validityYears,
-                  pubPtr,
-                  pubLen,
-                  secPtr,
-                  secLen,
-                  jsonPtr,
-                  jsonLen,
-                );
-      if (code != 0) {
-        throw ScommSmimeException(code, _readLastError());
-      }
-      final public = _take(pubPtr.value, pubLen.value);
-      final secret = _take(secPtr.value, secLen.value);
-      final infoJson = utf8.decode(_take(jsonPtr.value, jsonLen.value));
-      return GeneratedSmimeKey(
-        public: public,
-        secret: secret,
-        info: SmimeKeyInspect.fromJson(
-          jsonDecode(infoJson) as Map<String, dynamic>,
-        ),
-      );
-    });
   }
 
   Uint8List exportPublicKey(List<int> secretOrPublic) {
@@ -1575,68 +928,6 @@ class ScommSmime {
     });
   }
 
-  Uint8List decrypt({
-    required List<int> ciphertext,
-    required List<int> privateKey,
-    String passphrase = '',
-  }) {
-    return using((arena) {
-      final ct = _copy(arena, ciphertext);
-      final sk = _copy(arena, privateKey);
-      final pass = _copy(arena, utf8.encode(passphrase));
-      final outPtr = arena<ffi.Pointer<ffi.Uint8>>();
-      final outLen = arena<ffi.Size>();
-      final code = _decrypt(
-        ct.ptr,
-        ct.len,
-        sk.ptr,
-        sk.len,
-        pass.ptr,
-        pass.len,
-        outPtr,
-        outLen,
-      );
-      if (code != 0) {
-        throw ScommSmimeException(code, _readLastError());
-      }
-      return _take(outPtr.value, outLen.value);
-    });
-  }
-
-  /// [algorithm] is the catalog name of the bundle's signing key to use, such
-  /// as `smime-ed25519` or `pqc-mldsa65`.
-  Uint8List sign({
-    required List<int> data,
-    required List<int> privateKey,
-    required String algorithm,
-    String passphrase = '',
-  }) {
-    return using((arena) {
-      final d = _copy(arena, data);
-      final sk = _copy(arena, privateKey);
-      final pass = _copy(arena, utf8.encode(passphrase));
-      final alg = _copy(arena, utf8.encode(algorithm));
-      final outPtr = arena<ffi.Pointer<ffi.Uint8>>();
-      final outLen = arena<ffi.Size>();
-      final code = _sign(
-        d.ptr,
-        d.len,
-        sk.ptr,
-        sk.len,
-        pass.ptr,
-        pass.len,
-        alg.ptr,
-        alg.len,
-        outPtr,
-        outLen,
-      );
-      if (code != 0) {
-        throw ScommSmimeException(code, _readLastError());
-      }
-      return _take(outPtr.value, outLen.value);
-    });
-  }
-
   bool verify({
     required List<int> data,
     required List<int> signature,
@@ -1660,194 +951,6 @@ class ScommSmime {
         throw ScommSmimeException(code, _readLastError());
       }
       return valid.value != 0;
-    });
-  }
-
-  void testPassphrase({required List<int> privateKey, String passphrase = ''}) {
-    using((arena) {
-      final sk = _copy(arena, privateKey);
-      final pass = _copy(arena, utf8.encode(passphrase));
-      final code = _testPass(sk.ptr, sk.len, pass.ptr, pass.len);
-      if (code != 0) {
-        throw ScommSmimeException(code, _readLastError());
-      }
-    });
-  }
-
-  Uint8List popSignMldsa({
-    required List<int> data,
-    required List<int> privateKey,
-    String passphrase = '',
-  }) {
-    return using((arena) {
-      final d = _copy(arena, data);
-      final sk = _copy(arena, privateKey);
-      final pass = _copy(arena, utf8.encode(passphrase));
-      final outPtr = arena<ffi.Pointer<ffi.Uint8>>();
-      final outLen = arena<ffi.Size>();
-      final code = _popSign(
-        d.ptr,
-        d.len,
-        sk.ptr,
-        sk.len,
-        pass.ptr,
-        pass.len,
-        outPtr,
-        outLen,
-      );
-      if (code != 0) {
-        throw ScommSmimeException(code, _readLastError());
-      }
-      return _take(outPtr.value, outLen.value);
-    });
-  }
-
-  Uint8List popHybridShared({
-    required List<int> privateKey,
-    required List<int> kemCiphertext,
-    required List<int> ephemeralX25519,
-    String passphrase = '',
-  }) {
-    return using((arena) {
-      final sk = _copy(arena, privateKey);
-      final pass = _copy(arena, utf8.encode(passphrase));
-      final kem = _copy(arena, kemCiphertext);
-      final eph = _copy(arena, ephemeralX25519);
-      final outPtr = arena<ffi.Pointer<ffi.Uint8>>();
-      final outLen = arena<ffi.Size>();
-      final code = _popHybrid(
-        sk.ptr,
-        sk.len,
-        pass.ptr,
-        pass.len,
-        kem.ptr,
-        kem.len,
-        eph.ptr,
-        eph.len,
-        outPtr,
-        outLen,
-      );
-      if (code != 0) {
-        throw ScommSmimeException(code, _readLastError());
-      }
-      return _take(outPtr.value, outLen.value);
-    });
-  }
-
-  /// Raw RSA-PSS-SHA256 signature over [data] — no CMS SignedData wrapping,
-  /// unlike [sign]. For a pubkey-server `smime-rsa-pss-sha256` artifact's
-  /// proof-of-possession self_signature.
-  Uint8List popSignClassical({
-    required List<int> data,
-    required List<int> privateKey,
-    String passphrase = '',
-  }) {
-    return using((arena) {
-      final d = _copy(arena, data);
-      final sk = _copy(arena, privateKey);
-      final pass = _copy(arena, utf8.encode(passphrase));
-      final outPtr = arena<ffi.Pointer<ffi.Uint8>>();
-      final outLen = arena<ffi.Size>();
-      final code = _popSignClassical(
-        d.ptr,
-        d.len,
-        sk.ptr,
-        sk.len,
-        pass.ptr,
-        pass.len,
-        outPtr,
-        outLen,
-      );
-      if (code != 0) {
-        throw ScommSmimeException(code, _readLastError());
-      }
-      return _take(outPtr.value, outLen.value);
-    });
-  }
-
-  late final _PopSignRawD _popSignRaw = _lib
-      .lookupFunction<_PopSignRawN, _PopSignRawD>('scomm_smime_pop_sign_raw');
-  late final _PopSignRawD _popEcdhShared =
-      _lib.lookupFunction<_PopSignRawN, _PopSignRawD>(
-    'scomm_smime_pop_ecdh_shared',
-  );
-
-  /// Raw signature over [data] with the signing entry of [privateKey] named
-  /// [algorithm] (a catalog name such as `smime-ecdsa-p256-sha256`), for a
-  /// directory artifact's proof of possession. ECDSA signatures are DER.
-  /// ABI 9.
-  Uint8List popSignRaw({
-    required List<int> data,
-    required List<int> privateKey,
-    required String algorithm,
-  }) {
-    _requireAbi(scommSmimeAbiPop);
-    return _threeIn(_popSignRaw, data, privateKey, utf8.encode(algorithm));
-  }
-
-  /// Raw ECDH shared secret between the encryption entry of [privateKey]
-  /// named [algorithm] (`smime-x25519` or `smime-ecdh-p256`/`-p384`/`-p521`)
-  /// and [peerSpki] (DER), for a directory decrypt challenge. ABI 9.
-  Uint8List popEcdhShared({
-    required List<int> privateKey,
-    required String algorithm,
-    required List<int> peerSpki,
-  }) {
-    _requireAbi(scommSmimeAbiPop);
-    return _threeIn(
-      _popEcdhShared,
-      privateKey,
-      utf8.encode(algorithm),
-      peerSpki,
-    );
-  }
-
-  Uint8List _threeIn(_PopSignRawD fn, List<int> a, List<int> b, List<int> c) {
-    return using((arena) {
-      final x = _copy(arena, a);
-      final y = _copy(arena, b);
-      final z = _copy(arena, c);
-      final outPtr = arena<ffi.Pointer<ffi.Uint8>>();
-      final outLen = arena<ffi.Size>();
-      final code = fn(x.ptr, x.len, y.ptr, y.len, z.ptr, z.len, outPtr, outLen);
-      if (code != 0) {
-        throw ScommSmimeException(code, _readLastError());
-      }
-      return _take(outPtr.value, outLen.value);
-    });
-  }
-
-  /// Raw RSA-OAEP-SHA256 decrypt of [ciphertext] — no CMS EnvelopedData
-  /// parsing, unlike [decrypt]. For solving a pubkey-server
-  /// `smime-rsa-oaep-sha256` decrypt proof-of-possession challenge (a small
-  /// wrapped nonce, not a full CMS message).
-  /// Answers a key directory RSA decrypt challenge. Decrypts only under the
-  /// proof OAEP label, so it cannot open a mail content key (ABI 14).
-  Uint8List popRsaDecryptV2({
-    required List<int> ciphertext,
-    required List<int> privateKey,
-    String passphrase = '',
-  }) {
-    return using((arena) {
-      final ct = _copy(arena, ciphertext);
-      final sk = _copy(arena, privateKey);
-      final pass = _copy(arena, utf8.encode(passphrase));
-      final outPtr = arena<ffi.Pointer<ffi.Uint8>>();
-      final outLen = arena<ffi.Size>();
-      final code = _popRsaDecrypt(
-        ct.ptr,
-        ct.len,
-        sk.ptr,
-        sk.len,
-        pass.ptr,
-        pass.len,
-        outPtr,
-        outLen,
-      );
-      if (code != 0) {
-        throw ScommSmimeException(code, _readLastError());
-      }
-      return _take(outPtr.value, outLen.value);
     });
   }
 
@@ -1880,13 +983,6 @@ class ScommSmime {
       return utf8.decode(_take(outPtr.value, outLen.value));
     });
   }
-
-  late final _DetailsDecryptD? _detailsDecrypt =
-      _lib.providesSymbol('scomm_smime_decrypt_with_details_v1')
-          ? _lib.lookupFunction<_DetailsDecryptN, _DetailsDecryptD>(
-              'scomm_smime_decrypt_with_details_v1',
-            )
-          : null;
 
   late final _DetailsVerifyD? _detailsVerify =
       _lib.providesSymbol('scomm_smime_verify_detached_with_details_v1')
@@ -2079,72 +1175,6 @@ class ScommSmime {
       return (
         verdict: SmimeSignatureVerdict.fromJson(
           jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>,
-        ),
-        evidence: details,
-      );
-    });
-  }
-
-  ({SmimeDecryptResult result, Map<String, Object?>? evidence})
-      decryptWithDetails({
-    required List<int> ciphertext,
-    required List<int> privateKey,
-    String passphrase = '',
-  }) {
-    final open = _detailsDecrypt;
-    if (open == null) {
-      return (
-        result: decryptWithFormat(
-          ciphertext: ciphertext,
-          privateKey: privateKey,
-          passphrase: passphrase,
-        ),
-        evidence: null,
-      );
-    }
-    return using((arena) {
-      final ct = _copy(arena, ciphertext);
-      final key = _copy(arena, privateKey);
-      final pass = _copy(arena, utf8.encode(passphrase));
-      final plaintext = arena<ffi.Pointer<ffi.Uint8>>();
-      final plaintextLength = arena<ffi.Size>();
-      final format = arena<ffi.Pointer<ffi.Uint8>>();
-      final formatLength = arena<ffi.Size>();
-      final evidence = arena<ffi.Pointer<ffi.Uint8>>();
-      final evidenceLength = arena<ffi.Size>();
-      final code = open(
-        ct.ptr,
-        ct.len,
-        key.ptr,
-        key.len,
-        pass.ptr,
-        pass.len,
-        plaintext,
-        plaintextLength,
-        format,
-        formatLength,
-        evidence,
-        evidenceLength,
-      );
-      final details = _takeSecurityEvidence(
-        evidence.value,
-        evidenceLength.value,
-      );
-      final bytes = _take(plaintext.value, plaintextLength.value);
-      final formatBytes = _take(format.value, formatLength.value);
-      if (code != 0) {
-        throw ScommSmimeException(code, _readLastError(), evidence: details);
-      }
-      final meta = jsonDecode(utf8.decode(formatBytes)) as Map<String, dynamic>;
-      return (
-        result: SmimeDecryptResult(
-          plaintext: bytes,
-          format: meta['format'] as String? ?? '',
-          algorithm: meta['algorithm'] as String? ?? '',
-          caCertsPem: [
-            for (final s in meta['ca_certs_pem'] as List? ?? const [])
-              if (s is String) s,
-          ],
         ),
         evidence: details,
       );
