@@ -39,7 +39,9 @@ pub use classify::{
     inspect_public_envelope, EnvelopeDetails, RecipientRecord, MAX_MESSAGE_LEN, MAX_PLAINTEXT_LEN,
 };
 pub use ee_cert::reissue_self_signed;
-pub use material::{covers_private_keys, holds_private_key, private_pem, raw_curve_secret};
+pub use material::{
+    covers_private_keys, holds_private_key, join_certificates, private_pem, raw_curve_secret,
+};
 pub use pqc::add_mldsa_certificates;
 pub use trust::{
     add_intermediates, check_certificate, set_org_anchors, set_trust_roots, with_verify_time,

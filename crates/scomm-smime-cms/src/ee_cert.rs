@@ -310,7 +310,7 @@ fn reissued(entry: &KeyEntry, userid: &str, old: &X509Ref) -> Result<Option<Stri
 
 /// Makes [new_cert] the entry's certificate. The old certificate becomes an
 /// alias and its key ID a legacy ID.
-fn retire_certificate(entry: &mut KeyEntry, new_cert: String) {
+pub(crate) fn retire_certificate(entry: &mut KeyEntry, new_cert: String) {
     let old_material = if entry.cert_pem.is_empty() {
         entry.spki_b64.as_bytes()
     } else {

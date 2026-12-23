@@ -48,6 +48,113 @@ pub fn covers_private_keys(bundle: &[u8], other: &[u8]) -> Result<bool> {
     Ok(covered)
 }
 
+/// `held` with the certificates `other` has for the same keys: a renewed
+/// certificate becomes the current one and the one it replaces stays, because
+/// a message names the certificate it was encrypted to. `None` when `held`
+/// lacks nothing. A key only `other` has is left out.
+///
+/// Of two certificates the current one is the one that replaced the other,
+/// else the one not expired, else the one issued last. When that does not
+/// tell, `prefer_other` does.
+pub fn join_certificates(
+    held: &[u8],
+    other: &[u8],
+    prefer_other: bool,
+) -> Result<Option<Vec<u8>>> {
+    let mut held = KeyBundle::parse(held)?;
+    let other = KeyBundle::parse(other)?;
+    let mut changed = false;
+    for entry in &mut held.entries {
+        let key = public_key(entry);
+        for twin in &other.entries {
+            if twin.purpose == entry.purpose
+                && twin.alg == entry.alg
+                && same_key(&key, &public_key(twin))
+            {
+                changed |= join_entry(entry, twin, prefer_other)?;
+            }
+        }
+    }
+    if !changed {
+        return Ok(None);
+    }
+    held.to_secret_json().map(Some)
+}
+
+fn join_entry(entry: &mut KeyEntry, twin: &KeyEntry, prefer_twin: bool) -> Result<bool> {
+    let before = (entry.cert_pem.clone(), entry.alias_certs.len(), entry.legacy_key_ids.len());
+    let known = |e: &KeyEntry, pem: &str| -> Result<bool> {
+        let der = certificate_der(pem)?;
+        for alias in &e.alias_certs {
+            if certificate_der(alias)? == der {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let same = twin.cert_pem.is_empty()
+        || (!entry.cert_pem.is_empty()
+            && certificate_der(&twin.cert_pem)? == certificate_der(&entry.cert_pem)?);
+    if !same && !known(entry, &twin.cert_pem)? {
+        let replaces = entry.cert_pem.is_empty()
+            || known(twin, &entry.cert_pem)?
+            || newer(&twin.cert_pem, &entry.cert_pem)?.unwrap_or(prefer_twin);
+        if replaces {
+            crate::ee_cert::retire_certificate(entry, twin.cert_pem.clone());
+            entry.chain_pem = twin.chain_pem.clone();
+        } else {
+            entry.alias_certs.push(twin.cert_pem.clone());
+        }
+    }
+    for alias in &twin.alias_certs {
+        let current = !entry.cert_pem.is_empty()
+            && certificate_der(alias)? == certificate_der(&entry.cert_pem)?;
+        if !current && !known(entry, alias)? {
+            entry.alias_certs.push(alias.clone());
+        }
+    }
+    for id in &twin.legacy_key_ids {
+        if !entry.legacy_key_ids.contains(id) {
+            entry.legacy_key_ids.push(id.clone());
+        }
+    }
+    Ok(before != (entry.cert_pem.clone(), entry.alias_certs.len(), entry.legacy_key_ids.len()))
+}
+
+fn certificate(pem: &str) -> Result<X509> {
+    X509::from_pem(pem.as_bytes()).map_err(|_| {
+        let _ = openssl::error::ErrorStack::get();
+        SmimeError::InvalidKey("X.509".into())
+    })
+}
+
+fn certificate_der(pem: &str) -> Result<Vec<u8>> {
+    certificate(pem)?
+        .to_der()
+        .map_err(|_| SmimeError::InvalidKey("X.509".into()))
+}
+
+/// Whether certificate `a` is to be used rather than `b`; `None` when their
+/// validity does not tell.
+fn newer(a: &str, b: &str) -> Result<Option<bool>> {
+    use std::cmp::Ordering::Equal;
+    let (a, b) = (certificate(a)?, certificate(b)?);
+    let failed = |_| SmimeError::Internal("certificate dates".into());
+    let now = openssl::asn1::Asn1Time::days_from_now(0).map_err(failed)?;
+    let expired = |c: &X509| c.not_after().compare(&now).map(|o| o.is_lt()).map_err(failed);
+    let (a_expired, b_expired) = (expired(&a)?, expired(&b)?);
+    if a_expired != b_expired {
+        return Ok(Some(b_expired));
+    }
+    for (x, y) in [(a.not_before(), b.not_before()), (a.not_after(), b.not_after())] {
+        let order = x.compare(y).map_err(failed)?;
+        if order != Equal {
+            return Ok(Some(order.is_gt()));
+        }
+    }
+    Ok(None)
+}
+
 /// The raw 32-byte private key of the Ed25519 signing or X25519 encryption
 /// entry.
 pub fn raw_curve_secret(secret_bundle: &[u8], signing: bool) -> Result<Vec<u8>> {

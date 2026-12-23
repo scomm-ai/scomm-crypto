@@ -336,7 +336,8 @@ impl Change<'_> {
 
     /// Adds a staged key. One already here keeps its private key and status;
     /// it gets what it lacks. `replace` takes the new private key when it
-    /// covers everything the old one does.
+    /// covers everything the old one does. An S/MIME key also gets the
+    /// certificates it lacks, and signs with the renewed one.
     fn import(&mut self, op: &Value) -> Result<Value> {
         let staged_id = text(op, "staged")?;
         let staged = stage::key(staged_id)?;
@@ -432,6 +433,16 @@ impl Change<'_> {
                     .all(|fingerprint| held.contains(fingerprint))
             }
         };
+        if staged.family == Family::Smime {
+            // A renewed certificate comes with the key the vault has.
+            let (kept, other, prefer_other) = match replace && covers {
+                true => (private, &current[..], false),
+                false => (&current[..], private, true),
+            };
+            let joined = scomm_smime_cms::join_certificates(kept, other, prefer_other)?
+                .map(SecretBytes::from);
+            return self.set_private(id, joined.as_deref().unwrap_or(kept));
+        }
         if replace && covers {
             self.set_private(id, private)?;
             self.set_passphrase(id, staged);
@@ -439,12 +450,33 @@ impl Change<'_> {
         }
         // A vault an earlier version made has locked OpenPGP keys without
         // their passphrase.
-        if staged.family == Family::OpenPgp && !self.opens(&current, self.passphrase_of(id))? {
+        if !self.opens(&current, self.passphrase_of(id))? {
             if staged.passphrase().is_some() && self.opens(&current, staged.passphrase())? {
                 self.set_passphrase(id, staged);
             } else if covers {
                 self.set_private(id, private)?;
                 self.set_passphrase(id, staged);
+            }
+        }
+        Ok(())
+    }
+
+    /// Certificates `other` has for the S/MIME keys here.
+    fn join_certificates_of(&mut self, other: &VaultPayload) -> Result<()> {
+        for theirs in &other.keys {
+            let id = &theirs.absolute_key_id;
+            let (Some(private), true) = (&theirs.private_key, theirs.family == Family::Smime.name())
+            else {
+                continue;
+            };
+            let Some(ours) = self.private_of(id)? else {
+                continue;
+            };
+            let theirs = b64::decode(private.reveal())
+                .map(SecretBytes::from)
+                .map_err(|_| VaultError::Internal("private key encoding".into()))?;
+            if let Some(joined) = scomm_smime_cms::join_certificates(&ours, &theirs, false)? {
+                self.set_private(id, &SecretBytes::from(joined))?;
             }
         }
         Ok(())
@@ -649,6 +681,7 @@ impl Change<'_> {
         extensions::apply_resolution(&mut incoming, &statuses);
         let merged = merge_payloads(&current, &incoming, &[], &[], 1, 1)?;
         self.payload = merged.payload;
+        self.join_certificates_of(&incoming)?;
         for key in &incoming.keys {
             let purposes: Vec<&str> = key.purpose.iter().map(String::as_str).collect();
             if get_key(&self.payload, &key.absolute_key_id).is_some() {

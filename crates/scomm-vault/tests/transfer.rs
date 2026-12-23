@@ -21,16 +21,23 @@ const PASSWORD: &[u8] = b"correct horse";
 
 /// What a CA does with a request.
 fn issue(csr: &X509Req) -> X509 {
+    issue_for(csr, 9, 0, 365)
+}
+
+/// Valid from the day `from` to the day `to`, counted from today.
+fn issue_for(csr: &X509Req, serial: u32, from: i64, to: i64) -> X509 {
     let ca_key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
     let mut b = X509::builder().unwrap();
     b.set_version(2).unwrap();
-    let serial = BigNum::from_u32(9).unwrap().to_asn1_integer().unwrap();
+    let serial = BigNum::from_u32(serial).unwrap().to_asn1_integer().unwrap();
     b.set_serial_number(&serial).unwrap();
     b.set_subject_name(csr.subject_name()).unwrap();
     b.set_issuer_name(csr.subject_name()).unwrap();
     b.set_pubkey(&csr.public_key().unwrap()).unwrap();
-    b.set_not_before(&Asn1Time::days_from_now(0).unwrap()).unwrap();
-    b.set_not_after(&Asn1Time::days_from_now(365).unwrap()).unwrap();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
+    let day = |n: i64| Asn1Time::from_unix(now + n * 86_400).unwrap();
+    b.set_not_before(&day(from)).unwrap();
+    b.set_not_after(&day(to)).unwrap();
     for extension in csr.extensions().unwrap() {
         b.append_extension(extension).unwrap();
     }
@@ -144,6 +151,12 @@ fn the_key_of_an_older_request_moves_into_the_vault() {
 }
 
 fn rsa_certificate() -> (PKey<Private>, X509) {
+    let (key, csr) = rsa_request();
+    let certificate = issue(&csr);
+    (key, certificate)
+}
+
+fn rsa_request() -> (PKey<Private>, X509Req) {
     let key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
     let mut name = openssl::x509::X509Name::builder().unwrap();
     name.append_entry_by_text("CN", EMAIL).unwrap();
@@ -152,8 +165,70 @@ fn rsa_certificate() -> (PKey<Private>, X509) {
     csr.set_pubkey(&key).unwrap();
     csr.add_extensions(&openssl::stack::Stack::new().unwrap()).unwrap();
     csr.sign(&key, MessageDigest::sha256()).unwrap();
-    let certificate = issue(&csr.build());
-    (key, certificate)
+    (key, csr.build())
+}
+
+/// The certificate a message names must stay with its key, and a renewed one
+/// must be used from now on, whichever arrives first and however.
+#[test]
+fn a_renewed_certificate_joins_the_key_it_was_issued_for() {
+    let (key, csr) = rsa_request();
+    let pem = key.private_key_to_pem_pkcs8().unwrap();
+    let read = |certificate: &X509| {
+        let files = framed(&[&pem, &certificate.to_pem().unwrap()]);
+        let found = stage(None, &json!({"kind": "smime_import"}), &files, b"").unwrap();
+        bundle_of(&found["certificates"][0])
+    };
+    let expired = issue_for(&csr, 1, -800, -400);
+    let old = issue_for(&csr, 2, -300, 60);
+    let renewed = issue_for(&csr, 3, -1, 364);
+    let publics: Vec<String> = [&expired, &old, &renewed]
+        .map(|c| text(&read(c)["public_key"]))
+        .to_vec();
+    let messages: Vec<Vec<u8>> =
+        publics.iter().map(|public| encrypt_smime(&[public], PLAIN)).collect();
+    let signs_with_renewed = |vault: &Vault, id: &str| {
+        let request = json!({"kind": "pkcs12", "key": id});
+        let file = export(&vault.session(), &request, PASSWORD).unwrap();
+        let file = Pkcs12::from_der(&file).unwrap();
+        let held = file.parse2(std::str::from_utf8(PASSWORD).unwrap()).unwrap();
+        assert_eq!(held.cert.unwrap().to_der().unwrap(), renewed.to_der().unwrap());
+        for message in &messages {
+            let opened = vault.decrypt(json!({"family": "smime"}), message).unwrap();
+            assert_eq!(plain(&opened), PLAIN);
+        }
+    };
+
+    for order in [[&old, &renewed, &expired], [&renewed, &expired, &old]] {
+        let mut vault = Vault::new();
+        let mut id = String::new();
+        for certificate in order {
+            id = import_bundle(&mut vault, &read(certificate)).id;
+        }
+        let vault = vault.reopened();
+        assert_eq!(vault.list()["keys"].as_array().unwrap().len(), 1);
+        signs_with_renewed(&vault, &id);
+
+        // Again: nothing is new.
+        let mut vault = vault;
+        let made = read(&old);
+        let mut op = smime_import_op(&made["staged"], &publics[1], "signing");
+        op["purpose"] = json!(["sign", "encrypt"]);
+        assert_eq!(vault.apply(json!([op])).unwrap()["changed"], false);
+    }
+
+    // Renewed on another device, and brought over with a backup.
+    let mut other = Vault::new();
+    import_bundle(&mut other, &read(&renewed));
+    let file = export(&other.session(), &json!({"kind": "backup"}), PASSWORD).unwrap();
+    let mut vault = Vault::new();
+    let id = import_bundle(&mut vault, &read(&old)).id;
+    import_bundle(&mut vault, &read(&expired));
+    let staged = stage(None, &json!({"kind": "backup"}), &file, PASSWORD).unwrap();
+    vault
+        .apply(json!([{"op": "merge_backup", "staged": staged["staged"]}]))
+        .unwrap();
+    signs_with_renewed(&vault.reopened(), &id);
 }
 
 #[test]
