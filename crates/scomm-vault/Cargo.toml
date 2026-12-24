@@ -11,7 +11,7 @@ description = "Opens the key vault (CKVF) and signs and decrypts by key id. Priv
 test-keystore = []
 
 [dependencies]
-ckvf = { git = "https://github.com/scomm-public/ckvf", rev = "4f13221403aa7597f0cafbb64933a87a1a6a8106" }
+ckvf = { git = "https://github.com/scomm-public/ckvf", rev = "4c7743e0fb144091e33466a2dd0678c4b191739d" }
 scomm-prims.workspace = true
 scomm-openpgp-core.workspace = true
 scomm-openpgp-sequoia = { path = "../scomm-openpgp-sequoia", default-features = false }

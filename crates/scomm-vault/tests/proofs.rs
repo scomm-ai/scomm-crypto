@@ -397,7 +397,7 @@ fn the_identity_key_signs_directory_requests_only() {
         let session = vault.session();
         let request = format!(
             "SComm/Pubkey/1/set_keys\nprincipal=0b9c-1f\ntimestamp=1790000000000\n\
-             nonce=AbC_-9\npayload_sha256={}\n",
+             nonce=AbC_-w\npayload_sha256={}\n",
             "0a".repeat(32)
         );
         let signature = msk::sign(&session, "set_keys", request.as_bytes()).unwrap();

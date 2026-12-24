@@ -123,7 +123,7 @@ mod tests {
     fn request(operation: &str) -> String {
         format!(
             "{PROTOCOL}{operation}\nprincipal=0b9c-1f\ntimestamp=1790000000000\n\
-             nonce=AbC_-9\npayload_sha256={}\n",
+             nonce=AbC_-w\npayload_sha256={}\n",
             "0a".repeat(32)
         )
     }
@@ -137,7 +137,8 @@ mod tests {
             good.trim_end().to_string(),
             format!("{good}\n"),
             format!("{good}extra=1\n"),
-            good.replace("nonce=AbC_-9", "nonce=AbC+9"),
+            good.replace("nonce=AbC_-w", "nonce=AbC+9"),
+            good.replace("nonce=AbC_-w", "nonce=AbC_-9"),
             good.replace("0a0a", "0A0a"),
             good.replace("timestamp=1", "timestamp=-1"),
             good.replace("/1/", "/2/"),

@@ -186,7 +186,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "ckvf"
 version = "0.2.0"
-source = "git+https://github.com/scomm-public/ckvf?rev=4f13221403aa7597f0cafbb64933a87a1a6a8106#4f13221403aa7597f0cafbb64933a87a1a6a8106"
+source = "git+https://github.com/scomm-public/ckvf?rev=4c7743e0fb144091e33466a2dd0678c4b191739d#4c7743e0fb144091e33466a2dd0678c4b191739d"
 dependencies = [
  "foreign-types",
  "openssl",
