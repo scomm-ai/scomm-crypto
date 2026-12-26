@@ -7,10 +7,9 @@ Pod::Spec.new do |s|
   s.license          = { :type => 'LGPL-2.0-or-later' }
   s.author           = { 'Scomm.AI' => 'hello@scomm.ai' }
   s.source           = { :path => '.' }
-  s.source_files     = 'Classes/**/*'
+  s.source_files     = 'scomm_crypto_flutter/Sources/scomm_crypto_flutter/**/*'
   s.dependency 'Flutter'
-  s.dependency 'scomm_crypto'
-  s.platform = :ios, '14.0'
+  s.platform = :ios, '15.0'
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }
   s.swift_version = '5.0'
 end
