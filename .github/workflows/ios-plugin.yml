@@ -1,0 +1,44 @@
+name: iOS plugin
+
+# Compiles the Swift code of scomm_crypto_flutter. Nothing else in this
+# repository does, so an error there would first show in the app's iOS build.
+
+on:
+  push:
+    branches: [main, "ci/ios-plugin*"]
+    paths:
+      - ".github/workflows/ios-plugin.yml"
+      - "dart/scomm_crypto_flutter/ios/**"
+  pull_request:
+    paths:
+      - ".github/workflows/ios-plugin.yml"
+      - "dart/scomm_crypto_flutter/ios/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    # Same image and Xcode as the app's release builds.
+    runs-on: xcode-27
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - run: flutter precache --ios
+      - name: Compile
+        run: |
+          xcodebuild -version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          # Without the framework the plugin compiles to a stub.
+          test -d "$sdk/System/Library/Frameworks/ManagedApp.framework"
+          xcrun --sdk iphoneos swiftc -typecheck -swift-version 5 \
+            -module-name scomm_crypto_flutter \
+            -target arm64-apple-ios15.0 -sdk "$sdk" \
+            -F "$FLUTTER_ROOT/bin/cache/artifacts/engine/ios-release/Flutter.xcframework/ios-arm64" \
+            dart/scomm_crypto_flutter/ios/scomm_crypto_flutter/Sources/scomm_crypto_flutter/*.swift

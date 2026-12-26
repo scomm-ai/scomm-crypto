@@ -46,7 +46,7 @@ public final class ScommCryptoFlutterPlugin: NSObject, FlutterPlugin {
         let provider = ManagedAppIdentitiesProvider()
         do {
           // The first value is the current list; later values are updates.
-          for try await ids in provider.identifiers {
+          for try await ids in await provider.identifiers {
             for id in ids {
               if let identity = try? await provider.identity(withIdentifier: id) {
                 found.append(identity)
