@@ -56,6 +56,10 @@ read by its own key type (RSA, EC, X25519) instead of as RSA, a certificate
 the engine cannot encrypt to is refused as a recipient without an encryption
 key, and `scomm_smime_cert_info` says `can_encrypt`.
 
+S/MIME ABI 27 adds no call. Mail can be encrypted to certificates with an
+ML-KEM-768 or ML-KEM-1024 key (RFC 9935, RFC 9936), recipient records gain the
+kind `kemri`, and `scomm_smime_cert_info` says `can_sign`.
+
 | File | Source | Content |
 |---|---|---|
 | `exports.txt` | `dumpbin /exports`, `nm -D` | The 104 `scomm_*` symbols of the built library |
