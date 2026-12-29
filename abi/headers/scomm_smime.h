@@ -58,6 +58,8 @@ int32_t scomm_smime_verify_detached(
     uint8_t **json_out, size_t *json_len);
 
 /* ABI 3. Certificate details JSON; PEM or DER input. */
+/* ABI 26: the JSON gains can_encrypt: this engine can encrypt mail to the
+   certificate and its usages allow it. */
 int32_t scomm_smime_cert_info(
     const uint8_t *cert, size_t cert_len,
     uint8_t **json_out, size_t *json_len);

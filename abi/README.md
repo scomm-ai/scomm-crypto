@@ -51,6 +51,11 @@ the results: `signatures` (OpenPGP) and `signers` (S/MIME), the validity
 and error codes 14 (OpenPGP) and 18 (S/MIME) for a failed integrity check (114
 and 218 from the vault calls).
 
+S/MIME ABI 26 adds no call. A plain PEM certificate given as a recipient is
+read by its own key type (RSA, EC, X25519) instead of as RSA, a certificate
+the engine cannot encrypt to is refused as a recipient without an encryption
+key, and `scomm_smime_cert_info` says `can_encrypt`.
+
 | File | Source | Content |
 |---|---|---|
 | `exports.txt` | `dumpbin /exports`, `nm -D` | The 104 `scomm_*` symbols of the built library |
