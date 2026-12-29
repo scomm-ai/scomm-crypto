@@ -335,6 +335,7 @@ impl SmimeProvider for CmsSmime {
                 .find(|e| {
                     e.alg.eq_ignore_ascii_case(ALG_MLKEM1024_X448)
                         || e.alg.eq_ignore_ascii_case(ALG_MLKEM_HYBRID)
+                        || is_mlkem_alone(&e.alg)
                 })
                 .cloned();
             let rsa = bundle

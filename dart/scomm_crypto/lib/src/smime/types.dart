@@ -564,6 +564,7 @@ class SmimeCertificateInfo {
     this.crlUrls = const [],
     this.caIssuerUrls = const [],
     this.canEncrypt = false,
+    this.canSign = false,
   });
 
   final int version;
@@ -607,6 +608,9 @@ class SmimeCertificateInfo {
   /// its key type and its usages allow it (ABI 26).
   final bool canEncrypt;
 
+  /// Whether its key may sign mail, by key type and key usage (ABI 27).
+  final bool canSign;
+
   factory SmimeCertificateInfo.fromJson(Map<String, dynamic> json) {
     DateTime time(Object? v) => DateTime.fromMillisecondsSinceEpoch(
       ((v as num?) ?? 0).toInt() * 1000,
@@ -636,6 +640,7 @@ class SmimeCertificateInfo {
       crlUrls: _strings(json['crl_urls']),
       caIssuerUrls: _strings(json['ca_issuer_urls']),
       canEncrypt: json['can_encrypt'] as bool? ?? false,
+      canSign: json['can_sign'] as bool? ?? false,
     );
   }
 }

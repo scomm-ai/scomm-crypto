@@ -86,4 +86,7 @@ pub use types::*;
 /// 26: a plain PEM certificate is read by its own key type instead of as RSA,
 ///     so mail can be encrypted to X25519 certificates; certificate details
 ///     say `can_encrypt`.
-pub const ABI_VERSION: u32 = 26;
+/// 27: mail can be encrypted to certificates with an ML-KEM-768 or
+///     ML-KEM-1024 key (RFC 9935, RFC 9936); recipient records gain the kind
+///     `kemri`; certificate details say `can_sign`.
+pub const ABI_VERSION: u32 = 27;

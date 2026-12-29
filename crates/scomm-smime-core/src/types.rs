@@ -94,6 +94,11 @@ pub fn is_pqc_catalog(name: &str) -> bool {
         || n.starts_with("pqc-")
 }
 
+/// An ML-KEM key alone, never one of Scomm's hybrid pairs.
+pub fn is_mlkem_alone(alg: &str) -> bool {
+    alg == ALG_MLKEM768 || alg == ALG_MLKEM1024
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SmimeKeyInfo {
     pub identities: Vec<SmimeCertInfo>,
@@ -388,6 +393,10 @@ pub const ALG_MLDSA87: &str = "pqc-mldsa87";
 /// S/MIME ABI 24, "High": `id-MLKEM1024-X448-SHA3-256` encryption entry
 /// (draft-ietf-lamps-pq-composite-kem-24).
 pub const ALG_MLKEM1024_X448: &str = "smime-mlkem1024-x448";
+/// ABI 27: another person's certificate with an ML-KEM key alone (RFC 9935),
+/// encrypted to as RFC 9936 says. Scomm never makes such a key.
+pub const ALG_MLKEM768: &str = "smime-mlkem768";
+pub const ALG_MLKEM1024: &str = "smime-mlkem1024";
 /// Sign with the S3 hybrid pair: a classical SignerInfo and an ML-DSA-65
 /// one (audit 2026-12-08). ABI 16.
 pub const ALG_HYBRID_MLDSA65: &str = "smime-hybrid-mldsa65";

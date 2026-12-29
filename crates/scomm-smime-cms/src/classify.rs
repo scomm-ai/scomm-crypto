@@ -391,6 +391,11 @@ unsafe fn recipient_records(
             );
             vec![record("kekri", id.cast(), std::ptr::null_mut(), std::ptr::null_mut(), alg)]
         }
+        // CMS_RECIPINFO_KEM: a standard ML-KEM recipient (RFC 9629).
+        5 => vec![RecipientRecord {
+            kind: "kemri",
+            ..Default::default()
+        }],
         _ => vec![RecipientRecord {
             kind: "other",
             ..Default::default()

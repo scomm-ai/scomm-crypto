@@ -156,7 +156,12 @@ pub(crate) fn encryption_alg<T: openssl::pkey::HasPublic>(
         Id::RSA => Some(ALG_RSA_OAEP),
         Id::EC => crate::ec::Curve::from_key(key).ok().map(|c| c.encryption()),
         Id::X25519 => Some(ALG_X25519),
-        _ => None,
+        _ => match crate::certinfo::mlkem(key) {
+            Some("ml-kem-768") => Some(ALG_MLKEM768),
+            Some("ml-kem-1024") => Some(ALG_MLKEM1024),
+            // ML-KEM-512 is refused (owner decision, 2026-12-29).
+            _ => None,
+        },
     }
 }
 

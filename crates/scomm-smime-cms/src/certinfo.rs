@@ -9,7 +9,7 @@ use foreign_types::ForeignTypeRef;
 use openssl::asn1::{Asn1Time, Asn1TimeRef};
 use openssl::hash::MessageDigest;
 use openssl::nid::Nid;
-use openssl::pkey::{Id, PKeyRef, Public};
+use openssl::pkey::{HasPublic, Id, PKeyRef, Public};
 use openssl::x509::{X509NameRef, X509};
 use openssl_sys as ffi;
 use scomm_smime_core::*;
@@ -55,6 +55,8 @@ pub struct CertInfo {
     pub ca_issuer_urls: Vec<String>,
     /// Whether mail can be encrypted to this certificate (ABI 26).
     pub can_encrypt: bool,
+    /// Whether its key may sign mail, by key type and key usage (ABI 27).
+    pub can_sign: bool,
 }
 
 /// `KU_*` bits from `openssl/x509v3.h`, in the Dart parser's order.
@@ -269,9 +271,24 @@ pub(crate) fn key_algorithm(cert: &X509, key: &PKeyRef<Public>) -> (String, u32)
         _ if unsafe { ffi::EVP_PKEY_is_a(key.as_ptr(), c"ML-DSA-65".as_ptr()) } == 1 => {
             ("ml-dsa-65".to_string(), key.bits())
         }
-        // As the Dart parser: the SPKI algorithm OID, no size.
-        _ => (spki_algorithm_oid(cert), 0),
+        // Otherwise as the Dart parser: the SPKI algorithm OID, no size.
+        _ => mlkem(key).map_or_else(
+            || (spki_algorithm_oid(cert), 0),
+            |name| (name.to_string(), key.bits()),
+        ),
     }
+}
+
+/// The name of an ML-KEM key (RFC 9935), or `None` for any other key.
+pub(crate) fn mlkem<T: HasPublic>(key: &PKeyRef<T>) -> Option<&'static str> {
+    [
+        (c"ML-KEM-512", "ml-kem-512"),
+        (c"ML-KEM-768", "ml-kem-768"),
+        (c"ML-KEM-1024", "ml-kem-1024"),
+    ]
+    .into_iter()
+    .find(|(name, _)| unsafe { ffi::EVP_PKEY_is_a(key.as_ptr(), name.as_ptr()) } == 1)
+    .map(|(_, name)| name)
 }
 
 /// Whether mail can be encrypted to this certificate: this engine writes to
@@ -286,9 +303,22 @@ fn can_encrypt(key: &PKeyRef<Public>, usages: &[String], extended: &[String]) ->
     let usage = match key.id() {
         Id::RSA => usages.is_empty() || names("Key Encipherment"),
         Id::EC => names("Key Agreement"),
+        // RFC 9935 section 5: key encipherment and nothing else.
+        _ if mlkem(key).is_some() => usages.is_empty() || names("Key Encipherment"),
         _ => usages.is_empty() || names("Key Agreement"),
     };
     mail && usage && crate::bundle::encryption_alg(key).is_some()
+}
+
+/// Whether the key may sign mail: its usage says so, or none is listed and the
+/// key is not of a type that only encrypts.
+fn can_sign(key: &PKeyRef<Public>, usages: &[String]) -> bool {
+    let only_encrypts = matches!(key.id(), Id::X25519 | Id::X448) || mlkem(key).is_some();
+    !only_encrypts
+        && (usages.is_empty()
+            || usages
+                .iter()
+                .any(|u| u == "Digital Signature" || u == "Non Repudiation"))
 }
 
 /// Details of one certificate, PEM or DER.
@@ -344,6 +374,7 @@ pub fn cert_info(input: &[u8]) -> Result<CertInfo> {
         spki_sha256_hex: spki_fingerprint(&key)?,
         is_self_signed: !issuer_der.is_empty() && issuer_der == subject_der,
         can_encrypt: can_encrypt(&key, &key_usages, &extended_key_usages),
+        can_sign: can_sign(&key, &key_usages),
         key_usages,
         extended_key_usages,
         subject_key_identifier: cert.subject_key_id().map(|s| upper_hex(s.as_slice())),

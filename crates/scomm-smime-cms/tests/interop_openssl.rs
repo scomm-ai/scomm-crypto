@@ -353,3 +353,29 @@ fn scomm_to_openssl() {
 
     m.finish("Scomm to OpenSSL");
 }
+
+/// RFC 9936: the OpenSSL program opens Scomm's mail to an ML-KEM certificate.
+#[test]
+fn scomm_to_openssl_mlkem() {
+    let Some(cli) = Cli::start("mlkem") else { return };
+    let version = String::from_utf8(cli.try_run(&["version"]).unwrap()).unwrap();
+    if !version.starts_with("OpenSSL 4.") {
+        println!("skipped: {version} has no KEMRecipientInfo");
+        return;
+    }
+    cli.make_identities();
+    let mut m = Matrix::default();
+    for name in ["ML-KEM-768", "ML-KEM-1024"] {
+        let (key, public, cert) = (format!("{name}.key"), format!("{name}.pub"), format!("{name}.crt"));
+        cli.run(&["genpkey", "-algorithm", name, "-out", &key]);
+        cli.run(&["pkey", "-in", &key, "-pubout", "-out", &public]);
+        cli.run(&["x509", "-new", "-subj", "/CN=kem@example.com", "-force_pubkey", &public, "-CA", "ed25519.crt", "-CAkey", "ed25519.key", "-days", "30", "-out", &cert]);
+        let der = engine()
+            .encrypt(MSG, &[&cli.read(&cert)], &EncryptOptions { armored: false })
+            .expect("encrypt");
+        cli.write("k.cms", &der);
+        let opened = cli.try_run(&["cms", "-decrypt", "-binary", "-inform", "DER", "-in", "k.cms", "-recip", &cert, "-inkey", &key]);
+        m.case(name, Works, opened.and_then(|out| if out == MSG { Ok(()) } else { Err("wrong plaintext".into()) }));
+    }
+    m.finish("Scomm to OpenSSL, ML-KEM");
+}

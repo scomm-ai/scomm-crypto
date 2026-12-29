@@ -219,7 +219,9 @@ impl Scheme {
         match self {
             Scheme::X25519 => alg == ALG_X25519,
             Scheme::MlKem768X25519 | Scheme::X25519MlKem768 => {
-                is_pqc_catalog(alg) && !alg.eq_ignore_ascii_case(ALG_MLKEM1024_X448)
+                is_pqc_catalog(alg)
+                    && !alg.eq_ignore_ascii_case(ALG_MLKEM1024_X448)
+                    && !is_mlkem_alone(alg)
             }
             Scheme::MlKem1024X448 => alg.eq_ignore_ascii_case(ALG_MLKEM1024_X448),
         }
@@ -888,8 +890,8 @@ fn add_recipient(cms: &CmsContentInfo, r: &Recipient) -> Result<Written> {
     })
 }
 
-/// RSA-OAEP-SHA256 key transport, or RFC 5753 ECDH key agreement with
-/// curve-matched SHA-256/384/512 and AES-256 key wrap.
+/// RSA-OAEP-SHA256 key transport, RFC 5753 ECDH key agreement with
+/// curve-matched SHA-256/384/512 and AES-256 key wrap, or ML-KEM (RFC 9936).
 unsafe fn add_certificate_recipient(cms: &CmsContentInfo, cert: &X509) -> Result<()> {
     let ri = CMS_add1_recipient_cert(cms.as_ptr(), cert.as_ptr(), CMS_KEY_PARAM);
     if ri.is_null() {
@@ -907,6 +909,15 @@ unsafe fn add_certificate_recipient(cms: &CmsContentInfo, cert: &X509) -> Result
             return Err(ossl_failed(SmimeError::Internal("ECDH recipient".into())));
         }
         return Ok(());
+    }
+    // KEMRecipientInfo (RFC 9629), written whole by OpenSSL with the key
+    // derivation and key wrap RFC 9936 asks for.
+    if crate::certinfo::mlkem(&key).is_some() {
+        // A bundle may label the certificate as another type; its key decides.
+        return match crate::bundle::encryption_alg(&key) {
+            Some(_) => Ok(()),
+            None => Err(SmimeError::InvalidKey("ML-KEM-512 recipient".into())),
+        };
     }
     let der = cert.to_der().unwrap_or_default();
     if WRITE.with_borrow(|w| w.rsa_pkcs1_v15.contains(&der)) {
@@ -1142,6 +1153,7 @@ pub fn with_write_options<R>(options: WriteOptions, f: impl FnOnce() -> R) -> R 
 pub(crate) fn encrypt_entries(plaintext: &[u8], entries: &[&KeyEntry]) -> Result<Vec<u8>> {
     let standard = entries.iter().any(|e| {
         has_x25519_certificate(e)
+            || is_mlkem_alone(&e.alg)
             || Scheme::WRITTEN.into_iter().all(|s| !s.matches_entry(&e.alg))
                 && (e.alg.contains("rsa") || crate::ec::Curve::from_encryption(&e.alg).is_some())
     });
@@ -1170,7 +1182,9 @@ pub(crate) fn encrypt_entries_with(
             x25519.push(certificate(e)?);
         } else if let Some(scheme) = Scheme::WRITTEN.into_iter().find(|s| s.matches_entry(&e.alg)) {
             publics.push((scheme, b64_decode(&e.spki_b64)?));
-        } else if (e.alg.contains("rsa") || crate::ec::Curve::from_encryption(&e.alg).is_some())
+        } else if (e.alg.contains("rsa")
+            || is_mlkem_alone(&e.alg)
+            || crate::ec::Curve::from_encryption(&e.alg).is_some())
             && !e.cert_pem.is_empty()
         {
             rsa.push(certificate(e)?);
