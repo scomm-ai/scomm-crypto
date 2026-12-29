@@ -83,4 +83,7 @@ pub use types::*;
 ///     the chain (`trust_source`); chain `refused-by-system`; error 18
 ///     (integrity check failed); certificate details carry all
 ///     `email_addresses`.
-pub const ABI_VERSION: u32 = 25;
+/// 26: a plain PEM certificate is read by its own key type instead of as RSA,
+///     so mail can be encrypted to X25519 certificates; certificate details
+///     say `can_encrypt`.
+pub const ABI_VERSION: u32 = 26;

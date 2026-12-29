@@ -73,13 +73,14 @@ impl KeyBundle {
                 return Ok(bundle);
             }
         }
-        // Single PEM cert or PKCS#8 treated as a classical RSA blob.
+        // A single PEM certificate is labelled by its own key. A PKCS#8 key is
+        // treated as a classical RSA blob.
         let text = String::from_utf8_lossy(bytes);
         if text.contains("BEGIN CERTIFICATE") || text.contains("BEGIN PRIVATE KEY") {
             return Ok(KeyBundle {
                 v: 1,
                 entries: vec![KeyEntry {
-                    alg: ALG_RSA_OAEP.to_string(),
+                    alg: certificate_alg(&text),
                     purpose: "encryption".into(),
                     cert_pem: text.to_string(),
                     spki_b64: String::new(),
@@ -120,6 +121,42 @@ impl KeyBundle {
 
     pub fn signing_entries(&self) -> impl Iterator<Item = &KeyEntry> {
         self.entries.iter().filter(|e| e.purpose == "signing")
+    }
+}
+
+/// The entry algorithm for a plain PEM certificate. A key this engine cannot
+/// encrypt to keeps its own name, which no encryption writer matches, so the
+/// recipient is refused as one without an encryption key.
+fn certificate_alg(pem: &str) -> String {
+    let cert = if pem.contains("PRIVATE KEY") {
+        None
+    } else {
+        openssl::x509::X509::from_pem(pem.as_bytes()).ok()
+    };
+    let key = cert.as_ref().and_then(|c| c.public_key().ok());
+    let alg = match (&cert, &key) {
+        (Some(cert), Some(key)) => encryption_alg(key)
+            .map_or_else(|| crate::certinfo::key_algorithm(cert, key).0, str::to_string),
+        // A certificate whose key OpenSSL cannot read.
+        (Some(_), None) => "unknown".to_string(),
+        // Not a certificate: the RSA reader reports what is wrong with it.
+        (None, _) => ALG_RSA_OAEP.to_string(),
+    };
+    let _ = openssl::error::ErrorStack::get();
+    alg
+}
+
+/// The algorithm this engine encrypts with to a certificate holding `key`, or
+/// `None` when it cannot. A new certificate key type is added here.
+pub(crate) fn encryption_alg<T: openssl::pkey::HasPublic>(
+    key: &openssl::pkey::PKeyRef<T>,
+) -> Option<&'static str> {
+    use openssl::pkey::Id;
+    match key.id() {
+        Id::RSA => Some(ALG_RSA_OAEP),
+        Id::EC => crate::ec::Curve::from_key(key).ok().map(|c| c.encryption()),
+        Id::X25519 => Some(ALG_X25519),
+        _ => None,
     }
 }
 

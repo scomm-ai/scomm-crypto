@@ -9,7 +9,7 @@ use foreign_types::ForeignTypeRef;
 use openssl::asn1::{Asn1Time, Asn1TimeRef};
 use openssl::hash::MessageDigest;
 use openssl::nid::Nid;
-use openssl::pkey::Id;
+use openssl::pkey::{Id, PKeyRef, Public};
 use openssl::x509::{X509NameRef, X509};
 use openssl_sys as ffi;
 use scomm_smime_core::*;
@@ -53,6 +53,8 @@ pub struct CertInfo {
     /// AIA CA Issuers URLs (ABI 17): where the issuer's certificate can be
     /// fetched when a message leaves it out.
     pub ca_issuer_urls: Vec<String>,
+    /// Whether mail can be encrypted to this certificate (ABI 26).
+    pub can_encrypt: bool,
 }
 
 /// `KU_*` bits from `openssl/x509v3.h`, in the Dart parser's order.
@@ -251,18 +253,9 @@ pub(crate) fn common_name(cert: &openssl::x509::X509Ref) -> Option<String> {
     name_value(cert.subject_name(), Nid::COMMONNAME)
 }
 
-/// Details of one certificate, PEM or DER.
-pub fn cert_info(input: &[u8]) -> Result<CertInfo> {
-    let cert = if input.trim_ascii_start().starts_with(b"-----BEGIN") {
-        X509::from_pem(input)
-    } else {
-        X509::from_der(input)
-    }
-    .map_err(|_| ossl_failed(SmimeError::InvalidKey("certificate".into())))?;
-    let key = cert
-        .public_key()
-        .map_err(|_| ossl_failed(SmimeError::InvalidKey("certificate key".into())))?;
-    let (algorithm, bits) = match key.id() {
+/// The key algorithm's display name and its size in bits.
+pub(crate) fn key_algorithm(cert: &X509, key: &PKeyRef<Public>) -> (String, u32) {
+    match key.id() {
         Id::RSA => ("rsaEncryption".to_string(), key.bits()),
         Id::EC => match key.bits() {
             256 => ("ecdsa-secp256r1".to_string(), 256),
@@ -277,8 +270,39 @@ pub fn cert_info(input: &[u8]) -> Result<CertInfo> {
             ("ml-dsa-65".to_string(), key.bits())
         }
         // As the Dart parser: the SPKI algorithm OID, no size.
-        _ => (spki_algorithm_oid(&cert), 0),
+        _ => (spki_algorithm_oid(cert), 0),
+    }
+}
+
+/// Whether mail can be encrypted to this certificate: this engine writes to
+/// its key type, and its key usage and extended key usage allow it. An EC
+/// certificate must name key agreement, because the same key type also signs.
+fn can_encrypt(key: &PKeyRef<Public>, usages: &[String], extended: &[String]) -> bool {
+    let names = |usage: &str| usages.iter().any(|u| u == usage);
+    let mail = extended.is_empty()
+        || extended
+            .iter()
+            .any(|u| u == "E-mail Protection" || u == "2.5.29.37.0");
+    let usage = match key.id() {
+        Id::RSA => usages.is_empty() || names("Key Encipherment"),
+        Id::EC => names("Key Agreement"),
+        _ => usages.is_empty() || names("Key Agreement"),
     };
+    mail && usage && crate::bundle::encryption_alg(key).is_some()
+}
+
+/// Details of one certificate, PEM or DER.
+pub fn cert_info(input: &[u8]) -> Result<CertInfo> {
+    let cert = if input.trim_ascii_start().starts_with(b"-----BEGIN") {
+        X509::from_pem(input)
+    } else {
+        X509::from_der(input)
+    }
+    .map_err(|_| ossl_failed(SmimeError::InvalidKey("certificate".into())))?;
+    let key = cert
+        .public_key()
+        .map_err(|_| ossl_failed(SmimeError::InvalidKey("certificate key".into())))?;
+    let (algorithm, bits) = key_algorithm(&cert, &key);
     let digest = |md| {
         cert.digest(md)
             .map(|d| upper_hex(&d))
@@ -294,6 +318,7 @@ pub fn cert_info(input: &[u8]) -> Result<CertInfo> {
             .map(|(_, name)| name.to_string())
             .collect()
     };
+    let extended_key_usages = extended_key_usages(&cert);
     let san_email = cert
         .subject_alt_names()
         .and_then(|names| names.iter().find_map(|n| n.email().map(str::to_string)));
@@ -318,8 +343,9 @@ pub fn cert_info(input: &[u8]) -> Result<CertInfo> {
         sha256_hex: digest(MessageDigest::sha256())?,
         spki_sha256_hex: spki_fingerprint(&key)?,
         is_self_signed: !issuer_der.is_empty() && issuer_der == subject_der,
+        can_encrypt: can_encrypt(&key, &key_usages, &extended_key_usages),
         key_usages,
-        extended_key_usages: extended_key_usages(&cert),
+        extended_key_usages,
         subject_key_identifier: cert.subject_key_id().map(|s| upper_hex(s.as_slice())),
         email_addresses: crate::trust::cert_emails(&cert),
         email_address: san_email

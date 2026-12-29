@@ -164,6 +164,9 @@ void main() {
     expect(i.subjectKeyIdentifier, isNull);
     expect(i.emailAddress, 'carol@example.com');
     expect(i.spkiSha256Hex, 'cc' * 32);
+    // An engine before ABI 26 does not say.
+    expect(i.canEncrypt, isFalse);
+    expect(SmimeCertificateInfo.fromJson({'can_encrypt': true}).canEncrypt, isTrue);
   });
 
   test('key info carries legacy key IDs', () {

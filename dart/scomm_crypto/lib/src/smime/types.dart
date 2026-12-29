@@ -563,6 +563,7 @@ class SmimeCertificateInfo {
     this.ocspUrls = const [],
     this.crlUrls = const [],
     this.caIssuerUrls = const [],
+    this.canEncrypt = false,
   });
 
   final int version;
@@ -602,6 +603,10 @@ class SmimeCertificateInfo {
   /// certificate can be fetched (ABI 17).
   final List<String> caIssuerUrls;
 
+  /// Whether mail can be encrypted to this certificate: the engine writes to
+  /// its key type and its usages allow it (ABI 26).
+  final bool canEncrypt;
+
   factory SmimeCertificateInfo.fromJson(Map<String, dynamic> json) {
     DateTime time(Object? v) => DateTime.fromMillisecondsSinceEpoch(
       ((v as num?) ?? 0).toInt() * 1000,
@@ -630,6 +635,7 @@ class SmimeCertificateInfo {
       ocspUrls: _strings(json['ocsp_urls']),
       crlUrls: _strings(json['crl_urls']),
       caIssuerUrls: _strings(json['ca_issuer_urls']),
+      canEncrypt: json['can_encrypt'] as bool? ?? false,
     );
   }
 }

@@ -24,7 +24,7 @@ impl Curve {
         }
     }
 
-    fn encryption(self) -> &'static str {
+    pub(crate) fn encryption(self) -> &'static str {
         match self {
             Self::P256 => ALG_ECDH_P256,
             Self::P384 => ALG_ECDH_P384,
