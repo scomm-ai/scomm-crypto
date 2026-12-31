@@ -245,6 +245,34 @@ fn signing_time_is_fixed() {
     assert!(signature.windows(13).any(|w| w == b"270115080000Z"));
 }
 
+/// Without the key's answer OpenSSL opens the content with a random key, and
+/// about 1 in 256 of those give valid AES-CBC padding. That garbage is never
+/// the message: every pass must still ask the key.
+#[test]
+fn an_unanswered_request_never_gives_a_message() {
+    let key = rsa();
+    let cert = cert_for(&key, "extpending@example.com");
+    let der = cert.to_der().unwrap();
+    let message = envelope_to(&cert);
+    for i in 0..4000 {
+        match ext_decrypt(&message, &der, &[]).unwrap() {
+            ExtOutcome::Needs(r) => assert_eq!(r.len(), 1),
+            ExtOutcome::Done(_) => panic!("pass {i} did not ask the key"),
+        }
+    }
+}
+
+/// The key opened nothing. A wrong content key has valid AES-CBC padding about
+/// 1 time in 256, and implicit rejection must not tell that apart (N1), so
+/// the result is "wrong key" or, rarely, bytes that are not the message.
+fn assert_not_opened(r: Result<ExtOutcome<DecryptResult>>) {
+    match r {
+        Err(SmimeError::WrongPrivateKey) => {}
+        Ok(ExtOutcome::Done(r)) => assert_ne!(r.plaintext, BODY),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// A wrong answer does not produce a message.
 #[test]
 fn a_wrong_answer_fails() {
@@ -264,10 +292,7 @@ fn a_wrong_answer_fails() {
             input: r.input,
         })
         .collect();
-    assert!(matches!(
-        ext_decrypt(&message, &der, &wrong),
-        Err(SmimeError::WrongPrivateKey)
-    ));
+    assert_not_opened(ext_decrypt(&message, &der, &wrong));
 }
 
 /// The key refused the padding (an empty answer): the engine continues with
@@ -292,10 +317,7 @@ fn bad_padding_answer_is_wrong_key() {
             input: r.input,
         })
         .collect();
-    assert!(matches!(
-        ext_decrypt(&message, &der, &empty),
-        Err(SmimeError::WrongPrivateKey)
-    ));
+    assert_not_opened(ext_decrypt(&message, &der, &empty));
 }
 
 /// An empty answer is accepted only for an RSA PKCS #1 v1.5 decryption.

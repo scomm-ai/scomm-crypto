@@ -291,7 +291,7 @@ pub(crate) fn decrypt(
 /// Opens a standard enveloped message with one key a provider holds and its
 /// certificate (`add-windows-certificate-store-keys` D1). `Ok(None)` when
 /// no recipient names the certificate or the key could not open it; the
-/// provider's own status says which.
+/// provider's own status says which. Clear that status before the call.
 pub(crate) fn decrypt_with_pkey(
     der: &[u8],
     key: &openssl::pkey::PKeyRef<openssl::pkey::Private>,
@@ -303,5 +303,17 @@ pub(crate) fn decrypt_with_pkey(
         let _ = ErrorStack::get();
         return Ok(None);
     }
-    unsafe { release_plaintext(&cms) }.map(Some)
+    #[allow(unused_mut)]
+    let mut plaintext = unsafe { release_plaintext(&cms) }?;
+    // OpenSSL hides a failed key operation and opens the content with a
+    // random key, which has valid AES-CBC padding about 1 time in 256: with a
+    // failed operation the plaintext is garbage. The provider reports no
+    // failure for bad RSA PKCS #1 v1.5 padding (N1), so this tells nothing
+    // about it.
+    #[cfg(extkeys)]
+    if crate::extkey::key_operation_failed() {
+        crate::wipe(&mut plaintext);
+        return Err(SmimeError::WrongPrivateKey);
+    }
+    Ok(Some(plaintext))
 }
