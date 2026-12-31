@@ -1,4 +1,4 @@
-rust exports: 105; in headers: 85; bound in Dart: 103
+rust exports: 106; in headers: 86; bound in Dart: 104
 NOT IN HEADER: scomm_openpgp_verify_detached
 NOT IN HEADER: scomm_prims_aes256gcm_decrypt
 NOT IN HEADER: scomm_prims_aes256gcm_encrypt

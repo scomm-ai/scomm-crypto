@@ -258,6 +258,12 @@ int32_t scomm_smime_extkey_decrypt_v2(const uint8_t *cert, size_t cert_len,
 int32_t scomm_smime_os_public_certificates_v1(const uint8_t *email, size_t email_len,
     uint8_t **json_out, size_t *json_len);
 
+/* ABI 28: the opaque form (smime-type=signed-data) of the detached SignedData
+ * `signature` over `content`. The signature stays as it is and is not checked;
+ * anything else fails as a malformed message. */
+int32_t scomm_smime_attach_content_v1(const uint8_t *signature, size_t signature_len,
+    const uint8_t *content, size_t content_len, uint8_t **out, size_t *out_len);
+
 #ifdef __cplusplus
 }
 #endif
