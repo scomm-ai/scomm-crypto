@@ -1,19 +1,23 @@
 # Prebuilt `scomm_crypto` libraries
 
-CI builds these cdylibs and commits them here. App builds copy the file for the
-host triple from the pinned revision. They do not compile OpenSSL or download
-anything, so pin a revision that CI has published.
+The built libraries are files of a GitHub Release, not of this repository. CI
+(`.github/workflows/prebuilt.yml`) builds the complete set, uploads it, checks
+that every file downloads, and then commits `libraries.sha256`: the name of the
+Release and the SHA-256 of each library.
 
-One library holds OpenPGP, S/MIME and the shared primitives. Its exported
-symbols (`scomm_openpgp_*`, `scomm_prims_*`, `scomm_smime_*`) are the same as
-in the former `scomm_openpgp` library; only the file name changed.
+An app build downloads the library for its target into `prebuilt/<triple>/`
+(ignored by git), checks the hash on every build, and stops when it does not
+match. So a pinned revision still names the exact binary. The builds do not
+compile OpenSSL.
 
-**Not yet published.** The `scomm_openpgp` binaries that the scomm-openpgp CI
-committed were removed from this folder when the library was renamed (they
-remain in the history). The first `prebuilt.yml` run on `main` fills it again.
+- **Pin a "Publish prebuilt" commit.** Other commits still name the libraries of
+  an earlier one.
+- **Never delete or change a `prebuilt-...` Release.** App versions that pin it
+  could not be built again.
+- `SCOMM_CRYPTO_RELEASE_URL` replaces the download address, for a mirror or a
+  test (not on iOS). The hash still has to match.
 
-iOS is not a loose dylib. CI wraps the device and simulator slices into
-`dart/scomm_crypto/ios/scomm_crypto/Frameworks/libscomm_crypto.xcframework`.
+One library holds OpenPGP, S/MIME, the key vault and the shared primitives.
 
 | Triple | File |
 | --- | --- |
@@ -29,5 +33,10 @@ iOS is not a loose dylib. CI wraps the device and simulator slices into
 | `i686-linux-android` | `libscomm_crypto.so` |
 | `aarch64-linux-android` | `libscomm_crypto.so` |
 | `armv7-linux-androideabi` | `libscomm_crypto.so` |
-| `aarch64-apple-ios` | `dart/scomm_crypto/ios/scomm_crypto/Frameworks/libscomm_crypto.xcframework` (device slice) |
-| `aarch64-apple-ios-sim` | same xcframework (simulator slice) |
+
+In a Release each file is named `<triple>-<file>`.
+
+iOS is not a loose dylib. CI wraps the device and simulator slices into
+`ios-xcframework-libscomm_crypto.xcframework.zip`. Swift Package Manager
+downloads and checks it: CI writes its address and checksum into
+`dart/scomm_crypto/ios/scomm_crypto/Package.swift`. CocoaPods is not supported.

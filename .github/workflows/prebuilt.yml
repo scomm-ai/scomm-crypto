@@ -329,8 +329,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
-      # Into its own folder: next to the committed libraries, a target whose
-      # build is missing would look built and stay at an older version.
       - uses: actions/download-artifact@v4
         with:
           path: fresh
@@ -363,47 +361,37 @@ jobs:
           IOS: ${{ needs.select.outputs.ios }}
         run: |
           python3 << 'PY'
-          import json, os, pathlib, shutil, sys
+          import json, os, pathlib, sys
           want = [(t, "libscomm_crypto.so") for t in json.loads(os.environ["ANDROID"])]
           want += [(r["target"], r["lib"]) for r in json.loads(os.environ["DESKTOP"])]
           if json.loads(os.environ["IOS"]):
               want.append(("ios-xcframework", "Info.plist"))
+          fresh = pathlib.Path("fresh")
+          if not fresh.is_dir():
+              sys.exit("nothing was built")
           missing = [f"{t}/{lib}" for t, lib in want
-                     if not any(pathlib.Path("fresh", t).rglob(lib))]
+                     if not any((fresh / t).rglob(lib))]
           if missing:
               sys.exit("missing selected libraries: " + ", ".join(missing))
-          for new in sorted(pathlib.Path("fresh").iterdir()):
-              old = pathlib.Path("prebuilt", new.name)
-              shutil.rmtree(old, ignore_errors=True)
-              shutil.move(new, old)
-              print("new:", new.name)
           PY
-      - name: Commit libraries
+      # Upload first, commit second: a commit must never name a file that is not
+      # online. The tag is new for every attempt, so no published file changes.
+      - name: Publish the Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="prebuilt-${GITHUB_SHA::12}-${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          python3 scripts/prebuilt_release.py stage --fresh fresh --out release --tag "$tag"
+          gh release create "$tag" release/* --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "$tag" \
+            --notes "Built scomm_crypto libraries (LGPL-2.0-or-later) from commit $GITHUB_SHA. App builds download them. Do not delete or change this Release."
+          python3 scripts/prebuilt_release.py verify
+      - name: Commit the hashes
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          framework_dest="dart/scomm_crypto/ios/scomm_crypto/Frameworks/libscomm_crypto.xcframework"
-          if [ -d prebuilt/ios-xcframework/libscomm_crypto.xcframework ]; then
-            rm -rf "$framework_dest"
-            mkdir -p dart/scomm_crypto/ios/scomm_crypto/Frameworks
-            mv prebuilt/ios-xcframework/libscomm_crypto.xcframework "$framework_dest"
-            rm -rf prebuilt/ios-xcframework
-          elif [ -d prebuilt/ios-xcframework/ios-arm64 ] || [ -f prebuilt/ios-xcframework/Info.plist ]; then
-            rm -rf "$framework_dest"
-            mkdir -p dart/scomm_crypto/ios/scomm_crypto/Frameworks
-            mv prebuilt/ios-xcframework "$framework_dest"
-          fi
-          if [ -d "$framework_dest" ]; then
-            rm -rf prebuilt/aarch64-apple-ios prebuilt/aarch64-apple-ios-sim
-          fi
-          git add prebuilt
-          if [ -d dart/scomm_crypto/ios/scomm_crypto/Frameworks ]; then
-            git add dart/scomm_crypto/ios/scomm_crypto/Frameworks
-          fi
-          if git diff --cached --quiet; then
-            echo "Prebuilt libraries are unchanged."
-            exit 0
-          fi
+          git add prebuilt/libraries.sha256 dart/scomm_crypto/ios/scomm_crypto/Package.swift
           git commit -m "Publish prebuilt scomm_crypto libraries for desktop, Android, and iOS. [skip ci]"
           git push origin HEAD:main

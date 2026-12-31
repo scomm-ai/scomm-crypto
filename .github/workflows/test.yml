@@ -66,6 +66,8 @@ jobs:
           python3 scripts/abi_check.py exports target/release/libscomm_crypto.so --out "$RUNNER_TEMP/abi/exports.txt"
           python3 scripts/abi_check.py diff abi "$RUNNER_TEMP/abi"
           python3 tests/contract/header_types.py
+      - name: Library download (publish script, CMake, Gradle)
+        run: python3 tests/prebuilt/test_delivery.py
 
   # Operating-system key stores on macOS (secMail0 openspec
   # add-macos-keychain-keys): the Keychain backend and its FFI calls. Tests

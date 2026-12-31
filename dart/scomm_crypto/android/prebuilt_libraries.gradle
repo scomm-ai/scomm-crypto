@@ -1,0 +1,114 @@
+// Provides libscomm_crypto.so for the ABIs of this build in prebuilt/<triple>/.
+//
+// prebuilt/libraries.sha256 names a GitHub Release and the SHA-256 of each
+// library in it, so the git ref an app pins still names the exact binary. The
+// hash is checked on every build, also for a library that is already there: git
+// does not track it, so it can be left over from another ref. Same rules as
+// ../cmake/prebuilt_library.cmake.
+
+// Flutter may point projectDir at .plugin_symlinks. canonicalFile resolves
+// that before walking up to the repo root.
+def repoRoot = new File(project.projectDir, '../../..').canonicalFile
+def libraryName = 'libscomm_crypto.so'
+
+// Flutter platform -> [ABI, Rust triple]
+def targets = [
+    'android-arm64': ['arm64-v8a', 'aarch64-linux-android'],
+    'android-arm'  : ['armeabi-v7a', 'armv7-linux-androideabi'],
+    'android-x64'  : ['x86_64', 'x86_64-linux-android'],
+    'android-x86'  : ['x86', 'i686-linux-android'],
+]
+// Flutter names the platforms it builds for. Without it, for example in an
+// Android Studio sync, provide all of them.
+def requested = (project.findProperty('target-platform') ?: '').toString()
+    .split(',').collect { it.trim() }.findAll { it }
+def selected = requested ? requested.collect { platform ->
+    def target = targets[platform]
+    if (target == null) {
+        throw new GradleException("scomm_crypto: no library for ${platform}")
+    }
+    target
+} : targets.values().toList()
+
+tasks.register('fetchCryptoLibraries') {
+    // No outputs, so the hashes are checked on every build.
+    doLast {
+        def hashFile = new File(repoRoot, 'prebuilt/libraries.sha256')
+        if (!hashFile.isFile()) {
+            throw new GradleException("scomm_crypto: ${hashFile} is missing. " +
+                'Pin a scomm-crypto revision that CI has published.')
+        }
+        def release = null
+        def hashes = [:]
+        hashFile.eachLine('UTF-8') { line ->
+            def words = line.trim().split(/\s+/)
+            if (words[0] == 'release') {
+                release = words[1]
+            } else if (words.length == 3 && words[0] ==~ /[0-9a-f]{64}/) {
+                hashes[words[1]] = words[0]
+            }
+        }
+        def sha256 = { File file ->
+            def digest = java.security.MessageDigest.getInstance('SHA-256')
+            file.eachByte(1 << 16) { buffer, length -> digest.update(buffer, 0, length) }
+            digest.digest().encodeHex().toString()
+        }
+        // A mirror, or a local server in tests. The hash still decides.
+        def base = System.getenv('SCOMM_CRYPTO_RELEASE_URL') ?:
+            'https://github.com/scomm-ai/scomm-crypto/releases/download'
+
+        selected.each { abi, triple ->
+            def expected = hashes[triple]
+            if (release == null || expected == null) {
+                throw new GradleException("scomm_crypto: ${hashFile} has no library for ${triple}")
+            }
+            def library = new File(repoRoot, "prebuilt/${triple}/${libraryName}")
+            if (library.isFile() && sha256(library) == expected) {
+                return
+            }
+            def url = "${base}/${release}/${triple}-${libraryName}"
+            println "scomm_crypto: downloading ${url}"
+            library.parentFile.mkdirs()
+            // Its own name, so two builds at once cannot write into one file.
+            def part = File.createTempFile("${libraryName}.", '.part', library.parentFile)
+            try {
+                for (int attempt = 1; ; attempt++) {
+                    try {
+                        def connection = new URI(url).toURL().openConnection()
+                        connection.connectTimeout = 30_000
+                        connection.readTimeout = 60_000
+                        connection.inputStream.withStream { input ->
+                            part.withOutputStream { output -> output << input }
+                        }
+                        break
+                    } catch (IOException error) {
+                        if (attempt == 3) {
+                            throw new GradleException("scomm_crypto: cannot download ${url}: ${error}", error)
+                        }
+                    }
+                }
+                def actual = sha256(part)
+                if (actual != expected) {
+                    throw new GradleException("scomm_crypto: ${url} has SHA-256 ${actual}, " +
+                        "but ${hashFile} expects ${expected}")
+                }
+                java.nio.file.Files.move(part.toPath(), library.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                part.delete()
+            }
+        }
+    }
+}
+
+// Sync, not Copy: a library of an ABI this build leaves out would stay in the
+// folder with an old version.
+tasks.register('copyCryptoJniLibs', Sync) {
+    dependsOn 'fetchCryptoLibraries'
+    into layout.buildDirectory.dir('generated/jniLibs')
+    selected.each { abi, triple ->
+        from(new File(repoRoot, "prebuilt/${triple}/${libraryName}")) {
+            into abi
+        }
+    }
+}

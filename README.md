@@ -21,9 +21,9 @@ include/              scomm_openpgp.h, scomm_smime.h, scomm_vault.h, scomm_crypt
 dart/scomm_crypto/    Flutter FFI plugin: scomm_openpgp.dart, scomm_smime.dart, scomm_vault.dart, scomm_crypto.dart
 abi/                  frozen ABI contract (exports, signatures, error codes, headers)
 tests/contract/       differential harness: an old and a new library side by side
-prebuilt/<triple>/    committed release libraries (published by prebuilt.yml)
+prebuilt/             libraries.sha256: the GitHub Release with the built libraries, and their hashes
 interop/              GnuPG and sample corpora for the interop tests
-scripts/              check_dead_code.py, abi_check.py
+scripts/              check_dead_code.py, abi_check.py, prebuilt_release.py
 docs/                 architecture, the two original READMEs, verification matrix
 ```
 
@@ -101,8 +101,7 @@ relicensed by the merge.
 
 The built `scomm_crypto` library combines both and is distributed under
 LGPL-2.0-or-later, as the `scomm_openpgp` library that contained both was
-(podspec licence type unchanged; iOS ships a dynamic framework so it can be
-relinked).
+(iOS ships a dynamic framework so it can be relinked).
 
 Files added by the merge (`include/scomm_crypto.h`, `abi/`,
 `tests/contract/`, `scripts/abi_check.py`, `dart/scomm_crypto/lib/scomm_crypto.dart`,
