@@ -12,6 +12,9 @@ uint32_t scomm_smime_abi_version(void);
 void scomm_smime_buffer_free(uint8_t *ptr, size_t len);
 int32_t scomm_smime_last_error(uint8_t **out, size_t *out_len);
 
+/* ABI 28: each identity gains spki_b64 (SubjectPublicKeyInfo DER, empty when
+ * there is none), key_fingerprint and certificate_matches (false: the entry's
+ * certificate is for another key or cannot be read). */
 int32_t scomm_smime_inspect(
     const uint8_t *key, size_t key_len,
     uint8_t **json_out, size_t *json_len);
@@ -59,7 +62,8 @@ int32_t scomm_smime_verify_detached(
 
 /* ABI 3. Certificate details JSON; PEM or DER input. */
 /* ABI 26: the JSON gains can_encrypt: this engine can encrypt mail to the
-   certificate and its usages allow it. ABI 27: can_sign. */
+   certificate and its usages allow it. ABI 27: can_sign.
+   ABI 28: spki_b64, the public key exactly as in the certificate. */
 int32_t scomm_smime_cert_info(
     const uint8_t *cert, size_t cert_len,
     uint8_t **json_out, size_t *json_len);

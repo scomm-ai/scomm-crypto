@@ -90,5 +90,7 @@ pub use types::*;
 ///     ML-KEM-1024 key (RFC 9935, RFC 9936); recipient records gain the kind
 ///     `kemri`; certificate details say `can_sign`.
 /// 28: `scomm_smime_attach_content_v1`, the inverse of
-///     `scomm_smime_split_attached_v1`.
+///     `scomm_smime_split_attached_v1`. `scomm_smime_inspect` gives each
+///     entry's `spki_b64`, `key_fingerprint` and `certificate_matches`, and
+///     certificate details give `spki_b64`.
 pub const ABI_VERSION: u32 = 28;

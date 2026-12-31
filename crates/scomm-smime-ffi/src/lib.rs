@@ -68,6 +68,9 @@ fn key_info_json(info: &SmimeKeyInfo) -> String {
                 "has_secret": c.has_secret,
                 "pqc": c.is_pqc(),
                 "legacy_key_ids": c.legacy_key_ids,
+                "spki_b64": c.spki_b64,
+                "key_fingerprint": c.key_fingerprint,
+                "certificate_matches": c.certificate_matches,
             })
         })
         .collect();

@@ -32,6 +32,9 @@ pub struct CertInfo {
     pub sha256_hex: String,
     /// The pin fingerprint the signature verdict reports (lowercase hex).
     pub spki_sha256_hex: String,
+    /// The SubjectPublicKeyInfo exactly as in the certificate, for a DANE
+    /// SMIMEA record that names a key (ABI 28).
+    pub spki_b64: String,
     pub is_self_signed: bool,
     pub key_usages: Vec<String>,
     pub extended_key_usages: Vec<String>,
@@ -160,6 +163,7 @@ fn extended_key_usages(cert: &X509) -> Vec<String> {
 
 extern "C" {
     fn X509_get_X509_PUBKEY(x: *const ffi::X509) -> *mut ffi::X509_PUBKEY;
+    fn i2d_X509_PUBKEY(a: *const ffi::X509_PUBKEY, out: *mut *mut u8) -> c_int;
     fn X509_PUBKEY_get0_param(
         ppkalg: *mut *mut ffi::ASN1_OBJECT,
         pk: *mut *const u8,
@@ -167,6 +171,21 @@ extern "C" {
         pa: *mut *mut ffi::X509_ALGOR,
         public: *const ffi::X509_PUBKEY,
     ) -> c_int;
+}
+
+/// The certificate's SubjectPublicKeyInfo DER; empty on failure.
+pub(crate) fn spki_der(cert: &X509) -> Vec<u8> {
+    unsafe {
+        let spki = X509_get_X509_PUBKEY(cert.as_ptr());
+        let len = i2d_X509_PUBKEY(spki, std::ptr::null_mut());
+        if len <= 0 {
+            return Vec::new();
+        }
+        let mut out = vec![0u8; len as usize];
+        let mut p = out.as_mut_ptr();
+        i2d_X509_PUBKEY(spki, &mut p);
+        out
+    }
 }
 
 fn spki_algorithm_oid(cert: &X509) -> String {
@@ -388,6 +407,7 @@ pub fn cert_info(input: &[u8]) -> Result<CertInfo> {
         sha1_hex: digest(MessageDigest::sha1())?,
         sha256_hex: digest(MessageDigest::sha256())?,
         spki_sha256_hex: spki_fingerprint(&key)?,
+        spki_b64: crate::bundle::b64_encode(&spki_der(&cert)),
         is_self_signed: !issuer_der.is_empty() && issuer_der == subject_der,
         can_encrypt: can_encrypt(&key, &key_usages, &extended_key_usages),
         can_sign: can_sign(&key, &key_usages),

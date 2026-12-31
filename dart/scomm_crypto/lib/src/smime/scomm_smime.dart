@@ -62,7 +62,8 @@ const int scommSmimeAbiExternalKeys = 22;
 /// certificates from the OS stores ([ScommSmime.osPublicCertificates]).
 const int scommSmimeAbiDeviceKeys = 23;
 
-/// ABI 28: [ScommSmime.attachContent].
+/// ABI 28: [ScommSmime.attachContent], the public key and fingerprint of each
+/// [ScommSmime.inspectKey] entry and the certificate's `spkiB64`.
 const int scommSmimeAbiAttachContent = 28;
 
 /// [ScommSmimeException.code] (ABI 18): a silent call needs the user (PIN,

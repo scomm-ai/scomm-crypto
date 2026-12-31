@@ -22,6 +22,9 @@ class SmimeCertInspect {
     this.email,
     this.subject = '',
     this.legacyKeyIds = const [],
+    this.spkiB64 = '',
+    this.keyFingerprint = '',
+    this.certificateMatches = false,
   });
 
   final String fingerprint;
@@ -36,6 +39,18 @@ class SmimeCertInspect {
   /// Earlier IDs of this key (an ML-DSA key before it gained a
   /// certificate); references to them still mean this key.
   final List<String> legacyKeyIds;
+
+  /// The public key as SubjectPublicKeyInfo DER, base64; empty when the entry
+  /// has none (ABI 28).
+  final String spkiB64;
+
+  /// Uppercase hex; the same with or without a certificate and across
+  /// certificates, so a saved contact knows the key by it (ABI 28).
+  final String keyFingerprint;
+
+  /// False when the entry's certificate is for another key or cannot be read:
+  /// mail would go to a key that [keyFingerprint] does not name (ABI 28).
+  final bool certificateMatches;
 
   bool get isSigning => usage == 'signing';
   bool get isEncryption => usage == 'encryption';
@@ -54,6 +69,9 @@ class SmimeCertInspect {
         for (final id in json['legacy_key_ids'] as List? ?? const [])
           if (id is String) id,
       ],
+      spkiB64: json['spki_b64'] as String? ?? '',
+      keyFingerprint: json['key_fingerprint'] as String? ?? '',
+      certificateMatches: json['certificate_matches'] as bool? ?? false,
     );
   }
 }
@@ -565,6 +583,7 @@ class SmimeCertificateInfo {
     this.caIssuerUrls = const [],
     this.canEncrypt = false,
     this.canSign = false,
+    this.spkiB64 = '',
   });
 
   final int version;
@@ -611,6 +630,10 @@ class SmimeCertificateInfo {
   /// Whether its key may sign mail, by key type and key usage (ABI 27).
   final bool canSign;
 
+  /// The SubjectPublicKeyInfo DER exactly as in the certificate, base64
+  /// (ABI 28).
+  final String spkiB64;
+
   factory SmimeCertificateInfo.fromJson(Map<String, dynamic> json) {
     DateTime time(Object? v) => DateTime.fromMillisecondsSinceEpoch(
       ((v as num?) ?? 0).toInt() * 1000,
@@ -641,6 +664,7 @@ class SmimeCertificateInfo {
       caIssuerUrls: _strings(json['ca_issuer_urls']),
       canEncrypt: json['can_encrypt'] as bool? ?? false,
       canSign: json['can_sign'] as bool? ?? false,
+      spkiB64: json['spki_b64'] as String? ?? '',
     );
   }
 }

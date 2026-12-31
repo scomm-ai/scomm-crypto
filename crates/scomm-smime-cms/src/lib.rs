@@ -168,6 +168,7 @@ fn info_from_bundle(bundle: &KeyBundle, has_secret: bool) -> SmimeKeyInfo {
             .entries
             .iter()
             .map(|e| {
+                let identity = material::entry_identity(e);
                 let material = if !e.cert_pem.is_empty() {
                     e.cert_pem.as_bytes()
                 } else {
@@ -190,6 +191,9 @@ fn info_from_bundle(bundle: &KeyBundle, has_secret: bool) -> SmimeKeyInfo {
                     has_secret: has_secret && e.pkcs8_b64.is_some(),
                     pqc: is_pqc_catalog(&e.alg),
                     legacy_key_ids: e.legacy_key_ids.clone(),
+                    spki_b64: bundle::b64_encode(&identity.spki),
+                    key_fingerprint: identity.fingerprint,
+                    certificate_matches: identity.certificate_matches,
                 }
             })
             .collect(),

@@ -4,6 +4,7 @@ use openssl::x509::X509;
 use scomm_smime_core::*;
 
 use crate::bundle::{b64_decode, KeyBundle, KeyEntry};
+use crate::cert::fingerprint_of;
 
 /// The entry's public key: the SPKI of its certificate, or `spki_b64`, which
 /// for post-quantum entries is the bare key.
@@ -16,6 +17,105 @@ fn public_key(entry: &KeyEntry) -> Vec<u8> {
     certified
         .or_else(|| b64_decode(&entry.spki_b64).ok())
         .unwrap_or_default()
+}
+
+/// How the app names an entry's public key.
+pub(crate) struct EntryIdentity {
+    /// SubjectPublicKeyInfo DER: `spki_b64` when it is one, a post-quantum key
+    /// wrapped in one, or the certificate's own. Empty when there is none.
+    pub spki: Vec<u8>,
+    /// Uppercase hex SHA-256 of the SubjectPublicKeyInfo, so a key has one
+    /// fingerprint with or without a certificate and across certificates. The
+    /// composite KEM keys hash their stored bytes instead. Saved contacts keep
+    /// these values: never change how one is made.
+    pub fingerprint: String,
+    /// False when the entry has a certificate for another key, or one that
+    /// cannot be read. Mail would go to a key the fingerprint does not name.
+    pub certificate_matches: bool,
+}
+
+pub(crate) fn entry_identity(entry: &KeyEntry) -> EntryIdentity {
+    let cert = X509::from_pem(entry.cert_pem.as_bytes()).ok();
+    let certified = cert
+        .as_ref()
+        .and_then(|c| c.public_key().ok())
+        .and_then(|k| k.public_key_to_der().ok());
+    let _ = openssl::error::ErrorStack::get();
+    if entry.spki_b64.is_empty() {
+        return EntryIdentity {
+            spki: cert.map(|c| crate::certinfo::spki_der(&c)).unwrap_or_default(),
+            fingerprint: fingerprint_of(certified.as_deref().unwrap_or(entry.cert_pem.as_bytes())),
+            certificate_matches: true,
+        };
+    }
+    let Ok(raw) = b64_decode(&entry.spki_b64) else {
+        return EntryIdentity {
+            spki: Vec::new(),
+            fingerprint: String::new(),
+            certificate_matches: false,
+        };
+    };
+    // ML-DSA keys are stored bare. The algorithm of an older entry may be
+    // another post-quantum name, so the length tells the level.
+    let mldsa = (is_pqc_catalog(&entry.alg) && entry.purpose == "signing")
+        .then(|| crate::pqc::MlDsa::of_public(&raw))
+        .flatten()
+        .map(|level| match level {
+            crate::pqc::MlDsa::L65 => bare_spki(OID_MLDSA65, &raw),
+            crate::pqc::MlDsa::L87 => bare_spki(OID_MLDSA87, &raw),
+        });
+    let certificate_matches = entry.cert_pem.is_empty()
+        || certified.is_some_and(|key| {
+            key == raw
+                || mldsa.as_ref() == Some(&key)
+                // Older bundles store these without the SPKI header.
+                || (raw.len() == 32
+                    && (key == crate::cert::ed25519_spki(&raw)
+                        || key == crate::cert::x25519_spki(&raw)))
+        });
+    let fingerprint = fingerprint_of(mldsa.as_deref().unwrap_or(&raw));
+    let spki = if is_sequence(&raw) {
+        raw
+    } else {
+        match entry.alg.as_str() {
+            ALG_MLKEM_HYBRID => bare_spki(OID_MLKEM768_X25519, &raw),
+            ALG_MLKEM1024_X448 => bare_spki(OID_MLKEM1024_X448, &raw),
+            ALG_MLDSA65 => bare_spki(OID_MLDSA65, &raw),
+            ALG_MLDSA87 => bare_spki(OID_MLDSA87, &raw),
+            _ => Vec::new(),
+        }
+    };
+    EntryIdentity {
+        spki,
+        fingerprint,
+        certificate_matches,
+    }
+}
+
+/// draft-ietf-lamps-pq-composite-kem-24, section 6.
+const OID_MLKEM768_X25519: &[u64] = &[1, 3, 6, 1, 5, 5, 7, 6, 58];
+const OID_MLKEM1024_X448: &[u64] = &[1, 3, 6, 1, 5, 5, 7, 6, 65];
+/// RFC 9881.
+const OID_MLDSA65: &[u64] = &[2, 16, 840, 1, 101, 3, 4, 3, 18];
+const OID_MLDSA87: &[u64] = &[2, 16, 840, 1, 101, 3, 4, 3, 19];
+
+/// The SubjectPublicKeyInfo around a bare key; no algorithm parameters.
+fn bare_spki(oid: &[u64], key: &[u8]) -> Vec<u8> {
+    yasna::construct_der(|w| {
+        w.write_sequence(|w| {
+            w.next().write_sequence(|w| {
+                w.next().write_oid(&yasna::models::ObjectIdentifier::from_slice(oid));
+            });
+            w.next().write_bitvec_bytes(key, key.len() * 8);
+        });
+    })
+}
+
+/// Whether `bytes` are one DER SEQUENCE to the end. The first byte alone does
+/// not tell: a bare key can start with it.
+fn is_sequence(bytes: &[u8]) -> bool {
+    yasna::parse_der(bytes, |r| r.read_tagged_der())
+        .is_ok_and(|v| v.tag() == yasna::tags::TAG_SEQUENCE)
 }
 
 /// Equal, or one is the SPKI around the other.
