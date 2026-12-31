@@ -60,12 +60,17 @@ S/MIME ABI 27 adds no call. Mail can be encrypted to certificates with an
 ML-KEM-768 or ML-KEM-1024 key (RFC 9935, RFC 9936), recipient records gain the
 kind `kemri`, and `scomm_smime_cert_info` says `can_sign`.
 
+OpenPGP ABI 12 adds `scomm_openpgp_inspect_packets_v1`: the public facts
+(version, algorithms, key id) of each packet of a message, signature or
+certificate, up to the encrypted data. `scomm_openpgp_encrypt`, vault
+decryption and `openpgp_import` refuse removed algorithms with error 5.
+
 | File | Source | Content |
 |---|---|---|
-| `exports.txt` | `dumpbin /exports`, `nm -D` | The 104 `scomm_*` symbols of the built library |
+| `exports.txt` | `dumpbin /exports`, `nm -D` | The 105 `scomm_*` symbols of the built library |
 | `signatures.txt` | `crates/*-ffi/src` | Every `extern "C"` export, normalised |
-| `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (84) |
-| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (102) |
+| `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (85) |
+| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (103) |
 | `crosscheck.txt` | all three | Exports not in a header (20) or not bound in Dart (2) |
 | `error-codes.tsv` | `crates/*-core/src/error.rs` | Every error code per family. Codes 12 and 13 mean different things in the two families. The vault's own codes are in `scomm_vault.h`. |
 | `headers/`, `headers.sha256` | `include/*.h` | The headers, byte for byte (LF) |

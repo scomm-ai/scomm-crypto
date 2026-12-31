@@ -4,6 +4,7 @@ scomm_openpgp_buffer_free
 scomm_openpgp_encrypt
 scomm_openpgp_export_public
 scomm_openpgp_inspect
+scomm_openpgp_inspect_packets_v1
 scomm_openpgp_inspect_public_envelope_v1
 scomm_openpgp_last_error
 scomm_openpgp_openssl_version
