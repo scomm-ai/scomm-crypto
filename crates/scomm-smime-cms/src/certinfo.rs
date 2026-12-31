@@ -3,7 +3,7 @@
 //! replaces (`lib/features/crypto/data/smime_x509_info.dart`), so callers do
 //! not change.
 
-use std::ffi::{c_char, c_int};
+use std::ffi::{c_char, c_int, CStr};
 
 use foreign_types::ForeignTypeRef;
 use openssl::asn1::{Asn1Time, Asn1TimeRef};
@@ -268,11 +268,8 @@ pub(crate) fn key_algorithm(cert: &X509, key: &PKeyRef<Public>) -> (String, u32)
         Id::ED25519 => ("ed25519".to_string(), 256),
         Id::ED448 => ("ed448".to_string(), 456),
         Id::X25519 => ("x25519".to_string(), 256),
-        _ if unsafe { ffi::EVP_PKEY_is_a(key.as_ptr(), c"ML-DSA-65".as_ptr()) } == 1 => {
-            ("ml-dsa-65".to_string(), key.bits())
-        }
         // Otherwise as the Dart parser: the SPKI algorithm OID, no size.
-        _ => mlkem(key).map_or_else(
+        _ => mldsa(key).or_else(|| mlkem(key)).map_or_else(
             || (spki_algorithm_oid(cert), 0),
             |name| (name.to_string(), key.bits()),
         ),
@@ -281,14 +278,33 @@ pub(crate) fn key_algorithm(cert: &X509, key: &PKeyRef<Public>) -> (String, u32)
 
 /// The name of an ML-KEM key (RFC 9935), or `None` for any other key.
 pub(crate) fn mlkem<T: HasPublic>(key: &PKeyRef<T>) -> Option<&'static str> {
-    [
-        (c"ML-KEM-512", "ml-kem-512"),
-        (c"ML-KEM-768", "ml-kem-768"),
-        (c"ML-KEM-1024", "ml-kem-1024"),
-    ]
-    .into_iter()
-    .find(|(name, _)| unsafe { ffi::EVP_PKEY_is_a(key.as_ptr(), name.as_ptr()) } == 1)
-    .map(|(_, name)| name)
+    named(
+        key,
+        &[
+            (c"ML-KEM-512", "ml-kem-512"),
+            (c"ML-KEM-768", "ml-kem-768"),
+            (c"ML-KEM-1024", "ml-kem-1024"),
+        ],
+    )
+}
+
+/// The name of an ML-DSA key Scomm signs with (RFC 9881), or `None`.
+fn mldsa<T: HasPublic>(key: &PKeyRef<T>) -> Option<&'static str> {
+    named(
+        key,
+        &[(c"ML-DSA-65", "ml-dsa-65"), (c"ML-DSA-87", "ml-dsa-87")],
+    )
+}
+
+/// The second of the pair whose first is OpenSSL's name for this key's type.
+fn named<T: HasPublic>(
+    key: &PKeyRef<T>,
+    names: &[(&CStr, &'static str)],
+) -> Option<&'static str> {
+    names
+        .iter()
+        .find(|(name, _)| unsafe { ffi::EVP_PKEY_is_a(key.as_ptr(), name.as_ptr()) } == 1)
+        .map(|(_, name)| *name)
 }
 
 /// Whether mail can be encrypted to this certificate: this engine writes to
