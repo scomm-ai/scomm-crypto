@@ -16,11 +16,13 @@ let package = Package(
       name: "scomm_crypto",
       dependencies: ["libscomm_crypto"]
     ),
-    // Prebuilt by CI (.github/workflows/prebuilt.yml). It holds dynamic
+    // Built by CI (.github/workflows/prebuilt.yml), which also writes the two
+    // values below. SwiftPM refuses a file with another checksum. It holds dynamic
     // frameworks, so Xcode embeds and signs it and users can relink the LGPL library.
     .binaryTarget(
       name: "libscomm_crypto",
-      path: "Frameworks/libscomm_crypto.xcframework"
+      url: "https://github.com/scomm-ai/scomm-crypto/releases/download/not-published-yet/ios-xcframework-libscomm_crypto.xcframework.zip",
+      checksum: "0000000000000000000000000000000000000000000000000000000000000000"
     ),
   ]
 )
