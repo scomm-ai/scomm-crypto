@@ -33,7 +33,7 @@ pub fn wipe(buf: &mut [u8]) {
 }
 pub mod winstore;
 
-pub use attached::split_attached;
+pub use attached::{attach_content, split_attached};
 pub use certinfo::{cert_info, CertInfo};
 pub use csr::{create_csr, csr_key_spki, CsrRequest, CsrResult, CSR_KEY_BITS};
 pub use import::{import, ImportResult, ImportedCertificate, MAX_IMPORT_FILE_LEN};

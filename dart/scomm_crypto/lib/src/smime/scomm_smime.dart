@@ -62,6 +62,9 @@ const int scommSmimeAbiExternalKeys = 22;
 /// certificates from the OS stores ([ScommSmime.osPublicCertificates]).
 const int scommSmimeAbiDeviceKeys = 23;
 
+/// ABI 28: [ScommSmime.attachContent].
+const int scommSmimeAbiAttachContent = 28;
+
 /// [ScommSmimeException.code] (ABI 18): a silent call needs the user (PIN,
 /// smart card, consent).
 const int scommSmimeAuthorizationRequired = 14;
@@ -444,6 +447,22 @@ typedef _LastErrorN = ffi.Int32 Function(
   ffi.Pointer<ffi.Size>,
 );
 typedef _LastErrorD = int Function(
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _AttachN = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _AttachD = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
   ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
   ffi.Pointer<ffi.Size>,
 );
@@ -1100,6 +1119,38 @@ class ScommSmime {
         content: _take(content.value, contentLength.value),
         signature: _take(signature.value, signatureLength.value),
       );
+    });
+  }
+
+  late final _AttachD? _attachContent = _lib
+          .providesSymbol('scomm_smime_attach_content_v1')
+      ? _lib
+          .lookupFunction<_AttachN, _AttachD>('scomm_smime_attach_content_v1')
+      : null;
+
+  /// The opaque form (`smime-type=signed-data`, ABI 28) of the detached
+  /// SignedData [signature] over [content]; the inverse of [splitAttached].
+  /// The signature stays as it is and is not checked. Throws
+  /// [ScommSmimeException] when [signature] is not detached SignedData, and
+  /// [StateError] on an older engine.
+  Uint8List attachContent(List<int> signature, List<int> content) {
+    final attach = _attachContent;
+    if (attach == null) {
+      throw StateError(
+        'S/MIME engine ABI $abiVersion cannot write opaque-signed mail '
+        '(needs $scommSmimeAbiAttachContent).',
+      );
+    }
+    return using((arena) {
+      final sig = _copy(arena, signature);
+      final data = _copy(arena, content);
+      final out = arena<ffi.Pointer<ffi.Uint8>>();
+      final length = arena<ffi.Size>();
+      final code = attach(sig.ptr, sig.len, data.ptr, data.len, out, length);
+      if (code != 0) {
+        throw ScommSmimeException(code, _readLastError());
+      }
+      return _take(out.value, length.value);
     });
   }
 

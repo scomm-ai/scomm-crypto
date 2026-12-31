@@ -89,4 +89,6 @@ pub use types::*;
 /// 27: mail can be encrypted to certificates with an ML-KEM-768 or
 ///     ML-KEM-1024 key (RFC 9935, RFC 9936); recipient records gain the kind
 ///     `kemri`; certificate details say `can_sign`.
-pub const ABI_VERSION: u32 = 27;
+/// 28: `scomm_smime_attach_content_v1`, the inverse of
+///     `scomm_smime_split_attached_v1`.
+pub const ABI_VERSION: u32 = 28;

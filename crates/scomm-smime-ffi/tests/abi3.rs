@@ -54,7 +54,7 @@ const DATA: &[u8] = b"abi 3 data";
 
 #[test]
 fn every_symbol_is_linked() {
-    assert_eq!(scomm_smime_abi_version(), 27);
+    assert_eq!(scomm_smime_abi_version(), 28);
     assert_ne!(link_anchor(), 0);
 }
 

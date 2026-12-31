@@ -801,6 +801,35 @@ pub unsafe extern "C" fn scomm_smime_split_attached_v1(
     })
 }
 
+/// ABI 28. The inverse of `scomm_smime_split_attached_v1`: the detached
+/// SignedData with `content` filled in, for mail services that rewrite
+/// `multipart/signed`. The signature stays as it is and is not checked.
+/// Anything that is not detached SignedData fails as a malformed message.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_smime_attach_content_v1(
+    signature: *const u8,
+    signature_len: usize,
+    content: *const u8,
+    content_len: usize,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() {
+        return 1;
+    }
+    *out = ptr::null_mut();
+    *out_len = 0;
+    run(|| {
+        clear_error();
+        let signed = scomm_smime_cms::attach_content(
+            read_slice(signature, signature_len),
+            read_slice(content, content_len),
+        )?;
+        write_buf(signed, out, out_len);
+        Ok(0)
+    })
+}
+
 /// ABI 17. The digest OID (dotted text) of the classical SignerInfo in a
 /// SignedData, DER or PEM, for the `micalg` of a rewrapped opaque signature.
 /// Fails as a malformed message when none can be read.
@@ -1028,7 +1057,7 @@ pub extern "C" fn scomm_smime_max_plaintext_len() -> usize {
 /// Referenced by `libscomm_openpgp` so the linker keeps these CMS exports
 /// in the one client library.
 pub fn link_anchor() -> usize {
-    let exports: [*const (); 48] = [
+    let exports: [*const (); 49] = [
         scomm_smime_buffer_free as *const (),
         scomm_smime_last_error as *const (),
         scomm_smime_inspect as *const (),
@@ -1051,6 +1080,7 @@ pub fn link_anchor() -> usize {
         scomm_smime_add_revocation_v1 as *const (),
         scomm_smime_ocsp_request_v1 as *const (),
         scomm_smime_split_attached_v1 as *const (),
+        scomm_smime_attach_content_v1 as *const (),
         scomm_smime_signature_digest_v1 as *const (),
         scomm_smime_encrypt_v2 as *const (),
         scomm_smime_winstore_list_v1 as *const (),
