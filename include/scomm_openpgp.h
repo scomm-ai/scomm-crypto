@@ -19,6 +19,12 @@ int32_t scomm_openpgp_inspect(
     const uint8_t *key, size_t key_len,
     uint8_t **json_out, size_t *json_len);
 
+/* Packets of a message, signature or certificate up to the encrypted data:
+ * JSON [{tag, version, algorithm, hash, cipher, id}]. */
+int32_t scomm_openpgp_inspect_packets_v1(
+    const uint8_t *data, size_t data_len,
+    uint8_t **json_out, size_t *json_len);
+
 int32_t scomm_openpgp_rfc9980_ready(void);
 
 int32_t scomm_openpgp_export_public(

@@ -119,7 +119,9 @@ int32_t scomm_vault_test_key(uint64_t session, const uint8_t *request, size_t re
  * change stores it. data is the user's file, secret its password or a new
  * passphrase; json has the public half and an id in "staged". request.kind:
  *   openpgp_generate {userid, profile, validity_years?, sign?, encrypt?}
- *   openpgp_import, key_package, backup
+ *   openpgp_import {allow_removed?}  refuses a key that needs a removed
+ *     algorithm (error 105), unless allow_removed
+ *   key_package, backup
  *   smime_generate {userid, profile, validity_years?, sign?, encrypt?}
  *   smime_import {pending_csr?}  data: u32 count, (u32 length, file)...
  *   smime_bundle {entries: [{staged, alg, purpose, chain_pem?}]}, or data

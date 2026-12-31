@@ -346,6 +346,7 @@ pub(crate) fn decrypt_with_cert(
     passphrase: Option<&str>,
     signer_public_keys: &[&[u8]],
 ) -> Result<DecryptOutcome> {
+    crate::refuse_removed_algorithms(ciphertext)?;
     let mut signers = Vec::new();
     for b in signer_public_keys {
         let c = parse_cert(b)?;

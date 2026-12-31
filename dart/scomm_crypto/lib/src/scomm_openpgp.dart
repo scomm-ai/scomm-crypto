@@ -167,6 +167,9 @@ class ScommOpenPgp {
         _inspect = _lib.lookupFunction<_InspectN, _InspectD>(
           'scomm_openpgp_inspect',
         ),
+        _inspectPackets = _lib.lookupFunction<_InspectN, _InspectD>(
+          'scomm_openpgp_inspect_packets_v1',
+        ),
         _rfc9980Ready = _lib.lookupFunction<_Rfc9980ReadyN, _Rfc9980ReadyD>(
           'scomm_openpgp_rfc9980_ready',
         ),
@@ -188,8 +191,8 @@ class ScommOpenPgp {
 
   static ScommOpenPgp get instance => _instance ??= ScommOpenPgp._(_open());
 
-  /// The loaded `libscomm_crypto` handle. Other packages bind leaf symbols
-  /// with `@Native` against this library; they do not open a second one.
+  /// The loaded `libscomm_crypto` handle. Other packages look symbols
+  /// up on it; they do not open a second one.
   ffi.DynamicLibrary get library => _lib;
 
   final ffi.DynamicLibrary _lib;
@@ -200,6 +203,7 @@ class ScommOpenPgp {
     ffi.Pointer<ffi.Size>,
   ) _sha256;
   final int Function() _abiVersion;
+  final _InspectD _inspectPackets;
   final _LastErrorD _opensslVersion;
   final void Function(ffi.Pointer<ffi.Uint8>, int) _bufferFree;
   final int Function(
@@ -264,6 +268,16 @@ class ScommOpenPgp {
       jsonDecode(utf8.decode(_call1(key, _inspect))) as Map<String, dynamic>,
     );
   }
+
+  /// The packets of [data], a message, signature or certificate, binary or
+  /// armored, up to the encrypted data. Armor may stand anywhere in a text.
+  /// Nothing is decrypted or verified, and bytes that are not OpenPGP give an
+  /// empty list.
+  List<OpenPgpPacket> inspectPackets(List<int> data) => [
+        for (final packet
+            in jsonDecode(utf8.decode(_call1(data, _inspectPackets))) as List)
+          OpenPgpPacket.fromJson(packet as Map<String, dynamic>),
+      ];
 
   Uint8List exportPublicKey(List<int> secretOrPublic) {
     return _call1(secretOrPublic, _exportPublic);

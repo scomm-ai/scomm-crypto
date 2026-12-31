@@ -215,6 +215,45 @@ pub unsafe extern "C" fn scomm_openpgp_inspect(
     })
 }
 
+/// The packets of a message, signature or certificate, binary or armored, up
+/// to the encrypted data, as a JSON array of `{tag, version, algorithm, hash,
+/// cipher, id}`; a field that is not there is left out. Bytes that are not
+/// OpenPGP give an empty array.
+#[no_mangle]
+pub unsafe extern "C" fn scomm_openpgp_inspect_packets_v1(
+    data: *const u8,
+    data_len: usize,
+    json_out: *mut *mut u8,
+    json_len: *mut usize,
+) -> i32 {
+    let data = read_slice(data, data_len);
+    run(|| {
+        clear_error();
+        let heads: Vec<Value> = scomm_openpgp_sequoia::inspect_packets(data)
+            .into_iter()
+            .map(|h| {
+                let mut head = serde_json::Map::from_iter([("tag".to_string(), json!(h.tag))]);
+                for (name, value) in [
+                    ("version", h.version),
+                    ("algorithm", h.algorithm),
+                    ("hash", h.hash),
+                    ("cipher", h.cipher),
+                ] {
+                    if let Some(value) = value {
+                        head.insert(name.into(), json!(value));
+                    }
+                }
+                if let Some(id) = h.id {
+                    head.insert("id".into(), json!(id));
+                }
+                Value::Object(head)
+            })
+            .collect();
+        unsafe { write_buf(Value::Array(heads).to_string().as_bytes(), json_out, json_len) };
+        Ok(0)
+    })
+}
+
 /// `capabilities` bit for a signing subkey.
 pub const GENERATE_SIGN: u32 = 1;
 /// `capabilities` bit for an encryption subkey.
@@ -278,6 +317,10 @@ pub unsafe extern "C" fn scomm_openpgp_encrypt(
         clear_error();
         let recips = parse_recipients(&recipients)?;
         let refs: Vec<&[u8]> = recips.iter().map(|v| v.as_slice()).collect();
+        // Not in the engine's `encrypt`: the vault tests stored keys with it.
+        for key in &refs {
+            scomm_openpgp_sequoia::refuse_removed_algorithms(key)?;
+        }
         let ct = engine().encrypt(
             &plaintext,
             &refs,
