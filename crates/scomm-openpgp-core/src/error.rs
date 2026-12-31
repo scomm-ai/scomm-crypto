@@ -61,7 +61,6 @@ impl fmt::Display for OpenPgpError {
             Self::KeyRevoked => write!(f, "key revoked"),
             Self::UnsupportedAlgorithm(m) => write!(f, "unsupported algorithm: {m}"),
             Self::NoSuitableEncryptionKey => write!(f, "no suitable encryption key"),
-            // Callers parse this text: keep the format stable.
             Self::RecipientWithoutEncryptionKey { index, fingerprint } => write!(
                 f,
                 "no suitable encryption key for recipient {index} ({fingerprint})"

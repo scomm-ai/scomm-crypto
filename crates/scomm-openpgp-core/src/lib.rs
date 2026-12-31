@@ -26,7 +26,8 @@ pub use types::*;
 ///     that took or returned private keys. The detached verdict lists every
 ///     signature (`signatures`) and says `refused` for one whose algorithm
 ///     is not accepted; error 14 (integrity check failed).
-/// 12: additive `scomm_openpgp_inspect_packets_v1`. Encrypting, decrypting and
+/// 12: additive `scomm_openpgp_inspect_packets_v1` and
+///     `scomm_openpgp_last_error_key_v1`. Encrypting, decrypting and
 ///     importing refuse removed algorithms (IDEA, CAST5, Blowfish, Twofish,
 ///     RIPEMD-160) with error 5.
 pub const ABI_VERSION: u32 = 12;

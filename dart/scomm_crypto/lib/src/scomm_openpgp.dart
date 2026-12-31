@@ -164,6 +164,9 @@ class ScommOpenPgp {
         _lastError = _lib.lookupFunction<_LastErrorN, _LastErrorD>(
           'scomm_openpgp_last_error',
         ),
+        _lastErrorKey = _lib.lookupFunction<_LastErrorN, _LastErrorD>(
+          'scomm_openpgp_last_error_key_v1',
+        ),
         _inspect = _lib.lookupFunction<_InspectN, _InspectD>(
           'scomm_openpgp_inspect',
         ),
@@ -210,6 +213,7 @@ class ScommOpenPgp {
     ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
     ffi.Pointer<ffi.Size>,
   ) _lastError;
+  final _LastErrorD _lastErrorKey;
   final int Function(
     ffi.Pointer<ffi.Uint8>,
     int,
@@ -315,7 +319,7 @@ class ScommOpenPgp {
         outLen,
       );
       if (code != 0) {
-        throw ScommOpenPgpException(code, _readLastError());
+        throw _failure(code);
       }
       return _take(outPtr.value, outLen.value);
     });
@@ -341,7 +345,7 @@ class ScommOpenPgp {
         valid,
       );
       if (code != 0) {
-        throw ScommOpenPgpException(code, _readLastError());
+        throw _failure(code);
       }
       return valid.value != 0;
     });
@@ -404,7 +408,7 @@ class ScommOpenPgp {
         outLen,
       );
       if (code != 0) {
-        throw ScommOpenPgpException(code, _readLastError());
+        throw _failure(code);
       }
       return OpenPgpSignatureVerdict.fromJson(
         jsonDecode(utf8.decode(_take(outPtr.value, outLen.value)))
@@ -428,7 +432,7 @@ class ScommOpenPgp {
       final outLen = arena<ffi.Size>();
       final code = fn(buf.ptr, buf.len, outPtr, outLen);
       if (code != 0) {
-        throw ScommOpenPgpException(code, _readLastError());
+        throw _failure(code);
       }
       return _take(outPtr.value, outLen.value);
     });
@@ -441,17 +445,27 @@ class ScommOpenPgp {
       final outLen = arena<ffi.Size>();
       final code = _armor(kind, buf.ptr, buf.len, outPtr, outLen);
       if (code != 0) {
-        throw ScommOpenPgpException(code, _readLastError());
+        throw _failure(code);
       }
       return _take(outPtr.value, outLen.value);
     });
   }
 
-  String _readLastError() {
+  /// The engine's last error on this thread.
+  ScommOpenPgpException _failure(int code) {
+    final key = _readText(_lastErrorKey);
+    return ScommOpenPgpException(
+      code,
+      _readText(_lastError),
+      keyFingerprint: key.isEmpty ? null : key,
+    );
+  }
+
+  String _readText(_LastErrorD read) {
     return using((arena) {
       final outPtr = arena<ffi.Pointer<ffi.Uint8>>();
       final outLen = arena<ffi.Size>();
-      _lastError(outPtr, outLen);
+      read(outPtr, outLen);
       return utf8.decode(_take(outPtr.value, outLen.value));
     });
   }
@@ -463,7 +477,7 @@ class ScommOpenPgp {
       final outLen = arena<ffi.Size>();
       final rc = _sha256(input.ptr, input.len, outPtr, outLen);
       if (rc != 0) {
-        throw ScommOpenPgpException(rc, _readLastError());
+        throw _failure(rc);
       }
       return _take(outPtr.value, outLen.value);
     });
@@ -574,7 +588,7 @@ class ScommOpenPgp {
         evidenceLength.value,
       );
       final bytes = _take(verdict.value, verdictLength.value);
-      if (code != 0) throw ScommOpenPgpException(code, _readLastError());
+      if (code != 0) throw _failure(code);
       return (
         verdict: OpenPgpSignatureVerdict.fromJson(
           jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>,

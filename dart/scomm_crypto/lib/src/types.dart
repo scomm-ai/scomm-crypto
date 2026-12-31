@@ -142,10 +142,14 @@ const int scommOpenPgpIntegrityFailed = 14;
 const int scommOpenPgpUnsupportedAlgorithm = 5;
 
 class ScommOpenPgpException implements Exception {
-  ScommOpenPgpException(this.code, this.message);
+  ScommOpenPgpException(this.code, this.message, {this.keyFingerprint});
 
   final int code;
   final String message;
+
+  /// Upper-case hex primary fingerprint of the recipient certificate that has
+  /// no usable encryption key; null for any other error (ABI 12).
+  final String? keyFingerprint;
 
   @override
   String toString() => 'ScommOpenPgpException($code): $message';

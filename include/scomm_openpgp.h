@@ -11,6 +11,9 @@ extern "C" {
 uint32_t scomm_openpgp_abi_version(void);
 void scomm_openpgp_buffer_free(uint8_t *ptr, size_t len);
 int32_t scomm_openpgp_last_error(uint8_t **out, size_t *out_len);
+/* ABI 12: upper-case hex primary fingerprint of the key the last error on this
+ * thread is about (a recipient without a usable encryption key), else empty. */
+int32_t scomm_openpgp_last_error_key_v1(uint8_t **out, size_t *out_len);
 
 /* Version text of the linked libcrypto. */
 int32_t scomm_openpgp_openssl_version(uint8_t **out, size_t *out_len);

@@ -14,6 +14,8 @@ mod vault;
 
 thread_local! {
     static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Fingerprint of the key LAST_ERROR is about; empty when it names none.
+    static LAST_ERROR_KEY: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 fn engine() -> SequoiaOpenPgp {
@@ -21,11 +23,13 @@ fn engine() -> SequoiaOpenPgp {
 }
 
 fn set_error(msg: String) {
+    clear_error();
     LAST_ERROR.with(|slot| *slot.borrow_mut() = Some(msg));
 }
 
 fn clear_error() {
     LAST_ERROR.with(|slot| *slot.borrow_mut() = None);
+    LAST_ERROR_KEY.with(|slot| slot.borrow_mut().clear());
 }
 
 /// Hands `bytes` to the caller. A `Vec` is moved, not copied, so return large
@@ -111,7 +115,11 @@ fn key_info_json(info: &OpenPgpKeyInfo) -> String {
 
 fn map_err(e: OpenPgpError) -> i32 {
     set_error(e.to_string());
-    e.code()
+    let code = e.code();
+    if let OpenPgpError::RecipientWithoutEncryptionKey { fingerprint, .. } = e {
+        LAST_ERROR_KEY.with(|slot| *slot.borrow_mut() = fingerprint);
+    }
+    code
 }
 
 fn run(f: impl FnOnce() -> Result<i32>) -> i32 {
@@ -186,6 +194,19 @@ pub unsafe extern "C" fn scomm_openpgp_buffer_free(ptr: *mut u8, len: usize) {
 pub unsafe extern "C" fn scomm_openpgp_last_error(out: *mut *mut u8, out_len: *mut usize) -> i32 {
     let msg = LAST_ERROR.with(|slot| slot.borrow().clone().unwrap_or_default());
     write_buf(msg.as_bytes(), out, out_len);
+    0
+}
+
+/// Upper-case hex primary fingerprint of the key the last error on this thread
+/// is about: the recipient without a usable encryption key. Empty for any
+/// other error (ABI 12).
+#[no_mangle]
+pub unsafe extern "C" fn scomm_openpgp_last_error_key_v1(
+    out: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    let key = LAST_ERROR_KEY.with(|slot| slot.borrow().clone());
+    write_buf(key, out, out_len);
     0
 }
 
@@ -1206,6 +1227,59 @@ mod tests {
         assert!(report["evidence"].get("integrity").is_none());
         assert_eq!(inspect(&bytes, 2)["limit"], "unsupported_input_extent");
         assert_eq!(inspect(&vec![0; 256 * 1024 + 1], 1)["limit"], "input_bytes");
+    }
+
+    /// ABI 12: the caller reads which key an error is about from its own
+    /// call, not from the message. The next error or call forgets it.
+    #[test]
+    fn an_encrypt_error_names_the_recipient_key() {
+        use super::*;
+        const ALICE: &[u8] =
+            include_bytes!("../../scomm-openpgp-sequoia/tests/fixtures/recipients/alice.asc");
+        const EXPIRED: &[u8] =
+            include_bytes!("../../scomm-openpgp-sequoia/tests/fixtures/recipients/bob.asc");
+        fn encrypt(recipients: &[&[u8]]) -> i32 {
+            let mut buf = (recipients.len() as u32).to_be_bytes().to_vec();
+            for key in recipients {
+                buf.extend((key.len() as u32).to_be_bytes());
+                buf.extend(*key);
+            }
+            let (mut out, mut len) = (ptr::null_mut(), 0);
+            unsafe {
+                let code = scomm_openpgp_encrypt(
+                    b"x".as_ptr(),
+                    1,
+                    buf.as_ptr(),
+                    buf.len(),
+                    1,
+                    &mut out,
+                    &mut len,
+                );
+                if code == 0 {
+                    scomm_openpgp_buffer_free(out, len);
+                }
+                code
+            }
+        }
+        fn error_key() -> String {
+            let (mut out, mut len) = (ptr::null_mut(), 0);
+            unsafe {
+                assert_eq!(scomm_openpgp_last_error_key_v1(&mut out, &mut len), 0);
+                let key = String::from_utf8(read_slice(out, len).to_vec()).unwrap();
+                scomm_openpgp_buffer_free(out, len);
+                key
+            }
+        }
+        let expired = engine().inspect_key(EXPIRED).unwrap().fingerprint.to_hex();
+
+        assert_eq!(encrypt(&[ALICE, EXPIRED]), 6);
+        assert_eq!(error_key(), expired);
+        assert_eq!(encrypt(&[b"not a key"]), 2);
+        assert_eq!(error_key(), "");
+        assert_eq!(encrypt(&[EXPIRED]), 6);
+        assert_eq!(error_key(), expired);
+        assert_eq!(encrypt(&[ALICE]), 0);
+        assert_eq!(error_key(), "");
     }
 
     #[test]
