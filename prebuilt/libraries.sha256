@@ -1,17 +1,17 @@
 # SHA-256 of the libraries in the GitHub Release named below. Written by CI
 # (.github/workflows/prebuilt.yml); do not edit by hand. App builds download the
 # library for their target and refuse one with another hash.
-release prebuilt-301fa453ab3d-45.1
-ad30366bec671775b3c446b8f4aa254521dfb9498be0b0c9dcc6b0081a3bd837  x86_64-pc-windows-msvc  scomm_crypto.dll
-ad71e4d28ec743d406aa994e3ca55a3cf7c480e42f2c90b8f789343db7b9f271  i686-pc-windows-msvc  scomm_crypto.dll
-c09945485ca78a42f1d23272897e811dfbf93a77f55105b6c02d6a02d024e090  aarch64-pc-windows-msvc  scomm_crypto.dll
-ca90fdf5fd0895b51cc32012742055a9ed15f5741e9f38060cc6bfc9cb471e4b  x86_64-unknown-linux-gnu  libscomm_crypto.so
-047b7109aa2bc0efe925b66c055acb006cb39ef9dfc0b07cf66c920895c92552  i686-unknown-linux-gnu  libscomm_crypto.so
-62f81a7bb985e6ad2a1f450f5b0ab86d4c6c6a3d23a3fa7a86a86b68a4270036  aarch64-unknown-linux-gnu  libscomm_crypto.so
-b495de12fb17603f296825fc5ff2890d2daf41314a6dcc12b62db580b5d6b67d  x86_64-apple-darwin  libscomm_crypto.dylib
-d276b934cd7a2ef9e6d115fea1fd8dab8d6c5ac5a439eee6788b00564cd6c6fc  aarch64-apple-darwin  libscomm_crypto.dylib
-30fc57c4c749221c778d9b9915ce63e7b0c491bcd44afbd3f46f1b269e3baeff  x86_64-linux-android  libscomm_crypto.so
-6d1c1dbd124b34ac05a987c522b08d038a50352f658e042616cfa20184f451e2  i686-linux-android  libscomm_crypto.so
-c78c931d1b5ce24b594f3d02b2fd6ed5d266341501217b2ad3c3357d3df3f724  aarch64-linux-android  libscomm_crypto.so
-2e06f9f1bfd79c1e401c6da9f45aa37ccd346124e8add99e4c1621dc5fcf197b  armv7-linux-androideabi  libscomm_crypto.so
-6d4944cbb89a9c131dea9b86e4392831f6d52521947a208682df5c7d9e9b9b63  ios-xcframework  libscomm_crypto.xcframework.zip
+release prebuilt-fa05862d9580-46.1
+29a773fe663077ac546e4df5e644a4e1a46c71b832c3253ee5bb80f40a5d5b61  x86_64-pc-windows-msvc  scomm_crypto.dll
+eb116dd6eaf1b794cd8f0a56ecd7e425816aaf7a2fa13fb65a99112901a1818e  i686-pc-windows-msvc  scomm_crypto.dll
+be3ecc8f77a30fea55808b641aa9a20ec7d4cc3481bf70c501b1d25bc4baee6d  aarch64-pc-windows-msvc  scomm_crypto.dll
+f41fea9ea3e022d53742a1ed3f8bca9d0dacfd09efea6c802d2a5b04740838fa  x86_64-unknown-linux-gnu  libscomm_crypto.so
+45bfd0462d1e3df259da0b5f05c31f9c7190f0f9ae8b21006444b547240379fa  i686-unknown-linux-gnu  libscomm_crypto.so
+fc4635442a4a9c27ef1ad90ebd1cff5bfbee01aee663677c3613e9fae28bebeb  aarch64-unknown-linux-gnu  libscomm_crypto.so
+4fcc1f3dd96078adb2cbf52ecfacc7051ab9bbd6336f502c5f68f3b8a126d440  x86_64-apple-darwin  libscomm_crypto.dylib
+66a168a5b7ea8acf133882ced9044178b7e011acfd9242d426b4869f067fb15d  aarch64-apple-darwin  libscomm_crypto.dylib
+4b91101be966dbb89ba4c3cec6a382b13903342d645aeae67e8e83badd5dd894  x86_64-linux-android  libscomm_crypto.so
+3ba62a04c039cfe91db01f14f1a327fc1887824636dfed3bd5d610f893c71880  i686-linux-android  libscomm_crypto.so
+933f0cefe98415a610780bf8ad2d63bc343d45f1fe09a1b1c3339260db5122e0  aarch64-linux-android  libscomm_crypto.so
+98c1d50587b7ce9d07a70e7ffe0144728d9753f3d89f62677df569ab2094ed71  armv7-linux-androideabi  libscomm_crypto.so
+0c75c3c0089b415f9be38f020b3fd195a21cb0f81b0b892df4d3f68b6960f991  ios-xcframework  libscomm_crypto.xcframework.zip
