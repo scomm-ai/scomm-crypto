@@ -747,3 +747,30 @@ fn what_the_system_knows_about_revocation() {
     assert_eq!(asked(Good, bad()), (Revoked, imported));
     assert_eq!(asked(Revoked, good()), (Revoked, system));
 }
+
+/// Mail ignores case, and the application always asks in lower case.
+#[test]
+fn e_mail_match_ignores_case() {
+    let leaf = issue("John.Doe@Example.com", None, false, Some(Leaf::Sign), (-1, 365));
+    for same in ["John.Doe@Example.com", "john.doe@example.com", "JOHN.DOE@EXAMPLE.COM"] {
+        assert!(email_match(&leaf.cert, same), "{same}");
+    }
+    for other in ["jon.doe@example.com", "john.doe@example.co", "john.doe", "", "@example.com"] {
+        assert!(!email_match(&leaf.cert, other), "{other}");
+    }
+}
+
+/// An address in the subject alone does not count.
+#[test]
+fn e_mail_match_ignores_the_subject() {
+    let key = key();
+    let mut subject = X509Name::builder().unwrap();
+    subject
+        .append_entry_by_nid(openssl::nid::Nid::PKCS9_EMAILADDRESS, "bob@example.com")
+        .unwrap();
+    let mut b = X509::builder().unwrap();
+    b.set_subject_name(&subject.build()).unwrap();
+    b.set_pubkey(&key).unwrap();
+    b.sign(&key, MessageDigest::sha256()).unwrap();
+    assert!(!email_match(&b.build(), "bob@example.com"));
+}
