@@ -140,8 +140,7 @@ fn signing_follows_the_release_switch() {
             algorithm: name,
         };
         let sig = CmsSmime::new().sign(DATA, &bundle, None, &options).unwrap();
-        let s1 = matches!(classify(&sig).unwrap().kind, Kind::Signed);
-        assert_eq!(s1, alg == SignAlg::RsaPkcs1 || crate::RELEASE_2_WRITERS, "{name}");
+        assert!(matches!(classify(&sig).unwrap().kind, Kind::Signed), "{name}");
     }
 }
 

@@ -5,8 +5,8 @@
 //! X25519 and hybrid recipients wrap the content key with a plain XOR. S0: a
 //! `SEQUENCE { algorithm, data, signature }` in place of SignedData.
 //!
-//! Reached only through [crate::classify]. Nothing here writes; the writers
-//! still in use until Release 2 live in [crate::legacy_writer].
+//! Reached only through [crate::classify]. Nothing here writes, and no build
+//! writes these formats any more.
 
 use openssl::hash::MessageDigest;
 use openssl::pkey::{PKey, Private};

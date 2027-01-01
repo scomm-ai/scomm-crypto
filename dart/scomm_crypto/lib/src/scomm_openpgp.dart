@@ -295,10 +295,6 @@ class ScommOpenPgp {
     return utf8.decode(_callArmor(2, binary));
   }
 
-  String armorMessage(List<int> binary) {
-    return utf8.decode(_callArmor(3, binary));
-  }
-
   Uint8List encrypt({
     required List<int> plaintext,
     required List<List<int>> recipientPublicKeys,
@@ -351,8 +347,6 @@ class ScommOpenPgp {
     });
   }
 
-  /// Looked up on first use, so older native libraries without it still
-  /// load; calling it against one throws.
   late final int Function(
     ffi.Pointer<ffi.Uint8>,
     int,
@@ -483,19 +477,11 @@ class ScommOpenPgp {
     });
   }
 
-  late final _DetailsVerifyD? _detailsVerify =
-      _lib.providesSymbol('scomm_openpgp_verify_detached_with_details_v1')
-      ? _lib.lookupFunction<_DetailsVerifyN, _DetailsVerifyD>(
-          'scomm_openpgp_verify_detached_with_details_v1',
-        )
-      : null;
+  late final _DetailsVerifyD _detailsVerify =
+      _lib.lookupFunction<_DetailsVerifyN, _DetailsVerifyD>('scomm_openpgp_verify_detached_with_details_v1');
 
-  late final _DetailsInspectD? _detailsInspect =
-      _lib.providesSymbol('scomm_openpgp_inspect_public_envelope_v1')
-      ? _lib.lookupFunction<_DetailsInspectN, _DetailsInspectD>(
-          'scomm_openpgp_inspect_public_envelope_v1',
-        )
-      : null;
+  late final _DetailsInspectD _detailsInspect =
+      _lib.lookupFunction<_DetailsInspectN, _DetailsInspectD>('scomm_openpgp_inspect_public_envelope_v1');
 
   /// Optional versioned native metadata. A malformed diagnostic cannot
   /// change the independently decoded operation result.
@@ -518,20 +504,19 @@ class ScommOpenPgp {
   }
 
   /// Inspects a complete small artifact without using a key or decrypting.
-  /// A null result means this engine has no compatible metadata support.
+  /// Null when it is too large or there is nothing to report.
   Map<String, Object?>? inspectPublicEnvelope(
     List<int> envelope, {
     bool detachedSignature = false,
   }) {
-    final inspect = _detailsInspect;
-    if (inspect == null || envelope.isEmpty || envelope.length > 256 * 1024) {
+    if (envelope.isEmpty || envelope.length > 256 * 1024) {
       return null;
     }
     return using((arena) {
       final input = _copy(arena, envelope);
       final out = arena<ffi.Pointer<ffi.Uint8>>();
       final length = arena<ffi.Size>();
-      final status = inspect(
+      final status = _detailsInspect(
         input.ptr,
         input.len,
         detachedSignature ? 2 : 1,
@@ -550,17 +535,6 @@ class ScommOpenPgp {
     required List<int> signature,
     required List<int> publicKey,
   }) {
-    final verify = _detailsVerify;
-    if (verify == null) {
-      return (
-        verdict: verifyDetachedVerdict(
-          data: data,
-          signature: signature,
-          publicKey: publicKey,
-        ),
-        evidence: null,
-      );
-    }
     return using((arena) {
       final body = _copy(arena, data);
       final sig = _copy(arena, signature);
@@ -570,7 +544,7 @@ class ScommOpenPgp {
       final verdictLength = arena<ffi.Size>();
       final evidence = arena<ffi.Pointer<ffi.Uint8>>();
       final evidenceLength = arena<ffi.Size>();
-      final code = verify(
+      final code = _detailsVerify(
         body.ptr,
         body.len,
         sig.ptr,

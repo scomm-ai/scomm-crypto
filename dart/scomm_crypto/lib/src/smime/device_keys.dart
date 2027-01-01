@@ -496,9 +496,7 @@ final class SystemKeyStore extends DeviceKeyStore {
   ScommSmime get _e => ScommSmime.instance;
 
   @override
-  bool get available => _safe(
-        () => _windows ? _e.supportsWindowsStore : _e.supportsMacKeychain,
-      );
+  bool get available => _safe(() => _e.abiVersion > 0);
 
   @override
   Future<List<DeviceCertificate>> list() async => [
@@ -524,7 +522,7 @@ final class SystemKeyStore extends DeviceKeyStore {
   /// a store makes none trusted: check each before use (R8). Empty where
   /// the platform is not supported yet.
   Future<List<DeviceCertificate>> publicCertificates(String email) async {
-    if (!_windows || !_safe(() => _e.supportsDeviceKeysV2)) return const [];
+    if (!_windows || !available) return const [];
     return [
       for (final j in _engine(() => _e.osPublicCertificates(email)))
         if (DeviceCertificate.fromJson(
@@ -667,7 +665,7 @@ final class Pkcs11KeyStore extends DeviceKeyStore {
   ScommSmime get _e => ScommSmime.instance;
 
   @override
-  bool get available => _safe(() => _e.supportsPkcs11);
+  bool get available => _safe(() => _e.abiVersion > 0);
 
   @override
   Future<List<DeviceCertificate>> list() async => [
@@ -728,25 +726,16 @@ final class Pkcs11KeyStore extends DeviceKeyStore {
     _check(certificate);
     try {
       final r = _engine(
-        () => pin == null
-            ? _e.pkcs11Sign(
-                data: data,
-                certSha256: certificate.sha256,
-                encryptionCertSha256: encryptionCertificate?.sha256,
-                chainPem: chainPem,
-                interactive: interactive,
-                store: store,
-              )
-            : _e.pkcs11SignWithPin(
-                data: data,
-                certSha256: certificate.sha256,
-                pin: pin.bytes,
-                pinPad: pin.bytes == null,
-                encryptionCertSha256: encryptionCertificate?.sha256,
-                chainPem: chainPem,
-                interactive: interactive,
-                store: store,
-              ),
+        () => _e.pkcs11Sign(
+          data: data,
+          certSha256: certificate.sha256,
+          pin: pin?.bytes,
+          pinPad: pin != null && pin.bytes == null,
+          encryptionCertSha256: encryptionCertificate?.sha256,
+          chainPem: chainPem,
+          interactive: interactive,
+          store: store,
+        ),
       );
       return DeviceSignature(cmsDer: r.signature, micalg: r.micalg);
     } finally {
@@ -769,21 +758,14 @@ final class Pkcs11KeyStore extends DeviceKeyStore {
     try {
       final shas = [for (final c in candidates) c.sha256];
       final r = _engine(
-        () => pin == null
-            ? _e.pkcs11Decrypt(
-                message: message,
-                candidates: shas,
-                interactive: interactive,
-                store: store,
-              )
-            : _e.pkcs11DecryptWithPin(
-                message: message,
-                candidates: shas,
-                pin: pin.bytes,
-                pinPad: pin.bytes == null,
-                interactive: interactive,
-                store: store,
-              ),
+        () => _e.pkcs11Decrypt(
+          message: message,
+          candidates: shas,
+          pin: pin?.bytes,
+          pinPad: pin != null && pin.bytes == null,
+          interactive: interactive,
+          store: store,
+        ),
       );
       return DeviceDecryption(
         plaintext: r.plaintext,
@@ -939,7 +921,7 @@ final class ExternalKeyStore extends DeviceKeyStore {
   ScommSmime get _e => ScommSmime.instance;
 
   @override
-  bool get available => _safe(() => _e.supportsDeviceKeysV2);
+  bool get available => _safe(() => _e.abiVersion > 0);
 
   @override
   bool changed() => _keys.changed();

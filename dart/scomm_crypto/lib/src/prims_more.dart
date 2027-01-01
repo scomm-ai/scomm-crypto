@@ -100,32 +100,6 @@ Uint8List nativeRsaPkcs1Sign(
       );
     });
 
-/// `false` for a bad signature; throws [StateError] for an unusable key.
-bool nativeRsaPkcs1Verify(
-  NativeHash alg,
-  List<int> spkiDer,
-  List<int> message,
-  List<int> signature,
-) =>
-    _verdict('scomm_prims_rsa_pkcs1_verify', (arena) {
-      final k = _bytes(arena, spkiDer);
-      final m = _bytes(arena, message);
-      final s = _bytes(arena, signature);
-      return _lib.lookupFunction<
-          Int32 Function(Int32, Pointer<Uint8>, Size, Pointer<Uint8>, Size,
-              Pointer<Uint8>, Size),
-          int Function(int, Pointer<Uint8>, int, Pointer<Uint8>, int,
-              Pointer<Uint8>, int)>('scomm_prims_rsa_pkcs1_verify')(
-        alg.id,
-        k.$1,
-        k.$2,
-        m.$1,
-        m.$2,
-        s.$1,
-        s.$2,
-      );
-    });
-
 /// ECDSA verify over a SubjectPublicKeyInfo DER key. With [rawSignature] the
 /// signature is the JWS `r || s` form; otherwise it is ASN.1 DER.
 bool nativeEcdsaVerify(
@@ -153,34 +127,6 @@ bool nativeEcdsaVerify(
         s.$2,
         rawSignature ? 1 : 0,
       );
-    });
-
-/// AES-CBC with PKCS#7 padding; the key length (16, 24, 32) picks the cipher.
-Uint8List nativeAesCbcEncrypt(
-  List<int> key,
-  List<int> iv,
-  List<int> plaintext,
-) =>
-    _aesCbc('scomm_prims_aes_cbc_encrypt', key, iv, plaintext);
-
-Uint8List nativeAesCbcDecrypt(
-  List<int> key,
-  List<int> iv,
-  List<int> ciphertext,
-) =>
-    _aesCbc('scomm_prims_aes_cbc_decrypt', key, iv, ciphertext);
-
-Uint8List _aesCbc(String symbol, List<int> key, List<int> iv, List<int> data) =>
-    _out(symbol, (arena, out, outLen) {
-      final k = _bytes(arena, key);
-      final v = _bytes(arena, iv);
-      final d = _bytes(arena, data);
-      return _lib.lookupFunction<
-          Int32 Function(Pointer<Uint8>, Size, Pointer<Uint8>, Size,
-              Pointer<Uint8>, Size, Pointer<Pointer<Uint8>>, Pointer<Size>),
-          int Function(Pointer<Uint8>, int, Pointer<Uint8>, int,
-              Pointer<Uint8>, int, Pointer<Pointer<Uint8>>,
-              Pointer<Size>)>(symbol)(k.$1, k.$2, v.$1, v.$2, d.$1, d.$2, out, outLen);
     });
 
 // The library is a plugin opened with DynamicLibrary.open, so symbols are

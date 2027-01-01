@@ -104,7 +104,7 @@ pub(crate) fn decrypt_with_envelope(
             "enveloped_data"
         });
         envelope.recipient_records = Some(recipients.len());
-        if is_standard(*authenticated, recipients) {
+        if is_standard(recipients) {
             let certs: Vec<X509> = bundle
                 .entries
                 .iter()
@@ -119,7 +119,7 @@ pub(crate) fn decrypt_with_envelope(
         Kind::Enveloped {
             authenticated,
             recipients,
-        } if is_standard(*authenticated, recipients) => {
+        } if is_standard(recipients) => {
             open_standard(&parsed.der, *authenticated, recipients, bundle)
         }
         Kind::Enveloped {
@@ -135,7 +135,7 @@ pub(crate) fn decrypt_with_envelope(
 /// sits in AuthEnvelopedData, or in EnvelopedData when the message also has
 /// a standard recipient (`fix-e2ee-audit-phase-1` design 1). Legacy Scomm
 /// recipients are other types and keep the legacy reader.
-fn is_standard(_authenticated: bool, recipients: &[Recipient]) -> bool {
+fn is_standard(recipients: &[Recipient]) -> bool {
     recipients.iter().any(|r| {
         matches!(
             r,

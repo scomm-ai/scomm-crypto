@@ -1,9 +1,6 @@
 //! Scomm KEM recipients carried in KEKRecipientInfo, as specified in
 //! `design.md` ("Scomm KEM recipients in KEKRecipientInfo", R2 and R3).
 //!
-//! The F1 reader (D3) is live; the F1 writer runs only when
-//! [crate::RELEASE_2_WRITERS] is on (Release 2) and in tests.
-//!
 //! - Content: RFC 5083 AuthEnvelopedData, AES-256-GCM, built by OpenSSL CMS.
 //! - Recipient: KEKRecipientInfo whose `kekid.other` is
 //!   `OtherKeyAttribute { scheme OID, ScommKemRecipient }`, and RSA
@@ -11,14 +8,13 @@
 //! - KEK: HKDF-SHA256 over the RFC 9629 `CMSORIforKEMOtherInfo`, then
 //!   AES-256 key wrap by OpenSSL.
 //! - X25519: RFC 9180 DHKEM through OpenSSL's EVP KEM.
-//! - ML-KEM-768 + X25519, v1 (read forever, written until the v2 flip):
+//! - ML-KEM-768 + X25519, v1 (read only):
 //!   `id-MLKEM768-X25519-SHA3-256`, draft-ietf-lamps-pq-composite-kem-23,
 //!   unmodified.
 //! - ML-KEM-768 + X25519, v2 (`adopt-openssl-4-1-1-and-x25519mlkem768`, D3
 //!   and D4): OpenSSL's `X25519MLKEM768` KEM on the same keys. Its secret is
 //!   the bare `mlkemSS ‖ x25519SS`, so the KDF binds the X25519 ciphertext
-//!   (in the UKM) and the recipient public key (`recipientKeyId`). Written
-//!   only when [crate::HYBRID_KEM_V2_WRITER] is on.
+//!   (in the UKM) and the recipient public key (`recipientKeyId`).
 //! - ML-KEM-1024 + X448 ("High", S/MIME ABI 24): `id-MLKEM1024-X448-SHA3-256`,
 //!   draft-ietf-lamps-pq-composite-kem-24, unmodified: the same combiner as
 //!   v1 with the Label "MLKEM1024-X448".
@@ -193,11 +189,7 @@ impl Scheme {
     /// The schemes the writer uses, one per key type.
     pub(crate) const WRITTEN: [Scheme; 3] = [
         Scheme::X25519,
-        if crate::HYBRID_KEM_V2_WRITER {
-            Scheme::X25519MlKem768
-        } else {
-            Scheme::MlKem768X25519
-        },
+        Scheme::X25519MlKem768,
         Scheme::MlKem1024X448,
     ];
 

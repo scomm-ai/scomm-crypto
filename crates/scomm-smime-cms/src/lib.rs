@@ -10,6 +10,7 @@ mod import;
 mod cms_envelop;
 mod kekri;
 mod legacy;
+#[cfg(test)]
 mod legacy_writer;
 mod material;
 mod ostrust;
@@ -80,24 +81,7 @@ use cms_envelop::{
     decrypt_with_bundle, inspect_cms, pem_pkcs7, rsa_oaep_decrypt_pop, sign_pss_raw,
     verify_detached, verify_signature,
 };
-use legacy_writer::{encrypt_to_entries, sign_ed25519, sign_mldsa, sign_pss};
 use signed::SignAlg;
-
-/// Release 2 switch (`design.md` "Compatibility and rollout"). Off: new
-/// messages stay F0-scomm and Ed25519, ML-DSA and RSA-PSS signatures stay
-/// S0, so older app versions can read them. On: F1 encryption
-/// (AuthEnvelopedData, RSA-OAEP-SHA256 KTRI and Scomm KEKRI) and S1
-/// SignedData for every algorithm. Both writers ship either way and are
-/// exercised by tests. RSA PKCS#1 v1.5 is S1 in both releases.
-pub const RELEASE_2_WRITERS: bool = true;
-
-/// S/MIME hybrid KEM v2 switch (`adopt-openssl-4-1-1-and-x25519mlkem768`,
-/// approved 2026-12-03). Off: ML-KEM-768 + X25519 recipients get v1, the
-/// IETF composite KEM. On: v2, OpenSSL's `X25519MLKEM768` with the D3 KDF
-/// binding. Every release reads both. On since 2026-12-03: the owner flipped
-/// it with the reader, because the app is greenfield and its updates are
-/// controlled, so no deployed client reads only v1.
-pub const HYBRID_KEM_V2_WRITER: bool = true;
 
 /// Removes the entries named by their `spki_b64` from a secret bundle and
 /// returns the rest unchanged (ABI 4). Used to drop copies another record
@@ -293,15 +277,7 @@ impl SmimeProvider for CmsSmime {
             .signing_entries()
             .find(|e| alg.matches_entry(&e.alg))
             .ok_or(SmimeError::NoSuitableSigningKey)?;
-        match alg {
-            SignAlg::RsaPkcs1 | SignAlg::Ecdsa(_) => {
-                signed::sign_for_bundle(data, entry, alg, &bundle)
-            }
-            _ if RELEASE_2_WRITERS => signed::sign_for_bundle(data, entry, alg, &bundle),
-            SignAlg::Ed25519 => sign_ed25519(data, entry),
-            SignAlg::MlDsa65 | SignAlg::MlDsa87 => sign_mldsa(data, entry),
-            SignAlg::RsaPss => sign_pss(data, entry),
-        }
+        signed::sign_for_bundle(data, entry, alg, &bundle)
     }
 
     fn verify(
@@ -382,17 +358,7 @@ impl SmimeProvider for CmsSmime {
             )));
         }
         let refs: Vec<&crate::bundle::KeyEntry> = chosen.iter().collect();
-        let has_ec = refs.iter().any(|e| ec::Curve::from_encryption(&e.alg).is_some());
-        // The legacy writer knows only ML-KEM-768; "High" keys always take
-        // the KEKRI writer, whose reader every supported release has.
-        let has_high = refs
-            .iter()
-            .any(|e| e.alg.eq_ignore_ascii_case(ALG_MLKEM1024_X448));
-        let der = if RELEASE_2_WRITERS || has_ec || has_high {
-            kekri::encrypt_entries(plaintext, &refs)?
-        } else {
-            encrypt_to_entries(plaintext, &refs)?
-        };
+        let der = kekri::encrypt_entries(plaintext, &refs)?;
         // Many recipients could still push the envelope past what the
         // reader accepts; never hand out a message nobody can open.
         if der.len() > MAX_MESSAGE_LEN {
