@@ -11,12 +11,21 @@ extern "C" {
 uint32_t scomm_openpgp_abi_version(void);
 void scomm_openpgp_buffer_free(uint8_t *ptr, size_t len);
 int32_t scomm_openpgp_last_error(uint8_t **out, size_t *out_len);
+/* ABI 12: upper-case hex primary fingerprint of the key the last error on this
+ * thread is about (a recipient without a usable encryption key), else empty. */
+int32_t scomm_openpgp_last_error_key_v1(uint8_t **out, size_t *out_len);
 
 /* Version text of the linked libcrypto. */
 int32_t scomm_openpgp_openssl_version(uint8_t **out, size_t *out_len);
 
 int32_t scomm_openpgp_inspect(
     const uint8_t *key, size_t key_len,
+    uint8_t **json_out, size_t *json_len);
+
+/* Packets of a message, signature or certificate up to the encrypted data:
+ * JSON [{tag, version, algorithm, hash, cipher, id}]. */
+int32_t scomm_openpgp_inspect_packets_v1(
+    const uint8_t *data, size_t data_len,
     uint8_t **json_out, size_t *json_len);
 
 int32_t scomm_openpgp_rfc9980_ready(void);

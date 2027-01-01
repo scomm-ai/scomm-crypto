@@ -33,6 +33,8 @@ pub use decrypt::{
     decrypt, verify_detached_with_details, DecryptOutcome, DetachedVerification, SignatureDetail,
 };
 pub use inspect::{inspect_public_envelope, PublicEnvelope, PublicPacket};
+mod packets;
+pub use packets::{inspect_packets, refuse_removed_algorithms, PacketHead};
 mod policy;
 mod pop;
 mod secret;

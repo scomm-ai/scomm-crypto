@@ -144,6 +144,13 @@ mod native {
     }
 }
 
+/// Whether a provider-held key failed an operation since the status was
+/// cleared.
+#[cfg(extkeys)]
+pub(crate) fn key_operation_failed() -> bool {
+    unsafe { native::scomm_sw_last_status(std::ptr::null_mut()) != 0 }
+}
+
 /// The key for `cert_der` with `answers` loaded, as an OpenSSL key. The
 /// returned handle keeps the recorded requests; release it after reading
 /// them.
@@ -320,7 +327,7 @@ pub fn ext_decrypt(
     unsafe { native::scomm_sw_clear_status() };
     // With the certificate given, OpenSSL hides a failed key decryption
     // (against padding oracles) and fails on the content instead: pending
-    // requests decide either way.
+    // requests decide.
     match crate::reader::decrypt_with_pkey(&parsed.der, &loaded.pkey, &loaded.cert) {
         Ok(Some(plaintext)) => Ok(ExtOutcome::Done(DecryptResult {
             plaintext,

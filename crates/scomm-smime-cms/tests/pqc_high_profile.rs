@@ -98,6 +98,10 @@ fn high_signing_holds_an_mldsa87_entry_with_its_certificate() {
     );
     let key_der = cert.public_key().unwrap().public_key_to_der().unwrap();
     assert!(key_der.len() > 2592, "ML-DSA-87 public key");
+    // The certificate details name the key, as they do for ML-DSA-65.
+    let details = scomm_smime_cms::cert_info(pem.as_bytes()).unwrap();
+    assert_eq!(details.public_key_algorithm, "ml-dsa-87");
+    assert_eq!(details.key_bits, 2592 * 8);
 
     let p = CmsSmime::new();
     let options = SignOptions {

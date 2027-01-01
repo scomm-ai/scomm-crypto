@@ -37,7 +37,7 @@ impl MlDsa {
     }
 
     /// From the raw public key length, for keys read without their entry.
-    fn of_public(raw: &[u8]) -> Option<MlDsa> {
+    pub(crate) fn of_public(raw: &[u8]) -> Option<MlDsa> {
         [MlDsa::L65, MlDsa::L87]
             .into_iter()
             .find(|l| l.public_len() == raw.len())

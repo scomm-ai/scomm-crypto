@@ -1,4 +1,4 @@
-rust exports: 104; in headers: 84; bound in Dart: 102
+rust exports: 107; in headers: 87; bound in Dart: 95
 NOT IN HEADER: scomm_openpgp_verify_detached
 NOT IN HEADER: scomm_prims_aes256gcm_decrypt
 NOT IN HEADER: scomm_prims_aes256gcm_encrypt
@@ -19,5 +19,15 @@ NOT IN HEADER: scomm_smime_encrypt_v2
 NOT IN HEADER: scomm_smime_ocsp_request_v1
 NOT IN HEADER: scomm_smime_signature_digest_v1
 NOT IN HEADER: scomm_smime_split_attached_v1
+not bound in Dart: scomm_prims_aes_cbc_decrypt
+not bound in Dart: scomm_prims_aes_cbc_encrypt
 not bound in Dart: scomm_prims_pbkdf2_hmac_sha256
+not bound in Dart: scomm_prims_rsa_pkcs1_verify
+not bound in Dart: scomm_smime_encrypt
+not bound in Dart: scomm_smime_extkey_decrypt_v1
+not bound in Dart: scomm_smime_extkey_sign_v1
 not bound in Dart: scomm_smime_keychain_set_managed_v1
+not bound in Dart: scomm_smime_pkcs11_decrypt_v1
+not bound in Dart: scomm_smime_pkcs11_sign_v1
+not bound in Dart: scomm_smime_pqc_ready
+not bound in Dart: scomm_smime_verify_detached_with_details_v1

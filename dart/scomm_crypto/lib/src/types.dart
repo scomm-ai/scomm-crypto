@@ -1,3 +1,47 @@
+/// One packet of [ScommOpenPgp.inspectPackets]. A field the packet does not
+/// have, or that could not be read, is null; a malformed packet has only its
+/// [tag].
+class OpenPgpPacket {
+  const OpenPgpPacket({
+    required this.tag,
+    this.version,
+    this.algorithm,
+    this.hash,
+    this.cipher,
+    this.id,
+  });
+
+  /// RFC 9580 packet type.
+  final int tag;
+  final int? version;
+
+  /// Public-key algorithm id.
+  final int? algorithm;
+  final int? hash;
+
+  /// Cipher of a password-encrypted session key.
+  final int? cipher;
+
+  /// Key id or fingerprint of the recipient (null when hidden) or signer,
+  /// lower-case hex.
+  final String? id;
+
+  bool get isRecipient => tag == 1;
+  bool get isSignature => tag == 2;
+
+  /// A public or secret key or subkey.
+  bool get isKey => tag == 5 || tag == 6 || tag == 7 || tag == 14;
+
+  factory OpenPgpPacket.fromJson(Map<String, dynamic> json) => OpenPgpPacket(
+        tag: json['tag'] as int,
+        version: json['version'] as int?,
+        algorithm: json['algorithm'] as int?,
+        hash: json['hash'] as int?,
+        cipher: json['cipher'] as int?,
+        id: json['id'] as String?,
+      );
+}
+
 /// One signature of a message (DOC-05 TSP-02.08): each is judged alone.
 class OpenPgpSignatureDetail {
   const OpenPgpSignatureDetail({
@@ -92,11 +136,20 @@ class OpenPgpSignatureVerdict {
 /// of it opens anything, and nothing of it is released.
 const int scommOpenPgpIntegrityFailed = 14;
 
+/// [ScommOpenPgpException.code]: the key or message needs an algorithm that
+/// is not supported, or was removed (IDEA, CAST5, Blowfish, Twofish,
+/// RIPEMD-160).
+const int scommOpenPgpUnsupportedAlgorithm = 5;
+
 class ScommOpenPgpException implements Exception {
-  ScommOpenPgpException(this.code, this.message);
+  ScommOpenPgpException(this.code, this.message, {this.keyFingerprint});
 
   final int code;
   final String message;
+
+  /// Upper-case hex primary fingerprint of the recipient certificate that has
+  /// no usable encryption key; null for any other error (ABI 12).
+  final String? keyFingerprint;
 
   @override
   String toString() => 'ScommOpenPgpException($code): $message';

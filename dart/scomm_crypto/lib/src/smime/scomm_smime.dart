@@ -7,60 +7,12 @@ import 'package:scomm_crypto/scomm_openpgp.dart';
 
 import 'types.dart';
 
-/// Lowest native ABI with the verdict, detached signing, certificate info,
-/// trust roots, ML-DSA migration and decrypt-with-format symbols.
-const int scommSmimeAbiTrust = 3;
-
-/// Lowest native ABI with [ScommSmime.importFiles].
-const int scommSmimeAbiImport = 6;
-
-/// ABI 11: [ScommSmime.setOrgAnchors] and [SmimeChain.trustedOrgAnchor].
-const int scommSmimeAbiOrgAnchors = 11;
-
-/// ABI 12: [ScommSmime.verifyWithDetails] `at`, [ScommSmime.addIntermediates],
-/// the verdict's `certificateExpiredNow` and `caCertsPem`, certificate requests
-/// `keyType` and the certificate's `policyOids`.
-const int scommSmimeAbiPhaseC = 12;
-
-/// ABI 13: revocation in the verdict and certificate check,
-/// [ScommSmime.addRevocation], [ScommSmime.ocspRequest] and the
-/// certificate's `ocspUrls`/`crlUrls`.
-const int scommSmimeAbiRevocation = 13;
-
-/// ABI 15: [ScommSmime.splitAttached] for opaque-signed mail; standard
-/// recipients get AES-256-CBC EnvelopedData.
-const int scommSmimeAbiOpaqueSigned = 15;
-
 /// ABI 17: the verdict's `chainDetail`, `signingTime` and
 /// `smimeCapabilities`; the decrypt result's `caCertsPem` and its evidence's
 /// content cipher and recipients; the certificate's `caIssuerUrls`;
 /// [ScommSmime.signatureDigestOid]; [ScommSmime.encrypt] `contentCipher` and
 /// `rsaPkcs1V15`.
 const int scommSmimeAbiCertificateDetails = 17;
-
-/// ABI 18: keys in the Windows certificate store
-/// ([ScommSmime.windowsStoreList], [ScommSmime.windowsStoreSign],
-/// [ScommSmime.windowsStoreDecrypt]) and [ScommSmime.recipients].
-const int scommSmimeAbiWindowsStore = 18;
-
-/// ABI 19: keys in the macOS Keychain ([ScommSmime.keychainList],
-/// [ScommSmime.keychainSign], [ScommSmime.keychainDecrypt]).
-const int scommSmimeAbiMacKeychain = 19;
-
-/// ABI 21: keys on PKCS #11 tokens on Linux ([ScommSmime.pkcs11List],
-/// [ScommSmime.pkcs11Sign], [ScommSmime.pkcs11Decrypt],
-/// [ScommSmime.pkcs11Login], [ScommSmime.pkcs11Logout]).
-const int scommSmimeAbiPkcs11 = 21;
-
-/// ABI 22: external keys answered in passes (Android KeyChain;
-/// [ScommSmime.extkeySign], [ScommSmime.extkeyDecrypt]).
-const int scommSmimeAbiExternalKeys = 22;
-
-/// ABI 23: device-key hardening (secMail10 openspec
-/// `refactor-device-key-stores`): a PIN per PKCS #11 operation, binary
-/// external-key answers with the plaintext in its own buffer, and recipient
-/// certificates from the OS stores ([ScommSmime.osPublicCertificates]).
-const int scommSmimeAbiDeviceKeys = 23;
 
 /// [ScommSmimeException.code] (ABI 18): a silent call needs the user (PIN,
 /// smart card, consent).
@@ -148,26 +100,6 @@ typedef _ExtSignD = int Function(
   ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
   ffi.Pointer<ffi.Size>,
 );
-typedef _ExtDecryptN = ffi.Int32 Function(
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
-typedef _ExtDecryptD = int Function(
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
 typedef _ExtDescribeN = ffi.Int32 Function(
   ffi.Pointer<ffi.Uint8>,
   ffi.Size,
@@ -232,7 +164,7 @@ typedef _PinTwoOutD = int Function(
   ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
   ffi.Pointer<ffi.Size>,
 );
-typedef _ExtDecrypt2N = ffi.Int32 Function(
+typedef _ExtDecryptN = ffi.Int32 Function(
   ffi.Pointer<ffi.Uint8>,
   ffi.Size,
   ffi.Pointer<ffi.Uint8>,
@@ -244,7 +176,7 @@ typedef _ExtDecrypt2N = ffi.Int32 Function(
   ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
   ffi.Pointer<ffi.Size>,
 );
-typedef _ExtDecrypt2D = int Function(
+typedef _ExtDecryptD = int Function(
   ffi.Pointer<ffi.Uint8>,
   int,
   ffi.Pointer<ffi.Uint8>,
@@ -288,41 +220,13 @@ typedef _DetailsVerifyN = ffi.Int32 Function(
   ffi.Size,
   ffi.Pointer<ffi.Uint8>,
   ffi.Size,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
-typedef _DetailsVerifyD = int Function(
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
-typedef _DetailsVerifyAtN = ffi.Int32 Function(
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
   ffi.Int64,
   ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
   ffi.Pointer<ffi.Size>,
   ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
   ffi.Pointer<ffi.Size>,
 );
-typedef _DetailsVerifyAtD = int Function(
+typedef _DetailsVerifyD = int Function(
   ffi.Pointer<ffi.Uint8>,
   int,
   ffi.Pointer<ffi.Uint8>,
@@ -447,6 +351,22 @@ typedef _LastErrorD = int Function(
   ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
   ffi.Pointer<ffi.Size>,
 );
+typedef _AttachN = ffi.Int32 Function(
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
+typedef _AttachD = int Function(
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Uint8>,
+  int,
+  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
+  ffi.Pointer<ffi.Size>,
+);
 typedef _SplitN = ffi.Int32 Function(
   ffi.Pointer<ffi.Uint8>,
   ffi.Size,
@@ -475,38 +395,18 @@ typedef _InspectD = int Function(
   ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
   ffi.Pointer<ffi.Size>,
 );
-typedef _ReadyN = ffi.Int32 Function();
-typedef _ReadyD = int Function();
 typedef _EncryptN = ffi.Int32 Function(
   ffi.Pointer<ffi.Uint8>,
   ffi.Size,
   ffi.Pointer<ffi.Uint8>,
   ffi.Size,
   ffi.Int32,
+  ffi.Pointer<ffi.Uint8>,
+  ffi.Size,
   ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
   ffi.Pointer<ffi.Size>,
 );
 typedef _EncryptD = int Function(
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  ffi.Pointer<ffi.Uint8>,
-  int,
-  int,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
-typedef _EncryptV2N = ffi.Int32 Function(
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Int32,
-  ffi.Pointer<ffi.Uint8>,
-  ffi.Size,
-  ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
-  ffi.Pointer<ffi.Size>,
-);
-typedef _EncryptV2D = int Function(
   ffi.Pointer<ffi.Uint8>,
   int,
   ffi.Pointer<ffi.Uint8>,
@@ -551,14 +451,8 @@ class ScommSmime {
         _inspect = _lib.lookupFunction<_InspectN, _InspectD>(
           'scomm_smime_inspect',
         ),
-        _pqcReady = _lib.lookupFunction<_ReadyN, _ReadyD>(
-          'scomm_smime_pqc_ready',
-        ),
         _exportPublic = _lib.lookupFunction<_InspectN, _InspectD>(
           'scomm_smime_export_public',
-        ),
-        _encrypt = _lib.lookupFunction<_EncryptN, _EncryptD>(
-          'scomm_smime_encrypt',
         ),
         _verify = _lib.lookupFunction<_VerifyN, _VerifyD>('scomm_smime_verify'),
         _inspectMessage = _lib.lookupFunction<_InspectN, _InspectD>(
@@ -574,16 +468,12 @@ class ScommSmime {
   final void Function(ffi.Pointer<ffi.Uint8>, int) _bufferFree;
   final _LastErrorD _lastError;
   final _InspectD _inspect;
-  final int Function() _pqcReady;
   final _InspectD _exportPublic;
-  final _EncryptD _encrypt;
   final _VerifyD _verify;
   final _InspectD _inspectMessage;
 
   int get abiVersion => _abiVersion();
 
-  // ABI 3 symbols are looked up on first use, so the older calls keep
-  // working against an ABI 2 library until the native rev is bumped.
   late final _VerifyDetachedD _verifyDetached =
       _lib.lookupFunction<_VerifyDetachedN, _VerifyDetachedD>(
     'scomm_smime_verify_detached',
@@ -605,17 +495,7 @@ class ScommSmime {
   /// Largest plaintext [encrypt] accepts. Check it before sending: anything
   /// larger is refused, and anything within it can be read back.
   int get maxPlaintextBytes {
-    _requireAbi(scommSmimeAbiTrust);
     return _maxPlaintextLen();
-  }
-
-  void _requireAbi(int version) {
-    final have = abiVersion;
-    if (have < version) {
-      throw StateError(
-        'scomm_smime native ABI $have is older than the $version this call needs',
-      );
-    }
   }
 
   /// Signature verdict (validity, chain, e-mail match, weak flag). Pass the
@@ -627,7 +507,6 @@ class ScommSmime {
     List<int>? publicKey,
     String? sender,
   }) {
-    _requireAbi(scommSmimeAbiTrust);
     return using((arena) {
       final d = _copy(arena, data);
       final sig = _copy(arena, signature);
@@ -659,7 +538,6 @@ class ScommSmime {
 
   /// Certificate details (PEM or DER).
   SmimeCertificateInfo certInfo(List<int> certificate) {
-    _requireAbi(scommSmimeAbiTrust);
     return SmimeCertificateInfo.fromJson(
       jsonDecode(utf8.decode(_call1(certificate, _certInfo)))
           as Map<String, dynamic>,
@@ -669,7 +547,6 @@ class ScommSmime {
   /// Loads the bundled e-mail roots (PEM) once at startup; returns how many
   /// were read. Empty input clears them.
   int setTrustRoots(List<int> pem) {
-    _requireAbi(scommSmimeAbiTrust);
     return using((arena) {
       final p = _copy(arena, pem);
       final count = arena<ffi.Size>();
@@ -691,7 +568,6 @@ class ScommSmime {
   int setOrgAnchors(
     List<({String id, String certPem, List<String> scopes})> anchors,
   ) {
-    _requireAbi(scommSmimeAbiOrgAnchors);
     final json = jsonEncode([
       for (final a in anchors)
         {'id': a.id, 'cert_pem': a.certPem, 'scopes': a.scopes},
@@ -717,7 +593,6 @@ class ScommSmime {
   /// builds a chain (ABI 12). They are never trusted by themselves; anything
   /// that is not a CA certificate is skipped. Returns the cache's size.
   int addIntermediates(List<int> pem) {
-    _requireAbi(scommSmimeAbiPhaseC);
     return using((arena) {
       final p = _copy(arena, pem);
       final count = arena<ffi.Size>();
@@ -740,7 +615,6 @@ class ScommSmime {
   /// and freshness when it uses them. Returns the store's size; throws on
   /// data that is neither.
   int addRevocation(List<int> data, {bool fetched = false}) {
-    _requireAbi(scommSmimeAbiRevocation);
     return using((arena) {
       final p = _copy(arena, data);
       final count = arena<ffi.Size>();
@@ -761,7 +635,6 @@ class ScommSmime {
     required List<int> certificatePem,
     required List<int> issuerPem,
   }) {
-    _requireAbi(scommSmimeAbiRevocation);
     return using((arena) {
       final c = _copy(arena, certificatePem);
       final i = _copy(arena, issuerPem);
@@ -781,7 +654,6 @@ class ScommSmime {
     required SmimeCertPurpose purpose,
     String? email,
   }) {
-    _requireAbi(scommSmimeAbiTrust);
     return using((arena) {
       final c = _copy(arena, certificatePem);
       final e = _copy(arena, utf8.encode(email ?? ''));
@@ -822,7 +694,6 @@ class ScommSmime {
     required List<List<int>> files,
     String password = '',
   }) {
-    _requireAbi(scommSmimeAbiImport);
     return using((arena) {
       final f = _copy(arena, _encodeRecipients(files));
       final pass = _copy(arena, utf8.encode(password));
@@ -838,8 +709,6 @@ class ScommSmime {
       );
     });
   }
-
-  bool get pqcReady => _pqcReady() != 0;
 
   SmimeKeyInspect inspectKey(List<int> key) {
     return SmimeKeyInspect.fromJson(
@@ -858,16 +727,14 @@ class ScommSmime {
     return _call1(secretOrPublic, _exportPublic);
   }
 
-  late final _EncryptV2D? _encryptV2 = _lib
-          .providesSymbol('scomm_smime_encrypt_v2')
-      ? _lib.lookupFunction<_EncryptV2N, _EncryptV2D>('scomm_smime_encrypt_v2')
-      : null;
+  late final _EncryptD _encrypt =
+      _lib.lookupFunction<_EncryptN, _EncryptD>('scomm_smime_encrypt_v2');
 
   /// [gcm] writes AES-256-GCM AuthEnvelopedData; pass it only when every
   /// recipient advertises GCM. [rsaPkcs1V15] lists the indexes of RSA
   /// recipients that get PKCS#1 v1.5 key transport because they do not list
-  /// RSAES-OAEP. Both need ABI 17; with neither, any engine encrypts as
-  /// before (AES-256-CBC for certificate recipients, RSAES-OAEP).
+  /// RSAES-OAEP. With neither: AES-256-CBC for certificate recipients and
+  /// RSAES-OAEP.
   Uint8List encrypt({
     required List<int> plaintext,
     required List<List<int>> recipientPublicKeys,
@@ -875,52 +742,31 @@ class ScommSmime {
     bool gcm = false,
     List<int> rsaPkcs1V15 = const [],
   }) {
-    final withOptions = gcm || rsaPkcs1V15.isNotEmpty;
-    final encryptV2 = _encryptV2;
-    if (withOptions && encryptV2 == null) {
-      throw StateError(
-        'S/MIME engine ABI $abiVersion has no encrypt options '
-        '(needs $scommSmimeAbiCertificateDetails).',
-      );
-    }
     return using((arena) {
       final pt = _copy(arena, plaintext);
       final recips = _copy(arena, _encodeRecipients(recipientPublicKeys));
       final outPtr = arena<ffi.Pointer<ffi.Uint8>>();
       final outLen = arena<ffi.Size>();
-      final int code;
-      if (withOptions) {
-        final options = _copy(
-          arena,
-          utf8.encode(
-            jsonEncode({
-              'content_cipher': gcm ? 'gcm' : 'auto',
-              'rsa_pkcs1_v15': rsaPkcs1V15,
-            }),
-          ),
-        );
-        code = encryptV2!(
-          pt.ptr,
-          pt.len,
-          recips.ptr,
-          recips.len,
-          armored ? 1 : 0,
-          options.ptr,
-          options.len,
-          outPtr,
-          outLen,
-        );
-      } else {
-        code = _encrypt(
-          pt.ptr,
-          pt.len,
-          recips.ptr,
-          recips.len,
-          armored ? 1 : 0,
-          outPtr,
-          outLen,
-        );
-      }
+      final options = _copy(
+        arena,
+        utf8.encode(
+          jsonEncode({
+            'content_cipher': gcm ? 'gcm' : 'auto',
+            'rsa_pkcs1_v15': rsaPkcs1V15,
+          }),
+        ),
+      );
+      final code = _encrypt(
+        pt.ptr,
+        pt.len,
+        recips.ptr,
+        recips.len,
+        armored ? 1 : 0,
+        options.ptr,
+        options.len,
+        outPtr,
+        outLen,
+      );
       if (code != 0) {
         throw ScommSmimeException(code, _readLastError());
       }
@@ -984,26 +830,11 @@ class ScommSmime {
     });
   }
 
-  late final _DetailsVerifyD? _detailsVerify =
-      _lib.providesSymbol('scomm_smime_verify_detached_with_details_v1')
-          ? _lib.lookupFunction<_DetailsVerifyN, _DetailsVerifyD>(
-              'scomm_smime_verify_detached_with_details_v1',
-            )
-          : null;
+  late final _DetailsVerifyD _detailsVerify =
+      _lib.lookupFunction<_DetailsVerifyN, _DetailsVerifyD>('scomm_smime_verify_detached_with_details_v2');
 
-  late final _DetailsVerifyAtD? _detailsVerifyAt =
-      _lib.providesSymbol('scomm_smime_verify_detached_with_details_v2')
-          ? _lib.lookupFunction<_DetailsVerifyAtN, _DetailsVerifyAtD>(
-              'scomm_smime_verify_detached_with_details_v2',
-            )
-          : null;
-
-  late final _DetailsInspectD? _detailsInspect =
-      _lib.providesSymbol('scomm_smime_inspect_public_envelope_v1')
-          ? _lib.lookupFunction<_DetailsInspectN, _DetailsInspectD>(
-              'scomm_smime_inspect_public_envelope_v1',
-            )
-          : null;
+  late final _DetailsInspectD _detailsInspect =
+      _lib.lookupFunction<_DetailsInspectN, _DetailsInspectD>('scomm_smime_inspect_public_envelope_v1');
 
   /// Optional versioned native metadata. A malformed diagnostic cannot
   /// change the independently decoded operation result.
@@ -1026,66 +857,50 @@ class ScommSmime {
   }
 
   /// Inspects a complete small artifact without using a key or decrypting.
-  /// A null result means this engine has no compatible metadata support.
+  /// Null when it is too large or there is nothing to report.
   Map<String, Object?>? inspectPublicEnvelope(List<int> envelope) {
-    final inspect = _detailsInspect;
-    if (inspect == null || envelope.isEmpty || envelope.length > 16 * 1024) {
+    if (envelope.isEmpty || envelope.length > 16 * 1024) {
       return null;
     }
     return using((arena) {
       final input = _copy(arena, envelope);
       final out = arena<ffi.Pointer<ffi.Uint8>>();
       final length = arena<ffi.Size>();
-      final status = inspect(input.ptr, input.len, 1, 1, out, length);
+      final status = _detailsInspect(input.ptr, input.len, 1, 1, out, length);
       final details = _takeSecurityEvidence(out.value, length.value);
       return status == 0 ? details : null;
     });
   }
 
-  late final _InspectD? _signatureDigest =
-      _lib.providesSymbol('scomm_smime_signature_digest_v1')
-          ? _lib.lookupFunction<_InspectN, _InspectD>(
-              'scomm_smime_signature_digest_v1',
-            )
-          : null;
+  late final _InspectD _signatureDigest =
+      _lib.lookupFunction<_InspectN, _InspectD>('scomm_smime_signature_digest_v1');
 
   /// The digest OID (dotted) of the classical signer in a SignedData, DER
   /// or PEM, for the `micalg` of a rewrapped opaque signature (ABI 17).
-  /// Null on an older engine or when no digest can be read.
+  /// Null when no digest can be read.
   String? signatureDigestOid(List<int> signature) {
-    final digest = _signatureDigest;
-    if (digest == null) return null;
     try {
-      return utf8.decode(_call1(signature, digest));
+      return utf8.decode(_call1(signature, _signatureDigest));
     } on ScommSmimeException {
       return null;
     }
   }
 
-  late final _SplitD? _splitAttached = _lib
-          .providesSymbol('scomm_smime_split_attached_v1')
-      ? _lib.lookupFunction<_SplitN, _SplitD>('scomm_smime_split_attached_v1')
-      : null;
+  late final _SplitD _splitAttached =
+      _lib.lookupFunction<_SplitN, _SplitD>('scomm_smime_split_attached_v1');
 
   /// Opaque-signed S/MIME (`smime-type=signed-data`, ABI 15): the content of
   /// an attached SignedData and the same SignedData detached, to pass to
   /// [verifyWithDetails]. Throws [ScommSmimeException] for anything that is
-  /// not SignedData with content, and [StateError] on an older engine.
+  /// not SignedData with content.
   ({Uint8List content, Uint8List signature}) splitAttached(List<int> signed) {
-    final split = _splitAttached;
-    if (split == null) {
-      throw StateError(
-        'S/MIME engine ABI $abiVersion has no opaque-signed support '
-        '(needs $scommSmimeAbiOpaqueSigned).',
-      );
-    }
     return using((arena) {
       final input = _copy(arena, signed);
       final content = arena<ffi.Pointer<ffi.Uint8>>();
       final contentLength = arena<ffi.Size>();
       final signature = arena<ffi.Pointer<ffi.Uint8>>();
       final signatureLength = arena<ffi.Size>();
-      final code = split(
+      final code = _splitAttached(
         input.ptr,
         input.len,
         content,
@@ -1103,9 +918,30 @@ class ScommSmime {
     });
   }
 
-  /// Verdict and evidence. From ABI 12 the chain is judged at [at] (the
-  /// time the mail was received) when given, and the verdict says whether
-  /// the signer's certificate has expired since; older engines judge it now.
+  late final _AttachD _attachContent =
+      _lib.lookupFunction<_AttachN, _AttachD>('scomm_smime_attach_content_v1');
+
+  /// The opaque form (`smime-type=signed-data`, ABI 28) of the detached
+  /// SignedData [signature] over [content]; the inverse of [splitAttached].
+  /// The signature stays as it is and is not checked. Throws
+  /// [ScommSmimeException] when [signature] is not detached SignedData.
+  Uint8List attachContent(List<int> signature, List<int> content) {
+    return using((arena) {
+      final sig = _copy(arena, signature);
+      final data = _copy(arena, content);
+      final out = arena<ffi.Pointer<ffi.Uint8>>();
+      final length = arena<ffi.Size>();
+      final code = _attachContent(sig.ptr, sig.len, data.ptr, data.len, out, length);
+      if (code != 0) {
+        throw ScommSmimeException(code, _readLastError());
+      }
+      return _take(out.value, length.value);
+    });
+  }
+
+  /// Verdict and evidence. The chain is judged at [at] (the time the mail
+  /// was received) when given, and the verdict says whether the signer's
+  /// certificate has expired since.
   ({SmimeSignatureVerdict verdict, Map<String, Object?>? evidence})
       verifyWithDetails({
     required List<int> data,
@@ -1114,19 +950,6 @@ class ScommSmime {
     String? sender,
     DateTime? at,
   }) {
-    final verifyAt = _detailsVerifyAt;
-    final verify = _detailsVerify;
-    if (verifyAt == null && verify == null) {
-      return (
-        verdict: verifyDetached(
-          data: data,
-          signature: signature,
-          publicKey: publicKey,
-          sender: sender,
-        ),
-        evidence: null,
-      );
-    }
     return using((arena) {
       final body = _copy(arena, data);
       final sig = _copy(arena, signature);
@@ -1136,36 +959,21 @@ class ScommSmime {
       final verdictLength = arena<ffi.Size>();
       final evidence = arena<ffi.Pointer<ffi.Uint8>>();
       final evidenceLength = arena<ffi.Size>();
-      final code = verifyAt != null
-          ? verifyAt(
-              body.ptr,
-              body.len,
-              sig.ptr,
-              sig.len,
-              key.ptr,
-              key.len,
-              address.ptr,
-              address.len,
-              at == null ? 0 : at.millisecondsSinceEpoch ~/ 1000,
-              verdict,
-              verdictLength,
-              evidence,
-              evidenceLength,
-            )
-          : verify!(
-              body.ptr,
-              body.len,
-              sig.ptr,
-              sig.len,
-              key.ptr,
-              key.len,
-              address.ptr,
-              address.len,
-              verdict,
-              verdictLength,
-              evidence,
-              evidenceLength,
-            );
+      final code = _detailsVerify(
+        body.ptr,
+        body.len,
+        sig.ptr,
+        sig.len,
+        key.ptr,
+        key.len,
+        address.ptr,
+        address.len,
+        at == null ? 0 : at.millisecondsSinceEpoch ~/ 1000,
+        verdict,
+        verdictLength,
+        evidence,
+        evidenceLength,
+      );
       final details = _takeSecurityEvidence(
         evidence.value,
         evidenceLength.value,
@@ -1181,152 +989,47 @@ class ScommSmime {
     });
   }
 
-  late final _JsonOutD? _winStoreList =
-      _lib.providesSymbol('scomm_smime_winstore_list_v1')
-          ? _lib.lookupFunction<_JsonOutN, _JsonOutD>(
-              'scomm_smime_winstore_list_v1',
-            )
-          : null;
-  late final _StoreChangedD? _winStoreChanged =
-      _lib.providesSymbol('scomm_smime_winstore_changed_v1')
-          ? _lib.lookupFunction<_StoreChangedN, _StoreChangedD>(
-              'scomm_smime_winstore_changed_v1',
-            )
-          : null;
-  late final _JsonOutD? _recipients = _lib
-          .providesSymbol('scomm_smime_recipients_v1')
-      ? _lib.lookupFunction<_JsonOutN, _JsonOutD>('scomm_smime_recipients_v1')
-      : null;
-  late final _TwoOutD? _winStoreSign = _lib
-          .providesSymbol('scomm_smime_winstore_sign_v1')
-      ? _lib.lookupFunction<_TwoOutN, _TwoOutD>('scomm_smime_winstore_sign_v1')
-      : null;
-  late final _TwoOutD? _winStoreDecrypt =
-      _lib.providesSymbol('scomm_smime_winstore_decrypt_v1')
-          ? _lib.lookupFunction<_TwoOutN, _TwoOutD>(
-              'scomm_smime_winstore_decrypt_v1',
-            )
-          : null;
+  late final _JsonOutD _winStoreList =
+      _lib.lookupFunction<_JsonOutN, _JsonOutD>('scomm_smime_winstore_list_v1');
+  late final _StoreChangedD _winStoreChanged =
+      _lib.lookupFunction<_StoreChangedN, _StoreChangedD>('scomm_smime_winstore_changed_v1');
+  late final _JsonOutD _recipients =
+      _lib.lookupFunction<_JsonOutN, _JsonOutD>('scomm_smime_recipients_v1');
+  late final _TwoOutD _winStoreSign =
+      _lib.lookupFunction<_TwoOutN, _TwoOutD>('scomm_smime_winstore_sign_v1');
+  late final _TwoOutD _winStoreDecrypt =
+      _lib.lookupFunction<_TwoOutN, _TwoOutD>('scomm_smime_winstore_decrypt_v1');
 
-  late final _JsonOutD? _keychainList =
-      _lib.providesSymbol('scomm_smime_keychain_list_v1')
-          ? _lib.lookupFunction<_JsonOutN, _JsonOutD>(
-              'scomm_smime_keychain_list_v1',
-            )
-          : null;
-  late final _StoreChangedD? _keychainChanged =
-      _lib.providesSymbol('scomm_smime_keychain_changed_v1')
-          ? _lib.lookupFunction<_StoreChangedN, _StoreChangedD>(
-              'scomm_smime_keychain_changed_v1',
-            )
-          : null;
-  late final _TwoOutD? _keychainSign = _lib
-          .providesSymbol('scomm_smime_keychain_sign_v1')
-      ? _lib.lookupFunction<_TwoOutN, _TwoOutD>('scomm_smime_keychain_sign_v1')
-      : null;
-  late final _TwoOutD? _keychainDecrypt =
-      _lib.providesSymbol('scomm_smime_keychain_decrypt_v1')
-          ? _lib.lookupFunction<_TwoOutN, _TwoOutD>(
-              'scomm_smime_keychain_decrypt_v1',
-            )
-          : null;
+  late final _JsonOutD _keychainList =
+      _lib.lookupFunction<_JsonOutN, _JsonOutD>('scomm_smime_keychain_list_v1');
+  late final _StoreChangedD _keychainChanged =
+      _lib.lookupFunction<_StoreChangedN, _StoreChangedD>('scomm_smime_keychain_changed_v1');
+  late final _TwoOutD _keychainSign =
+      _lib.lookupFunction<_TwoOutN, _TwoOutD>('scomm_smime_keychain_sign_v1');
+  late final _TwoOutD _keychainDecrypt =
+      _lib.lookupFunction<_TwoOutN, _TwoOutD>('scomm_smime_keychain_decrypt_v1');
 
-  /// Whether this engine has the ABI 18 Windows certificate store calls.
-  bool get supportsWindowsStore => _winStoreList != null;
+  late final _JsonOutD _pkcs11List =
+      _lib.lookupFunction<_JsonOutN, _JsonOutD>('scomm_smime_pkcs11_list_v1');
+  late final _StoreChangedD _pkcs11Changed =
+      _lib.lookupFunction<_StoreChangedN, _StoreChangedD>('scomm_smime_pkcs11_changed_v1');
+  late final _ExtDescribeD _extkeyDescribe =
+      _lib.lookupFunction<_ExtDescribeN, _ExtDescribeD>('scomm_smime_extkey_describe_v1');
+  late final _LoginD _pkcs11Login =
+      _lib.lookupFunction<_LoginN, _LoginD>('scomm_smime_pkcs11_login_v1');
+  late final _LogoutD _pkcs11Logout =
+      _lib.lookupFunction<_LogoutN, _LogoutD>('scomm_smime_pkcs11_logout_v1');
 
-  /// Whether this engine has the ABI 19 macOS Keychain calls.
-  bool get supportsMacKeychain => _keychainList != null;
-
-  late final _JsonOutD? _pkcs11List =
-      _lib.providesSymbol('scomm_smime_pkcs11_list_v1')
-          ? _lib.lookupFunction<_JsonOutN, _JsonOutD>(
-              'scomm_smime_pkcs11_list_v1',
-            )
-          : null;
-  late final _StoreChangedD? _pkcs11Changed =
-      _lib.providesSymbol('scomm_smime_pkcs11_changed_v1')
-          ? _lib.lookupFunction<_StoreChangedN, _StoreChangedD>(
-              'scomm_smime_pkcs11_changed_v1',
-            )
-          : null;
-  late final _TwoOutD? _pkcs11Sign = _lib
-          .providesSymbol('scomm_smime_pkcs11_sign_v1')
-      ? _lib.lookupFunction<_TwoOutN, _TwoOutD>('scomm_smime_pkcs11_sign_v1')
-      : null;
-  late final _TwoOutD? _pkcs11Decrypt =
-      _lib.providesSymbol('scomm_smime_pkcs11_decrypt_v1')
-          ? _lib.lookupFunction<_TwoOutN, _TwoOutD>(
-              'scomm_smime_pkcs11_decrypt_v1',
-            )
-          : null;
-  late final _ExtSignD? _extkeySign =
-      _lib.providesSymbol('scomm_smime_extkey_sign_v1')
-          ? _lib.lookupFunction<_ExtSignN, _ExtSignD>(
-              'scomm_smime_extkey_sign_v1',
-            )
-          : null;
-  late final _ExtDescribeD? _extkeyDescribe =
-      _lib.providesSymbol('scomm_smime_extkey_describe_v1')
-          ? _lib.lookupFunction<_ExtDescribeN, _ExtDescribeD>(
-              'scomm_smime_extkey_describe_v1',
-            )
-          : null;
-  late final _ExtDecryptD? _extkeyDecrypt =
-      _lib.providesSymbol('scomm_smime_extkey_decrypt_v1')
-          ? _lib.lookupFunction<_ExtDecryptN, _ExtDecryptD>(
-              'scomm_smime_extkey_decrypt_v1',
-            )
-          : null;
-  late final _LoginD? _pkcs11Login =
-      _lib.providesSymbol('scomm_smime_pkcs11_login_v1')
-          ? _lib.lookupFunction<_LoginN, _LoginD>(
-              'scomm_smime_pkcs11_login_v1',
-            )
-          : null;
-  late final _LogoutD? _pkcs11Logout =
-      _lib.providesSymbol('scomm_smime_pkcs11_logout_v1')
-          ? _lib.lookupFunction<_LogoutN, _LogoutD>(
-              'scomm_smime_pkcs11_logout_v1',
-            )
-          : null;
-
-  /// Whether this engine has the ABI 21 PKCS #11 calls (they answer on
-  /// Linux only).
-  bool get supportsPkcs11 => _pkcs11List != null;
-
-  late final _PinTwoOutD? _pkcs11SignV2 =
-      _lib.providesSymbol('scomm_smime_pkcs11_sign_v2')
-          ? _lib.lookupFunction<_PinTwoOutN, _PinTwoOutD>(
-              'scomm_smime_pkcs11_sign_v2',
-            )
-          : null;
-  late final _PinTwoOutD? _pkcs11DecryptV2 =
-      _lib.providesSymbol('scomm_smime_pkcs11_decrypt_v2')
-          ? _lib.lookupFunction<_PinTwoOutN, _PinTwoOutD>(
-              'scomm_smime_pkcs11_decrypt_v2',
-            )
-          : null;
-  late final _ExtSignD? _extkeySignV2 =
-      _lib.providesSymbol('scomm_smime_extkey_sign_v2')
-          ? _lib.lookupFunction<_ExtSignN, _ExtSignD>(
-              'scomm_smime_extkey_sign_v2',
-            )
-          : null;
-  late final _ExtDecrypt2D? _extkeyDecryptV2 =
-      _lib.providesSymbol('scomm_smime_extkey_decrypt_v2')
-          ? _lib.lookupFunction<_ExtDecrypt2N, _ExtDecrypt2D>(
-              'scomm_smime_extkey_decrypt_v2',
-            )
-          : null;
-  late final _JsonOutD? _osPublic =
-      _lib.providesSymbol('scomm_smime_os_public_certificates_v1')
-          ? _lib.lookupFunction<_JsonOutN, _JsonOutD>(
-              'scomm_smime_os_public_certificates_v1',
-            )
-          : null;
-
-  /// Whether this library has the ABI 23 device-key calls.
-  bool get supportsDeviceKeysV2 => _pkcs11SignV2 != null;
+  late final _PinTwoOutD _pkcs11Sign =
+      _lib.lookupFunction<_PinTwoOutN, _PinTwoOutD>('scomm_smime_pkcs11_sign_v2');
+  late final _PinTwoOutD _pkcs11Decrypt =
+      _lib.lookupFunction<_PinTwoOutN, _PinTwoOutD>('scomm_smime_pkcs11_decrypt_v2');
+  late final _ExtSignD _extkeySign =
+      _lib.lookupFunction<_ExtSignN, _ExtSignD>('scomm_smime_extkey_sign_v2');
+  late final _ExtDecryptD _extkeyDecrypt =
+      _lib.lookupFunction<_ExtDecryptN, _ExtDecryptD>('scomm_smime_extkey_decrypt_v2');
+  late final _JsonOutD _osPublic =
+      _lib.lookupFunction<_JsonOutN, _JsonOutD>('scomm_smime_os_public_certificates_v1');
 
   /// Recipient certificates for [email] from the OS stores (ABI 23; Windows:
   /// CurrentUser `AddressBook` and `My`), in the shape of [windowsStoreList]
@@ -1335,26 +1038,29 @@ class ScommSmime {
   /// trusted for being there: check each with [checkCertificate].
   List<Map<String, Object?>> osPublicCertificates(String email) {
     final list = _jsonCall(
-      _needs(_osPublic, scommSmimeAbiDeviceKeys),
+      _osPublic,
       utf8.encode(email),
     );
     return [for (final e in list! as List) (e as Map).cast<String, Object?>()];
   }
 
-  /// As [pkcs11Sign] with the PIN for this one signature, for a key that
-  /// asks for it on every use (ABI 23): [pin] bytes, or [pinPad] for the
-  /// reader's PIN pad. The native copy is wiped; the caller wipes [pin].
-  ({Uint8List signature, String micalg}) pkcs11SignWithPin({
+  /// As [windowsStoreSign] with a token key. A token that needs a login
+  /// this process has not done fails with [scommSmimeAuthorizationRequired]
+  /// even when [interactive]: call [pkcs11Login] and try again. For a key
+  /// that asks for its PIN on every use, [pin] holds the bytes for this one
+  /// signature, or [pinPad] uses the reader's PIN pad. The native copy is
+  /// wiped; the caller wipes [pin].
+  ({Uint8List signature, String micalg}) pkcs11Sign({
     required List<int> data,
     required String certSha256,
     Uint8List? pin,
     bool pinPad = false,
     String? encryptionCertSha256,
     String? chainPem,
-    bool interactive = true,
+    bool interactive = false,
     String store = '',
   }) {
-    final f = _needs(_pkcs11SignV2, scommSmimeAbiDeviceKeys);
+    final f = _pkcs11Sign;
     final request = jsonEncode({
       'store': store,
       'cert': certSha256,
@@ -1374,17 +1080,17 @@ class ScommSmime {
     return (signature: sig, micalg: utf8.decode(mic));
   }
 
-  /// As [pkcs11Decrypt] with the PIN for one key (ABI 23): [candidates]
-  /// then names exactly one certificate.
-  ({Uint8List plaintext, String format, int candidate}) pkcs11DecryptWithPin({
+  /// As [windowsStoreDecrypt] with token keys; see [pkcs11Sign] for login
+  /// and PIN. With a PIN, [candidates] names exactly one certificate.
+  ({Uint8List plaintext, String format, int candidate}) pkcs11Decrypt({
     required List<int> message,
     required List<String> candidates,
     Uint8List? pin,
     bool pinPad = false,
-    bool interactive = true,
+    bool interactive = false,
     String store = '',
   }) {
-    final f = _needs(_pkcs11DecryptV2, scommSmimeAbiDeviceKeys);
+    final f = _pkcs11Decrypt;
     final request = jsonEncode({
       'store': store,
       'candidates': candidates,
@@ -1447,14 +1153,17 @@ class ScommSmime {
       });
 
   /// One pass of an external-key signature with binary [answers] (ABI 23;
-  /// see [encodeExternalAnswers]). As [extkeySign] otherwise.
+  /// see [encodeExternalAnswers]) of [data] (detached S/MIME) with the key
+  /// of [certDer] at [signingTime] (Unix seconds, the same in every pass).
+  /// Returns `{done: true, signature, micalg}` or `{done: false, requests:
+  /// [{op, input}]}`.
   Map<String, Object?> extkeySignBinary({
     required List<int> certDer,
     required List<int> data,
     required int signingTime,
     required Uint8List answers,
   }) {
-    final f = _needs(_extkeySignV2, scommSmimeAbiDeviceKeys);
+    final f = _extkeySign;
     return using((arena) {
       final c = _copy(arena, certDer);
       final d = _copy(arena, data);
@@ -1484,7 +1193,7 @@ class ScommSmime {
     required List<int> message,
     required Uint8List answers,
   }) {
-    final f = _needs(_extkeyDecryptV2, scommSmimeAbiDeviceKeys);
+    final f = _extkeyDecrypt;
     return using((arena) {
       final c = _copy(arena, certDer);
       final m = _copy(arena, message);
@@ -1519,48 +1228,12 @@ class ScommSmime {
   /// or `pin_pad`. [store] is for tests: `module:<path>` or `nssdb:<dir>`.
   /// Never logs in and never uses a key.
   List<Map<String, Object?>> pkcs11List({String store = ''}) =>
-      _storeList(_needs(_pkcs11List, scommSmimeAbiPkcs11), store);
+      _storeList(_pkcs11List, store);
 
   /// Whether tokens, certificates or login states may have changed since
   /// the last call (true on the first call).
   bool pkcs11Changed({String store = ''}) =>
       _storeChanged(_pkcs11Changed, store);
-
-  /// As [windowsStoreSign] with a token key. A token that needs a login
-  /// this process has not done fails with [scommSmimeAuthorizationRequired]
-  /// even when [interactive]: call [pkcs11Login] and try again.
-  ({Uint8List signature, String micalg}) pkcs11Sign({
-    required List<int> data,
-    required String certSha256,
-    String? encryptionCertSha256,
-    String? chainPem,
-    bool interactive = false,
-    String store = '',
-  }) =>
-      _storeSign(
-        _needs(_pkcs11Sign, scommSmimeAbiPkcs11),
-        data: data,
-        certSha256: certSha256,
-        encryptionCertSha256: encryptionCertSha256,
-        chainPem: chainPem,
-        interactive: interactive,
-        store: store,
-      );
-
-  /// As [windowsStoreDecrypt] with token keys; see [pkcs11Sign] for login.
-  ({Uint8List plaintext, String format, int candidate}) pkcs11Decrypt({
-    required List<int> message,
-    required List<String> candidates,
-    bool interactive = false,
-    String store = '',
-  }) =>
-      _storeDecrypt(
-        _needs(_pkcs11Decrypt, scommSmimeAbiPkcs11),
-        message: message,
-        candidates: candidates,
-        interactive: interactive,
-        store: store,
-      );
 
   /// Logs in to the token holding [certSha256] with [pin] (null: the
   /// reader's PIN pad). The native copy of the PIN is zeroed before this
@@ -1571,7 +1244,7 @@ class ScommSmime {
     Uint8List? pin,
     String store = '',
   }) {
-    final f = _needs(_pkcs11Login, scommSmimeAbiPkcs11);
+    final f = _pkcs11Login;
     return using((arena) {
       final s = _copy(arena, utf8.encode(store));
       final c = _copy(arena, utf8.encode(certSha256));
@@ -1606,56 +1279,13 @@ class ScommSmime {
     });
   }
 
-  /// Whether this library answers external keys (ABI 22).
-  bool get supportsExternalKeys => _extkeySign != null;
-
-  /// One pass of signing [data] (detached S/MIME) with the external key of
-  /// [certDer] at [signingTime] (Unix seconds, the same in every pass).
-  /// [answers] are `{op, input, output}` maps (base64), empty first.
-  /// Returns `{done: true, signature, micalg}` or `{done: false, requests:
-  /// [{op, input}]}`.
-  Map<String, Object?> extkeySign({
-    required List<int> certDer,
-    required List<int> data,
-    required int signingTime,
-    List<Map<String, String>> answers = const [],
-  }) {
-    final f = _needs(_extkeySign, scommSmimeAbiExternalKeys);
-    return using((arena) {
-      final c = _copy(arena, certDer);
-      final d = _copy(arena, data);
-      final a = _copy(
-        arena,
-        answers.isEmpty ? const <int>[] : utf8.encode(jsonEncode(answers)),
-      );
-      final out = arena<ffi.Pointer<ffi.Uint8>>();
-      final outLen = arena<ffi.Size>();
-      final code = f(
-        c.ptr,
-        c.len,
-        d.ptr,
-        d.len,
-        signingTime,
-        a.ptr,
-        a.len,
-        out,
-        outLen,
-      );
-      if (code != 0) {
-        throw ScommSmimeException(code, _readLastError());
-      }
-      return (jsonDecode(utf8.decode(_take(out.value, outLen.value))) as Map)
-          .cast<String, Object?>();
-    });
-  }
-
   /// The store-listing descriptor for an external key's [certDer] held in
   /// [storage], or null when it is not a usable e-mail identity.
   Map<String, Object?>? extkeyDescribe({
     required List<int> certDer,
     required String storage,
   }) {
-    final f = _needs(_extkeyDescribe, scommSmimeAbiExternalKeys);
+    final f = _extkeyDescribe;
     return using((arena) {
       final c = _copy(arena, certDer);
       final s = _copy(arena, utf8.encode(storage));
@@ -1670,35 +1300,9 @@ class ScommSmime {
     });
   }
 
-  /// One pass of opening [message] with the external key of [certDer].
-  /// As [extkeySign]; done is `{done: true, plaintext, format, algorithm}`.
-  Map<String, Object?> extkeyDecrypt({
-    required List<int> certDer,
-    required List<int> message,
-    List<Map<String, String>> answers = const [],
-  }) {
-    final f = _needs(_extkeyDecrypt, scommSmimeAbiExternalKeys);
-    return using((arena) {
-      final c = _copy(arena, certDer);
-      final m = _copy(arena, message);
-      final a = _copy(
-        arena,
-        answers.isEmpty ? const <int>[] : utf8.encode(jsonEncode(answers)),
-      );
-      final out = arena<ffi.Pointer<ffi.Uint8>>();
-      final outLen = arena<ffi.Size>();
-      final code = f(c.ptr, c.len, m.ptr, m.len, a.ptr, a.len, out, outLen);
-      if (code != 0) {
-        throw ScommSmimeException(code, _readLastError());
-      }
-      return (jsonDecode(utf8.decode(_take(out.value, outLen.value))) as Map)
-          .cast<String, Object?>();
-    });
-  }
-
   /// Logs out of the token holding [certSha256] ("Lock card").
   void pkcs11Logout({required String certSha256, String store = ''}) {
-    final f = _needs(_pkcs11Logout, scommSmimeAbiPkcs11);
+    final f = _pkcs11Logout;
     using((arena) {
       final s = _copy(arena, utf8.encode(store));
       final c = _copy(arena, utf8.encode(certSha256));
@@ -1707,16 +1311,6 @@ class ScommSmime {
         throw ScommSmimeException(code, _readLastError());
       }
     });
-  }
-
-  T _needs<T>(T? f, [int abi = scommSmimeAbiWindowsStore]) {
-    if (f == null) {
-      throw StateError(
-        'S/MIME engine ABI $abiVersion has no operating-system key store '
-        'support (needs $abi).',
-      );
-    }
-    return f;
   }
 
   Object? _jsonCall(_JsonOutD f, List<int> input) => using((arena) {
@@ -1738,7 +1332,7 @@ class ScommSmime {
   /// `sign_algorithms`, `decrypt_algorithms`, `storage`, `cng`, `hardware`,
   /// `interaction`.
   List<Map<String, Object?>> windowsStoreList({String store = 'My'}) =>
-      _storeList(_needs(_winStoreList), store);
+      _storeList(_winStoreList, store);
 
   /// Whether `CurrentUser\<store>` may have changed since the last call
   /// (true on the first call). Never blocks.
@@ -1750,7 +1344,7 @@ class ScommSmime {
   /// left out. [keychainPath] is for tests: one keychain file instead of the
   /// user's search list. Reads certificates only: never uses a key.
   List<Map<String, Object?>> keychainList({String keychainPath = ''}) =>
-      _storeList(_needs(_keychainList, scommSmimeAbiMacKeychain), keychainPath);
+      _storeList(_keychainList, keychainPath);
 
   /// Whether the listed Keychain identities may have changed since the last
   /// call (true on the first call).
@@ -1762,8 +1356,7 @@ class ScommSmime {
     return [for (final e in list! as List) (e as Map).cast<String, Object?>()];
   }
 
-  bool _storeChanged(_StoreChangedD? f, String store) {
-    if (f == null) return false;
+  bool _storeChanged(_StoreChangedD f, String store) {
     return using((arena) {
       final s = _copy(arena, utf8.encode(store));
       return f(s.ptr, s.len) == 1;
@@ -1774,7 +1367,7 @@ class ScommSmime {
   /// `encrypted_key_index` (key agreement), `issuer_der`, `serial`, `ski`
   /// (lowercase hex) and `supported`.
   List<Map<String, Object?>> recipients(List<int> message) {
-    final list = _jsonCall(_needs(_recipients), message);
+    final list = _jsonCall(_recipients, message);
     return [for (final e in list! as List) (e as Map).cast<String, Object?>()];
   }
 
@@ -1790,7 +1383,7 @@ class ScommSmime {
     String store = 'My',
   }) =>
       _storeSign(
-        _needs(_winStoreSign),
+        _winStoreSign,
         data: data,
         certSha256: certSha256,
         encryptionCertSha256: encryptionCertSha256,
@@ -1811,7 +1404,7 @@ class ScommSmime {
     String keychainPath = '',
   }) =>
       _storeSign(
-        _needs(_keychainSign, scommSmimeAbiMacKeychain),
+        _keychainSign,
         data: data,
         certSha256: certSha256,
         encryptionCertSha256: encryptionCertSha256,
@@ -1864,7 +1457,7 @@ class ScommSmime {
     String store = 'My',
   }) =>
       _storeDecrypt(
-        _needs(_winStoreDecrypt),
+        _winStoreDecrypt,
         message: message,
         candidates: candidates,
         interactive: interactive,
@@ -1881,7 +1474,7 @@ class ScommSmime {
     String keychainPath = '',
   }) =>
       _storeDecrypt(
-        _needs(_keychainDecrypt, scommSmimeAbiMacKeychain),
+        _keychainDecrypt,
         message: message,
         candidates: candidates,
         interactive: interactive,

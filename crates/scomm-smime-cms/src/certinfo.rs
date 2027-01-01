@@ -3,7 +3,7 @@
 //! replaces (`lib/features/crypto/data/smime_x509_info.dart`), so callers do
 //! not change.
 
-use std::ffi::{c_char, c_int};
+use std::ffi::{c_char, c_int, CStr};
 
 use foreign_types::ForeignTypeRef;
 use openssl::asn1::{Asn1Time, Asn1TimeRef};
@@ -32,6 +32,9 @@ pub struct CertInfo {
     pub sha256_hex: String,
     /// The pin fingerprint the signature verdict reports (lowercase hex).
     pub spki_sha256_hex: String,
+    /// The SubjectPublicKeyInfo exactly as in the certificate, for a DANE
+    /// SMIMEA record that names a key (ABI 28).
+    pub spki_b64: String,
     pub is_self_signed: bool,
     pub key_usages: Vec<String>,
     pub extended_key_usages: Vec<String>,
@@ -160,6 +163,7 @@ fn extended_key_usages(cert: &X509) -> Vec<String> {
 
 extern "C" {
     fn X509_get_X509_PUBKEY(x: *const ffi::X509) -> *mut ffi::X509_PUBKEY;
+    fn i2d_X509_PUBKEY(a: *const ffi::X509_PUBKEY, out: *mut *mut u8) -> c_int;
     fn X509_PUBKEY_get0_param(
         ppkalg: *mut *mut ffi::ASN1_OBJECT,
         pk: *mut *const u8,
@@ -167,6 +171,21 @@ extern "C" {
         pa: *mut *mut ffi::X509_ALGOR,
         public: *const ffi::X509_PUBKEY,
     ) -> c_int;
+}
+
+/// The certificate's SubjectPublicKeyInfo DER; empty on failure.
+pub(crate) fn spki_der(cert: &X509) -> Vec<u8> {
+    unsafe {
+        let spki = X509_get_X509_PUBKEY(cert.as_ptr());
+        let len = i2d_X509_PUBKEY(spki, std::ptr::null_mut());
+        if len <= 0 {
+            return Vec::new();
+        }
+        let mut out = vec![0u8; len as usize];
+        let mut p = out.as_mut_ptr();
+        i2d_X509_PUBKEY(spki, &mut p);
+        out
+    }
 }
 
 fn spki_algorithm_oid(cert: &X509) -> String {
@@ -268,11 +287,8 @@ pub(crate) fn key_algorithm(cert: &X509, key: &PKeyRef<Public>) -> (String, u32)
         Id::ED25519 => ("ed25519".to_string(), 256),
         Id::ED448 => ("ed448".to_string(), 456),
         Id::X25519 => ("x25519".to_string(), 256),
-        _ if unsafe { ffi::EVP_PKEY_is_a(key.as_ptr(), c"ML-DSA-65".as_ptr()) } == 1 => {
-            ("ml-dsa-65".to_string(), key.bits())
-        }
         // Otherwise as the Dart parser: the SPKI algorithm OID, no size.
-        _ => mlkem(key).map_or_else(
+        _ => mldsa(key).or_else(|| mlkem(key)).map_or_else(
             || (spki_algorithm_oid(cert), 0),
             |name| (name.to_string(), key.bits()),
         ),
@@ -281,14 +297,33 @@ pub(crate) fn key_algorithm(cert: &X509, key: &PKeyRef<Public>) -> (String, u32)
 
 /// The name of an ML-KEM key (RFC 9935), or `None` for any other key.
 pub(crate) fn mlkem<T: HasPublic>(key: &PKeyRef<T>) -> Option<&'static str> {
-    [
-        (c"ML-KEM-512", "ml-kem-512"),
-        (c"ML-KEM-768", "ml-kem-768"),
-        (c"ML-KEM-1024", "ml-kem-1024"),
-    ]
-    .into_iter()
-    .find(|(name, _)| unsafe { ffi::EVP_PKEY_is_a(key.as_ptr(), name.as_ptr()) } == 1)
-    .map(|(_, name)| name)
+    named(
+        key,
+        &[
+            (c"ML-KEM-512", "ml-kem-512"),
+            (c"ML-KEM-768", "ml-kem-768"),
+            (c"ML-KEM-1024", "ml-kem-1024"),
+        ],
+    )
+}
+
+/// The name of an ML-DSA key Scomm signs with (RFC 9881), or `None`.
+fn mldsa<T: HasPublic>(key: &PKeyRef<T>) -> Option<&'static str> {
+    named(
+        key,
+        &[(c"ML-DSA-65", "ml-dsa-65"), (c"ML-DSA-87", "ml-dsa-87")],
+    )
+}
+
+/// The second of the pair whose first is OpenSSL's name for this key's type.
+fn named<T: HasPublic>(
+    key: &PKeyRef<T>,
+    names: &[(&CStr, &'static str)],
+) -> Option<&'static str> {
+    names
+        .iter()
+        .find(|(name, _)| unsafe { ffi::EVP_PKEY_is_a(key.as_ptr(), name.as_ptr()) } == 1)
+        .map(|(_, name)| *name)
 }
 
 /// Whether mail can be encrypted to this certificate: this engine writes to
@@ -372,6 +407,7 @@ pub fn cert_info(input: &[u8]) -> Result<CertInfo> {
         sha1_hex: digest(MessageDigest::sha1())?,
         sha256_hex: digest(MessageDigest::sha256())?,
         spki_sha256_hex: spki_fingerprint(&key)?,
+        spki_b64: crate::bundle::b64_encode(&spki_der(&cert)),
         is_self_signed: !issuer_der.is_empty() && issuer_der == subject_der,
         can_encrypt: can_encrypt(&key, &key_usages, &extended_key_usages),
         can_sign: can_sign(&key, &key_usages),

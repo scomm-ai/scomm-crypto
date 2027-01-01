@@ -11,6 +11,8 @@ use openssl::pkcs12::Pkcs12;
 use openssl::pkey::{PKey, Private};
 use openssl::rsa::Rsa;
 use openssl::x509::{X509Req, X509};
+use scomm_openpgp_core::OpenPgpProvider;
+use scomm_openpgp_sequoia::SequoiaOpenPgp;
 use scomm_vault::ckvf::b64;
 use scomm_vault::export::export;
 use scomm_vault::stage::stage;
@@ -368,6 +370,22 @@ fn an_openpgp_export_is_locked_with_the_new_password() {
         .apply(json!([openpgp_import_op(&opened["staged"])]))
         .unwrap();
     reads_and_signs(&other.reopened(), &key, "openpgp");
+}
+
+#[test]
+fn a_key_with_a_removed_algorithm_only_moves_in_from_the_app() {
+    let mut vault = Vault::new();
+    let key = vault.openpgp(0, "");
+    let request = json!({"kind": "openpgp", "key": key.id});
+    let file = export(&vault.session(), &request, PASSWORD).unwrap();
+    let mut old = SequoiaOpenPgp::new().dearmor(&file).unwrap();
+    // A version 4 RSA certification with RIPEMD-160.
+    old.extend([0xc2, 13, 4, 0x10, 1, 3, 0, 0, 0, 0, 1, 2, 0, 8, 0xab]);
+
+    let import = |request: Value| stage(None, &request, &old, PASSWORD);
+    assert_eq!(code(import(json!({"kind": "openpgp_import"}))), 105);
+    let moved = import(json!({"kind": "openpgp_import", "allow_removed": true}));
+    assert!(moved.unwrap()["staged"].is_string());
 }
 
 #[test]

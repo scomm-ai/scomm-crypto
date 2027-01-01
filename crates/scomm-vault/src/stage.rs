@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use scomm_openpgp_core::{ArmorKind, GenerateKeyOptions, KeyProfile, OpenPgpProvider};
-use scomm_openpgp_sequoia::SequoiaOpenPgp;
+use scomm_openpgp_sequoia::{refuse_removed_algorithms, SequoiaOpenPgp};
 use scomm_smime_cms::{create_csr, csr_key_spki, import, CmsSmime, CsrRequest};
 use scomm_smime_core as smime;
 use scomm_smime_core::SmimeProvider;
@@ -123,7 +123,7 @@ pub fn stage(
 ) -> Result<Value> {
     match text(request, "kind")? {
         "openpgp_generate" => openpgp_generate(request, secret),
-        "openpgp_import" => openpgp_import(data, secret),
+        "openpgp_import" => openpgp_import(request, data, secret),
         "smime_generate" => smime_generate(request),
         "smime_import" => smime_import(session, request, data, secret),
         "smime_bundle" => smime_bundle(request, data),
@@ -226,7 +226,12 @@ fn openpgp_generate(request: &Value, passphrase: &[u8]) -> Result<Value> {
 }
 
 /// A locked key without its passphrase is not staged; the answer says so.
-fn openpgp_import(data: &[u8], passphrase: &[u8]) -> Result<Value> {
+/// `allow_removed` is for a key the user already has in the app: it must not
+/// be lost on its way into the vault because it is old.
+fn openpgp_import(request: &Value, data: &[u8], passphrase: &[u8]) -> Result<Value> {
+    if !flag(request, "allow_removed", false)? {
+        refuse_removed_algorithms(data)?;
+    }
     let info = SequoiaOpenPgp::new().inspect_key(data)?;
     if !info.has_secret {
         return Err(VaultError::argument("no private key"));

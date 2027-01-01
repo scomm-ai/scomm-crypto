@@ -1,8 +1,5 @@
 //! S1: RFC 5652 SignedData, detached, built and checked by OpenSSL CMS
-//! (`design.md` "Signatures", R5). RSA PKCS#1 v1.5 is live from Release 1;
-//! RSA-PSS, Ed25519 and ML-DSA-65 replace their S0 writers when
-//! [crate::RELEASE_2_WRITERS] is on. The verifier reads every algorithm in
-//! both releases.
+//! (`design.md` "Signatures", R5). Every signature is written this way.
 
 use std::ffi::{c_int, c_uint, c_void};
 use std::ptr;
@@ -241,9 +238,13 @@ fn capabilities_attribute(bundle: Option<&KeyBundle>) -> Vec<u8> {
             caps.push(oid);
         }
     }
+    write_capabilities(&caps)
+}
+
+fn write_capabilities(caps: &[&[u64]]) -> Vec<u8> {
     attribute(OID_SMIME_CAPABILITIES, |w| {
         w.write_sequence(|w| {
-            for oid in &caps {
+            for oid in caps {
                 w.next().write_sequence(|w| w.next().write_oid(&yasna_oid(oid)));
             }
         })
@@ -502,13 +503,7 @@ pub(crate) fn capabilities_for_certificate(cert: Option<&X509>) -> Vec<u8> {
             _ => {}
         }
     }
-    attribute(OID_SMIME_CAPABILITIES, |w| {
-        w.write_sequence(|w| {
-            for oid in &caps {
-                w.next().write_sequence(|w| w.next().write_oid(&yasna_oid(oid)));
-            }
-        })
-    })
+    write_capabilities(&caps)
 }
 
 /// Detached SignedData over `data`, one SignerInfo per signer, with `caps`

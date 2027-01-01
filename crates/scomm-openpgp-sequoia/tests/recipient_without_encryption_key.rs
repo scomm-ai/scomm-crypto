@@ -46,7 +46,6 @@ fn expect_unusable(result: Result<Vec<u8>>, index: usize, cert: &[u8]) {
             fingerprint: fingerprint(cert),
         }
     );
-    // secMail parses this text to name the recipient.
     assert_eq!(
         err.to_string(),
         format!(

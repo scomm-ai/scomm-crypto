@@ -54,7 +54,7 @@ const DATA: &[u8] = b"abi 3 data";
 
 #[test]
 fn every_symbol_is_linked() {
-    assert_eq!(scomm_smime_abi_version(), 27);
+    assert_eq!(scomm_smime_abi_version(), 28);
     assert_ne!(link_anchor(), 0);
 }
 
@@ -80,11 +80,9 @@ fn sign_detached_then_verify_detached() {
     assert_eq!(code, 0);
     let v = json(&verdict);
     assert_eq!(v["validity"], "valid");
-    // Ed25519 is S1 once the Release 2 switch is on, S0 before.
-    let s1 = scomm_smime_cms::RELEASE_2_WRITERS;
-    assert_eq!(v["format"], if s1 { "s1" } else { "s0" });
-    // S1 carries its self-signed certificate; S0 carries none.
-    assert_eq!(v["chain"], if s1 { "untrusted-root" } else { "no-chain" });
+    assert_eq!(v["format"], "s1");
+    // S1 carries its self-signed certificate.
+    assert_eq!(v["chain"], "untrusted-root");
     assert_eq!(v["revocation"], "not-checked");
     assert_eq!(v["signer_fingerprint"].as_str().unwrap().len(), 64);
 
@@ -109,7 +107,7 @@ fn sign_detached_then_verify_detached() {
     // ABI 17 adds the signer fields; the rest is the plain verdict.
     let mut extended = json(&new_verdict);
     let fields = extended.as_object_mut().unwrap();
-    assert_eq!(fields.remove("chain_detail").unwrap(), if s1 { serde_json::json!("self_signed") } else { serde_json::Value::Null });
+    assert_eq!(fields.remove("chain_detail").unwrap(), "self_signed");
     assert!(fields.remove("signing_time").is_some());
     assert!(fields.remove("smime_capabilities").unwrap().is_array());
     let signers = fields.remove("signers").unwrap();
@@ -129,12 +127,10 @@ fn sign_detached_then_verify_detached() {
         "verified"
     );
     assert!(details["evidence"].get("signer_cert_pem").is_none());
-    if s1 {
-        assert_eq!(
-            details["evidence"]["signatureAlgorithm"]["value"]["id"],
-            "1.3.101.112"
-        );
-    }
+    assert_eq!(
+        details["evidence"]["signatureAlgorithm"]["value"]["id"],
+        "1.3.101.112"
+    );
 
     // Without a key and sender: S1 is checked against the certificate it
     // carries; S0 cannot be checked, and nothing fails.
@@ -153,8 +149,7 @@ fn sign_detached_then_verify_detached() {
         )
     });
     assert_eq!(code, 0);
-    let want = if s1 { "valid" } else { "unknown-signer" };
-    assert_eq!(json(&verdict)["validity"], want);
+    assert_eq!(json(&verdict)["validity"], "valid");
 
     let bad = b"nonsense";
     let (code, verdict) = take(|o, l| unsafe {
@@ -261,17 +256,14 @@ fn a_public_envelope_is_described() {
     });
     assert_eq!(inspected, 0);
     let report = json(&report);
-    let f1 = scomm_smime_cms::RELEASE_2_WRITERS;
     assert_eq!(report["source"], "public_inspection");
     assert_eq!(report["state"], "complete");
     assert_eq!(report["evidence"]["contentCipher"]["state"], "declared");
     assert!(report["evidence"].get("integrity").is_none());
-    if f1 {
-        assert_eq!(
-            report["evidence"]["contentCipher"]["value"]["id"],
-            "2.16.840.1.101.3.4.1.46"
-        );
-    }
+    assert_eq!(
+        report["evidence"]["contentCipher"]["value"]["id"],
+        "2.16.840.1.101.3.4.1.46"
+    );
     let large = vec![0u8; 16 * 1024 + 1];
     let (_, limited) = take(|out, len| unsafe {
         scomm_smime_inspect_public_envelope_v1(large.as_ptr(), large.len(), 1, 1, out, len)

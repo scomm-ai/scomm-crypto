@@ -854,14 +854,9 @@ fn the_writer_follows_the_release_switch() {
         .unwrap();
     assert!(matches!(
         classify(&der).unwrap().kind,
-        Kind::Enveloped { authenticated, .. } if authenticated == crate::RELEASE_2_WRITERS
+        Kind::Enveloped { authenticated, .. } if authenticated
     ));
-    let want = if crate::RELEASE_2_WRITERS {
-        FORMAT_F1
-    } else {
-        FORMAT_F0_SCOMM
-    };
-    assert_eq!(engine_decrypt(&der, &[&x]).unwrap().format, want);
+    assert_eq!(engine_decrypt(&der, &[&x]).unwrap().format, FORMAT_F1);
 }
 
 #[test]
@@ -1217,22 +1212,17 @@ fn f1_short_gcm_tag_is_refused() {
     }
 }
 
-/// The hybrid writer follows [crate::HYBRID_KEM_V2_WRITER]; the reader opens
+/// The hybrid writer makes v2; the reader opens
 /// v1 and v2 alike and reports the same algorithm for both.
 #[test]
-fn hybrid_writer_follows_the_v2_switch_and_the_reader_opens_both() {
+fn hybrid_writer_makes_v2_and_the_reader_opens_both() {
     let h = pqc::hybrid_encrypt_entry().unwrap();
     let pt = plaintext();
-    let want = if crate::HYBRID_KEM_V2_WRITER {
-        Scheme::X25519MlKem768
-    } else {
-        Scheme::MlKem768X25519
-    };
     assert_eq!(
         classify(&encrypt_entries(&pt, &[&h]).unwrap()).unwrap().kind,
         Kind::Enveloped {
             authenticated: true,
-            recipients: vec![Ri::ScommKem(want)],
+            recipients: vec![Ri::ScommKem(Scheme::X25519MlKem768)],
         }
     );
     let public = b64_decode(&h.spki_b64).unwrap();

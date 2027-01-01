@@ -77,6 +77,14 @@ pub struct SmimeCertInfo {
     /// Earlier IDs of this key (an ML-DSA key's ID before it gained a
     /// certificate); references to them still mean this key.
     pub legacy_key_ids: Vec<String>,
+    /// The public key as SubjectPublicKeyInfo DER, base64; empty when the
+    /// entry has none (ABI 28).
+    pub spki_b64: String,
+    /// Uppercase hex; what a saved contact knows this key by (ABI 28).
+    pub key_fingerprint: String,
+    /// False when the entry's certificate is for another key or cannot be
+    /// read (ABI 28).
+    pub certificate_matches: bool,
 }
 
 impl SmimeCertInfo {

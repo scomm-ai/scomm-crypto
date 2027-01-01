@@ -180,30 +180,12 @@ pub fn recipients(message: &[u8]) -> Result<String> {
 pub(crate) fn describe(der: &[u8], storage: &str, cng: bool) -> Option<Value> {
     let cert = X509::from_der(der).ok()?;
     let key = cert.public_key().ok()?;
-    let emails: Vec<String> = {
-        let mut v: Vec<String> = cert
-            .subject_alt_names()
-            .map(|names| {
-                names
-                    .iter()
-                    .filter_map(|n| n.email().map(|e| e.trim().to_ascii_lowercase()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if v.is_empty() {
-            for e in cert
-                .subject_name()
-                .entries_by_nid(openssl::nid::Nid::PKCS9_EMAILADDRESS)
-            {
-                if let Ok(s) = e.data().to_string() {
-                    v.push(s.trim().to_ascii_lowercase());
-                }
-            }
-        }
-        v.sort();
-        v.dedup();
-        v
-    };
+    let mut emails = crate::trust::cert_emails(&cert);
+    for email in &mut emails {
+        *email = email.trim().to_string();
+    }
+    emails.sort();
+    emails.dedup();
     if emails.is_empty() {
         return None;
     }

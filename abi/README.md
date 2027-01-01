@@ -60,12 +60,25 @@ S/MIME ABI 27 adds no call. Mail can be encrypted to certificates with an
 ML-KEM-768 or ML-KEM-1024 key (RFC 9935, RFC 9936), recipient records gain the
 kind `kemri`, and `scomm_smime_cert_info` says `can_sign`.
 
+S/MIME ABI 28 adds `scomm_smime_attach_content_v1`, the inverse of
+`scomm_smime_split_attached_v1`: a finished detached signature with its content
+filled in. `scomm_smime_inspect` gives the `spki_b64`, `key_fingerprint` and
+`certificate_matches` of each entry, and `scomm_smime_cert_info` gives
+`spki_b64`.
+
+OpenPGP ABI 12 adds `scomm_openpgp_last_error_key_v1`: the fingerprint of the
+recipient without a usable encryption key, so a caller need not read it from the
+error text. It also adds `scomm_openpgp_inspect_packets_v1`: the public facts
+(version, algorithms, key id) of each packet of a message, signature or
+certificate, up to the encrypted data. `scomm_openpgp_encrypt`, vault
+decryption and `openpgp_import` refuse removed algorithms with error 5.
+
 | File | Source | Content |
 |---|---|---|
-| `exports.txt` | `dumpbin /exports`, `nm -D` | The 104 `scomm_*` symbols of the built library |
+| `exports.txt` | `dumpbin /exports`, `nm -D` | The 107 `scomm_*` symbols of the built library |
 | `signatures.txt` | `crates/*-ffi/src` | Every `extern "C"` export, normalised |
-| `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (84) |
-| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (102) |
+| `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (87) |
+| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (95) |
 | `crosscheck.txt` | all three | Exports not in a header (20) or not bound in Dart (2) |
 | `error-codes.tsv` | `crates/*-core/src/error.rs` | Every error code per family. Codes 12 and 13 mean different things in the two families. The vault's own codes are in `scomm_vault.h`. |
 | `headers/`, `headers.sha256` | `include/*.h` | The headers, byte for byte (LF) |

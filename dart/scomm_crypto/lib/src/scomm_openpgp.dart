@@ -164,8 +164,14 @@ class ScommOpenPgp {
         _lastError = _lib.lookupFunction<_LastErrorN, _LastErrorD>(
           'scomm_openpgp_last_error',
         ),
+        _lastErrorKey = _lib.lookupFunction<_LastErrorN, _LastErrorD>(
+          'scomm_openpgp_last_error_key_v1',
+        ),
         _inspect = _lib.lookupFunction<_InspectN, _InspectD>(
           'scomm_openpgp_inspect',
+        ),
+        _inspectPackets = _lib.lookupFunction<_InspectN, _InspectD>(
+          'scomm_openpgp_inspect_packets_v1',
         ),
         _rfc9980Ready = _lib.lookupFunction<_Rfc9980ReadyN, _Rfc9980ReadyD>(
           'scomm_openpgp_rfc9980_ready',
@@ -188,8 +194,8 @@ class ScommOpenPgp {
 
   static ScommOpenPgp get instance => _instance ??= ScommOpenPgp._(_open());
 
-  /// The loaded `libscomm_crypto` handle. Other packages bind leaf symbols
-  /// with `@Native` against this library; they do not open a second one.
+  /// The loaded `libscomm_crypto` handle. Other packages look symbols
+  /// up on it; they do not open a second one.
   ffi.DynamicLibrary get library => _lib;
 
   final ffi.DynamicLibrary _lib;
@@ -200,12 +206,14 @@ class ScommOpenPgp {
     ffi.Pointer<ffi.Size>,
   ) _sha256;
   final int Function() _abiVersion;
+  final _InspectD _inspectPackets;
   final _LastErrorD _opensslVersion;
   final void Function(ffi.Pointer<ffi.Uint8>, int) _bufferFree;
   final int Function(
     ffi.Pointer<ffi.Pointer<ffi.Uint8>>,
     ffi.Pointer<ffi.Size>,
   ) _lastError;
+  final _LastErrorD _lastErrorKey;
   final int Function(
     ffi.Pointer<ffi.Uint8>,
     int,
@@ -265,6 +273,16 @@ class ScommOpenPgp {
     );
   }
 
+  /// The packets of [data], a message, signature or certificate, binary or
+  /// armored, up to the encrypted data. Armor may stand anywhere in a text.
+  /// Nothing is decrypted or verified, and bytes that are not OpenPGP give an
+  /// empty list.
+  List<OpenPgpPacket> inspectPackets(List<int> data) => [
+        for (final packet
+            in jsonDecode(utf8.decode(_call1(data, _inspectPackets))) as List)
+          OpenPgpPacket.fromJson(packet as Map<String, dynamic>),
+      ];
+
   Uint8List exportPublicKey(List<int> secretOrPublic) {
     return _call1(secretOrPublic, _exportPublic);
   }
@@ -275,10 +293,6 @@ class ScommOpenPgp {
 
   String armorSignature(List<int> binary) {
     return utf8.decode(_callArmor(2, binary));
-  }
-
-  String armorMessage(List<int> binary) {
-    return utf8.decode(_callArmor(3, binary));
   }
 
   Uint8List encrypt({
@@ -301,7 +315,7 @@ class ScommOpenPgp {
         outLen,
       );
       if (code != 0) {
-        throw ScommOpenPgpException(code, _readLastError());
+        throw _failure(code);
       }
       return _take(outPtr.value, outLen.value);
     });
@@ -327,14 +341,12 @@ class ScommOpenPgp {
         valid,
       );
       if (code != 0) {
-        throw ScommOpenPgpException(code, _readLastError());
+        throw _failure(code);
       }
       return valid.value != 0;
     });
   }
 
-  /// Looked up on first use, so older native libraries without it still
-  /// load; calling it against one throws.
   late final int Function(
     ffi.Pointer<ffi.Uint8>,
     int,
@@ -390,7 +402,7 @@ class ScommOpenPgp {
         outLen,
       );
       if (code != 0) {
-        throw ScommOpenPgpException(code, _readLastError());
+        throw _failure(code);
       }
       return OpenPgpSignatureVerdict.fromJson(
         jsonDecode(utf8.decode(_take(outPtr.value, outLen.value)))
@@ -414,7 +426,7 @@ class ScommOpenPgp {
       final outLen = arena<ffi.Size>();
       final code = fn(buf.ptr, buf.len, outPtr, outLen);
       if (code != 0) {
-        throw ScommOpenPgpException(code, _readLastError());
+        throw _failure(code);
       }
       return _take(outPtr.value, outLen.value);
     });
@@ -427,17 +439,27 @@ class ScommOpenPgp {
       final outLen = arena<ffi.Size>();
       final code = _armor(kind, buf.ptr, buf.len, outPtr, outLen);
       if (code != 0) {
-        throw ScommOpenPgpException(code, _readLastError());
+        throw _failure(code);
       }
       return _take(outPtr.value, outLen.value);
     });
   }
 
-  String _readLastError() {
+  /// The engine's last error on this thread.
+  ScommOpenPgpException _failure(int code) {
+    final key = _readText(_lastErrorKey);
+    return ScommOpenPgpException(
+      code,
+      _readText(_lastError),
+      keyFingerprint: key.isEmpty ? null : key,
+    );
+  }
+
+  String _readText(_LastErrorD read) {
     return using((arena) {
       final outPtr = arena<ffi.Pointer<ffi.Uint8>>();
       final outLen = arena<ffi.Size>();
-      _lastError(outPtr, outLen);
+      read(outPtr, outLen);
       return utf8.decode(_take(outPtr.value, outLen.value));
     });
   }
@@ -449,25 +471,17 @@ class ScommOpenPgp {
       final outLen = arena<ffi.Size>();
       final rc = _sha256(input.ptr, input.len, outPtr, outLen);
       if (rc != 0) {
-        throw ScommOpenPgpException(rc, _readLastError());
+        throw _failure(rc);
       }
       return _take(outPtr.value, outLen.value);
     });
   }
 
-  late final _DetailsVerifyD? _detailsVerify =
-      _lib.providesSymbol('scomm_openpgp_verify_detached_with_details_v1')
-      ? _lib.lookupFunction<_DetailsVerifyN, _DetailsVerifyD>(
-          'scomm_openpgp_verify_detached_with_details_v1',
-        )
-      : null;
+  late final _DetailsVerifyD _detailsVerify =
+      _lib.lookupFunction<_DetailsVerifyN, _DetailsVerifyD>('scomm_openpgp_verify_detached_with_details_v1');
 
-  late final _DetailsInspectD? _detailsInspect =
-      _lib.providesSymbol('scomm_openpgp_inspect_public_envelope_v1')
-      ? _lib.lookupFunction<_DetailsInspectN, _DetailsInspectD>(
-          'scomm_openpgp_inspect_public_envelope_v1',
-        )
-      : null;
+  late final _DetailsInspectD _detailsInspect =
+      _lib.lookupFunction<_DetailsInspectN, _DetailsInspectD>('scomm_openpgp_inspect_public_envelope_v1');
 
   /// Optional versioned native metadata. A malformed diagnostic cannot
   /// change the independently decoded operation result.
@@ -490,20 +504,19 @@ class ScommOpenPgp {
   }
 
   /// Inspects a complete small artifact without using a key or decrypting.
-  /// A null result means this engine has no compatible metadata support.
+  /// Null when it is too large or there is nothing to report.
   Map<String, Object?>? inspectPublicEnvelope(
     List<int> envelope, {
     bool detachedSignature = false,
   }) {
-    final inspect = _detailsInspect;
-    if (inspect == null || envelope.isEmpty || envelope.length > 256 * 1024) {
+    if (envelope.isEmpty || envelope.length > 256 * 1024) {
       return null;
     }
     return using((arena) {
       final input = _copy(arena, envelope);
       final out = arena<ffi.Pointer<ffi.Uint8>>();
       final length = arena<ffi.Size>();
-      final status = inspect(
+      final status = _detailsInspect(
         input.ptr,
         input.len,
         detachedSignature ? 2 : 1,
@@ -522,17 +535,6 @@ class ScommOpenPgp {
     required List<int> signature,
     required List<int> publicKey,
   }) {
-    final verify = _detailsVerify;
-    if (verify == null) {
-      return (
-        verdict: verifyDetachedVerdict(
-          data: data,
-          signature: signature,
-          publicKey: publicKey,
-        ),
-        evidence: null,
-      );
-    }
     return using((arena) {
       final body = _copy(arena, data);
       final sig = _copy(arena, signature);
@@ -542,7 +544,7 @@ class ScommOpenPgp {
       final verdictLength = arena<ffi.Size>();
       final evidence = arena<ffi.Pointer<ffi.Uint8>>();
       final evidenceLength = arena<ffi.Size>();
-      final code = verify(
+      final code = _detailsVerify(
         body.ptr,
         body.len,
         sig.ptr,
@@ -560,7 +562,7 @@ class ScommOpenPgp {
         evidenceLength.value,
       );
       final bytes = _take(verdict.value, verdictLength.value);
-      if (code != 0) throw ScommOpenPgpException(code, _readLastError());
+      if (code != 0) throw _failure(code);
       return (
         verdict: OpenPgpSignatureVerdict.fromJson(
           jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>,
