@@ -109,6 +109,23 @@ fn status_changes_follow_the_rules() {
 }
 
 #[test]
+fn a_revoked_key_never_becomes_active_again() {
+    let mut vault = Vault::new();
+    let (a, b) = (vault.openpgp(0, ""), vault.openpgp(0, ""));
+    vault.apply(json!([{"op": "revoke", "key": a.id}])).unwrap();
+    // A restore may send this for a key its backup has as revoked.
+    vault.apply(json!([{"op": "retire", "key": a.id}])).unwrap();
+    assert_eq!(vault.listed(&a.id)["status"], "revoked");
+    vault
+        .apply(json!([{"op": "rotate_signing_key", "key": a.id, "new_preferred": b.id,
+                       "family": "openpgp"}]))
+        .unwrap();
+    assert_eq!(vault.listed(&a.id)["status"], "revoked");
+    assert_eq!(code(vault.apply(json!([{"op": "reactivate", "key": a.id}]))), 11);
+    assert_eq!(vault.reopened().listed(&a.id)["status"], "revoked");
+}
+
+#[test]
 fn metadata_can_be_changed_and_removed() {
     let mut vault = Vault::new();
     let key = vault.openpgp(0, "");
