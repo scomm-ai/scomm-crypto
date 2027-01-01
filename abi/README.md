@@ -78,7 +78,7 @@ decryption and `openpgp_import` refuse removed algorithms with error 5.
 | `exports.txt` | `dumpbin /exports`, `nm -D` | The 107 `scomm_*` symbols of the built library |
 | `signatures.txt` | `crates/*-ffi/src` | Every `extern "C"` export, normalised |
 | `header-signatures.txt` | `include/*.h` | The prototypes the headers declare (87) |
-| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (105) |
+| `dart-bindings.txt` | `dart/*/lib` | The native type every Dart lookup uses (95) |
 | `crosscheck.txt` | all three | Exports not in a header (20) or not bound in Dart (2) |
 | `error-codes.tsv` | `crates/*-core/src/error.rs` | Every error code per family. Codes 12 and 13 mean different things in the two families. The vault's own codes are in `scomm_vault.h`. |
 | `headers/`, `headers.sha256` | `include/*.h` | The headers, byte for byte (LF) |
