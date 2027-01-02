@@ -15,6 +15,7 @@ use crate::ckvf::identity::make_identity;
 use crate::ckvf::keyid::key_ids;
 use crate::ckvf::merge::merge_payloads;
 use crate::ckvf::openpgp::canonical_openpgp_public_key;
+use crate::ckvf::registries::status_severity;
 use crate::ckvf::secret::{SecretBytes, SecretJson, SecretString};
 use crate::ckvf::slots::{open_vault_with_device_kek, wrap_device_slot};
 use crate::ckvf::types::{KeyRecord, UnlockSlot, UnlockedVault, VaultPayload};
@@ -591,8 +592,14 @@ impl Change<'_> {
 
     fn set_status(&mut self, id: &str, status: &str) -> Result<Value> {
         let current = self.key(id)?.status.clone();
-        if status == "active" && matches!(current.as_str(), "revoked" | "compromised") {
-            return Err(VaultError::KeyRevoked);
+        if extensions::is_final(&current) {
+            if status == "active" {
+                return Err(VaultError::KeyRevoked);
+            }
+            // Retired, it could become active again.
+            if status_severity(status) <= status_severity(&current) {
+                return Ok(json!({}));
+            }
         }
         if current != status {
             get_key_mut(&mut self.payload, id)?.status = status.into();

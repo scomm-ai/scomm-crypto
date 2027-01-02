@@ -375,9 +375,23 @@ pub(crate) fn spki_fingerprint<T: HasPublic>(key: &PKeyRef<T>) -> Result<String>
     Ok(d.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Whether the certificate names `email`. OpenSSL's check knows international
+/// addresses but compares the part before the @ with case; mail does not, so
+/// an address that differs only in ASCII case matches too. Like OpenSSL's
+/// check, it never takes an address from the subject.
 pub(crate) fn email_match(cert: &X509Ref, email: &str) -> bool {
+    // OpenSSL takes length 0 as "a C string" and would read past an empty one.
+    if email.is_empty() {
+        return false;
+    }
     let ok = unsafe { ffi::X509_check_email(cert.as_ptr(), email.as_ptr().cast(), email.len(), 0) };
     ok == 1
+        || cert.subject_alt_names().is_some_and(|names| {
+            names
+                .iter()
+                .filter_map(|n| n.email())
+                .any(|name| name.eq_ignore_ascii_case(email))
+        })
 }
 
 /// A judged chain: its status, the anchor's id for `TrustedOrgAnchor`, and

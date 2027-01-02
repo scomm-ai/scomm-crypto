@@ -6,6 +6,8 @@
 use scomm_openpgp_core::*;
 use scomm_openpgp_sequoia::SequoiaOpenPgp;
 use sequoia_openpgp::parse::Parse;
+use sequoia_openpgp::serialize::SerializeInto;
+use sequoia_openpgp::types::ReasonForRevocation;
 use sequoia_openpgp::Cert;
 
 const ALICE: &[u8] = include_bytes!("fixtures/recipients/alice.asc");
@@ -160,4 +162,45 @@ fn valid_fixture_recipient_still_encrypts() {
     pgp()
         .encrypt(b"n1", &[ALICE], &armored())
         .expect("alice has a live encryption subkey");
+}
+
+/// `key` with its whole certificate revoked; the subkeys have no revocation
+/// of their own.
+fn revoked(key: &GeneratedKey, reason: ReasonForRevocation) -> (Vec<u8>, Vec<u8>) {
+    let cert = Cert::from_bytes(&key.secret).unwrap();
+    let mut signer = cert
+        .primary_key()
+        .key()
+        .clone()
+        .parts_into_secret()
+        .unwrap()
+        .into_keypair()
+        .unwrap();
+    let revocation = cert.revoke(&mut signer, reason, b"test").unwrap();
+    let cert = cert.clone().insert_packets(revocation).unwrap().0;
+    let public = cert.to_vec().unwrap();
+    let secret = cert.as_tsk().to_vec().unwrap();
+    (public, secret)
+}
+
+#[test]
+fn a_certificate_revoked_as_a_whole_neither_receives_nor_signs() {
+    for profile in [KeyProfile::ClassicalCv25519, KeyProfile::Rfc9980MlDsa65] {
+        for reason in [
+            ReasonForRevocation::KeyCompromised,
+            ReasonForRevocation::KeySuperseded,
+        ] {
+            let key = gen("Gone <gone@example.test>", profile);
+            let old = pgp().encrypt(b"old", &[&key.public], &armored()).unwrap();
+            let (public, secret) = revoked(&key, reason);
+            expect_unusable(pgp().encrypt(b"n1", &[ALICE, &public], &armored()), 1, &public);
+            assert_eq!(
+                pgp().sign(b"n1", &secret, None, &SignOptions::default()).unwrap_err(),
+                OpenPgpError::NoSuitableSigningKey
+            );
+            // Mail from before stays readable.
+            let opened = pgp().decrypt(&old, &secret, None).unwrap();
+            assert_eq!(opened.plaintext, b"old");
+        }
+    }
 }

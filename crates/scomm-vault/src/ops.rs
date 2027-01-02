@@ -246,7 +246,8 @@ pub fn test_key(session: Option<&Session>, request: &Value) -> Result<Value> {
                 OpenPgpError::KeyExpired
                 | OpenPgpError::KeyRevoked
                 | OpenPgpError::NoSuitableSigningKey
-                | OpenPgpError::NoSuitableEncryptionKey,
+                | OpenPgpError::NoSuitableEncryptionKey
+                | OpenPgpError::RecipientWithoutEncryptionKey { .. },
             )
             | VaultError::Smime(
                 SmimeError::KeyExpired

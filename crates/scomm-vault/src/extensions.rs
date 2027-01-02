@@ -136,7 +136,7 @@ pub struct Resolution {
     retired: BTreeSet<String>,
 }
 
-fn is_final(status: &str) -> bool {
+pub fn is_final(status: &str) -> bool {
     matches!(status, "revoked" | "compromised")
 }
 

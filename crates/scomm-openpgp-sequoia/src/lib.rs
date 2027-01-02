@@ -13,7 +13,7 @@ use sequoia_openpgp::cert::CipherSuite;
 use sequoia_openpgp::packet::signature::SignatureBuilder;
 use sequoia_openpgp::packet::{key, Key};
 use sequoia_openpgp::types::{
-    AEADAlgorithm, Curve, Features, KeyFlags, PublicKeyAlgorithm, SignatureType,
+    AEADAlgorithm, Curve, Features, KeyFlags, PublicKeyAlgorithm, RevocationStatus, SignatureType,
     SymmetricAlgorithm,
 };
 use sequoia_openpgp::Cert;
@@ -511,7 +511,7 @@ fn encrypt_message(
             .collect();
         // Every certificate must contribute a key. Skipping one would send a
         // message that recipient can never open while reporting success.
-        if keys.is_empty() {
+        if keys.is_empty() || cert_revoked(cert, &p) {
             return Err(OpenPgpError::RecipientWithoutEncryptionKey {
                 index,
                 fingerprint: cert.fingerprint().to_hex(),
@@ -629,6 +629,12 @@ fn advertise_pq_preferences(cert: Cert, passphrase: Option<&str>) -> Result<Cert
         .map_err(|e| OpenPgpError::Internal(e.to_string()))
 }
 
+/// Whether the whole certificate is revoked. The key filter `revoked(false)`
+/// looks only at each key's own revocation.
+fn cert_revoked(cert: &Cert, p: &StandardPolicy<'_>) -> bool {
+    matches!(cert.revocation_status(p, None), RevocationStatus::Revoked(_))
+}
+
 fn signing_keypair(
     cert: &Cert,
     passphrase: Option<&str>,
@@ -638,6 +644,9 @@ fn signing_keypair(
     OpenPgpFingerprint,
     OpenPgpKeyId,
 )> {
+    if cert_revoked(cert, p) {
+        return Err(OpenPgpError::NoSuitableSigningKey);
+    }
     let password = passphrase
         .filter(|s| !s.is_empty())
         .map(Password::from);

@@ -9,9 +9,10 @@ use scomm_openpgp_core::{OpenPgpProvider, SignatureValidity};
 use scomm_openpgp_sequoia::SequoiaOpenPgp;
 use scomm_vault::stage::stage;
 use sequoia_openpgp::cert::{CertBuilder, CipherSuite};
+use sequoia_openpgp::parse::Parse;
 use sequoia_openpgp::serialize::SerializeInto;
-use sequoia_openpgp::types::KeyFlags;
-use sequoia_openpgp::Profile;
+use sequoia_openpgp::types::{KeyFlags, ReasonForRevocation};
+use sequoia_openpgp::{Cert, Profile};
 use serde_json::{json, Value};
 
 const DAY: u64 = 24 * 60 * 60;
@@ -145,4 +146,36 @@ fn a_copy_with_a_later_expiry_brings_it_along() {
     // The older copy takes nothing back.
     imported(&mut third, &file, "");
     third.sign(json!({"key": id}), PLAIN).unwrap();
+}
+
+/// The application tests a key before it imports it. One kept only for old
+/// mail must open, even if nobody may encrypt to it any more.
+#[test]
+fn an_expired_or_revoked_key_opens_but_cannot_be_used() {
+    let old = expired(CipherSuite::Cv25519, Profile::RFC4880, None);
+    let (cert, _) = CertBuilder::general_purpose(Some("Alice <alice@example.com>"))
+        .generate()
+        .unwrap();
+    let mut signer = cert
+        .primary_key()
+        .key()
+        .clone()
+        .parts_into_secret()
+        .unwrap()
+        .into_keypair()
+        .unwrap();
+    let revocation = cert
+        .revoke(&mut signer, ReasonForRevocation::KeyCompromised, b"test")
+        .unwrap();
+    let (cert, _) = cert.clone().insert_packets(revocation).unwrap();
+    let revoked = cert.as_tsk().armored().to_vec().unwrap();
+    assert!(Cert::from_bytes(&revoked).unwrap().is_tsk());
+    for file in [old, revoked] {
+        for (sign, encrypt) in [(true, false), (false, true), (true, true)] {
+            let staged = stage(None, &json!({"kind": "openpgp_import"}), &file, b"").unwrap();
+            let request = json!({"staged": staged["staged"], "sign": sign, "encrypt": encrypt});
+            let tested = scomm_vault::ops::test_key(None, &request).unwrap();
+            assert_eq!(tested, json!({"opened": true, "used": false}));
+        }
+    }
 }

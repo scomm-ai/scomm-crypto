@@ -304,10 +304,10 @@ fn the_e_mail_match_uses_the_certificate_address() {
             .email_match
     };
     assert_eq!(check(Some("alice@example.com")), Some(true));
-    // OpenSSL compares the domain without case and the local part exactly
-    // (RFC 5321 lets the local part be case-sensitive).
+    // RFC 5321 lets the local part be case-sensitive, but mail ignores case.
     assert_eq!(check(Some("alice@EXAMPLE.COM")), Some(true));
-    assert_eq!(check(Some("ALICE@example.com")), Some(false));
+    assert_eq!(check(Some("ALICE@example.com")), Some(true));
+    assert_eq!(check(Some("")), Some(false));
     assert_eq!(check(Some("mallory@example.com")), Some(false));
     assert_eq!(check(None), None);
 }
