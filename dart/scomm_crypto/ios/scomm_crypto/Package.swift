@@ -21,8 +21,8 @@ let package = Package(
     // frameworks, so Xcode embeds and signs it and users can relink the LGPL library.
     .binaryTarget(
       name: "libscomm_crypto",
-      url: "https://github.com/scomm-ai/scomm-crypto/releases/download/prebuilt-fa05862d9580-46.1/ios-xcframework-libscomm_crypto.xcframework.zip",
-      checksum: "0c75c3c0089b415f9be38f020b3fd195a21cb0f81b0b892df4d3f68b6960f991"
+      url: "https://github.com/scomm-ai/scomm-crypto/releases/download/prebuilt-b42a8a354793-47.1/ios-xcframework-libscomm_crypto.xcframework.zip",
+      checksum: "f077d8483a7388b21fbbf480c344cbeb2afcb080e4d2fd8462ca1314d1b5f9c0"
     ),
   ]
 )
